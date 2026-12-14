@@ -124,7 +124,7 @@ async function wrongThenRight(page, seed, editor) {
   // Graded right; adaptivemultipart keeps the attempt open, so the state is "todo" with the mark.
   expect(slot.steps[slot.steps.length - 1].data.ans1).toBe('5');
   expect(slot.steps.map((s) => s.data.ans1).filter(Boolean)).toEqual(['6', '5']);
-  expect(state.profile.progress.slots[String(SLOT.add)].solved).toBe(1);
+  expect(state.profile.nodes[String(SLOT.add)].solved).toBe(1);
 }
 
 /**

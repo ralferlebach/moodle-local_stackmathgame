@@ -88,6 +88,20 @@ $capabilities = [
             'manager' => CAP_ALLOW,
         ],
     ],
+    // Who may see a leaderboard of names and scores on a course page (issue #26). Which players
+    // it lists is narrowed further by course enrolment and separate groups.
+    'local/stackmathgame:viewleaderboard' => [
+        'riskbitmask' => RISK_PERSONAL,
+        'captype' => 'read',
+        'contextlevel' => CONTEXT_COURSE,
+        'archetypes' => [
+            'student' => CAP_ALLOW,
+            'teacher' => CAP_ALLOW,
+            'editingteacher' => CAP_ALLOW,
+            'manager' => CAP_ALLOW,
+        ],
+    ],
+
     'local/stackmathgame:play' => [
         'captype' => 'read',
         'contextlevel' => CONTEXT_MODULE,

@@ -52,6 +52,32 @@ final class navigation_resolver {
     const ACTION_SUBSTEP = 'substep';
 
     /**
+     * Decide the branching outcome of a submission, once, for the server and the client alike.
+     *
+     * The rule, in order of precedence (issue #2):
+     *  1. A question attempt that is stored but carries no mark at all - "complete" without a
+     *     fraction, as under deferred feedback or a question with nothing to grade - is
+     *     OUTCOME_COMPLETE. It has been answered; nobody can say yet whether it was right.
+     *  2. Otherwise a mark decides: a solved scene is OUTCOME_GRADEDRIGHT ...
+     *  3. ... and everything else - a wrong or partial mark, an invalid or empty answer - is
+     *     OUTCOME_GRADEDWRONG, which keeps the player on the scene unless a rule says otherwise.
+     *
+     * A grade therefore always wins over the bare fact of completion: "complete" only reaches the
+     * resolver when no grade exists to decide on.
+     *
+     * @param string $state The question attempt's state name after the submission.
+     * @param float|null $fraction The unpenalised mark, or null when there is none.
+     * @param bool $solved Whether the submission solved the scene.
+     * @return string One of the slot_config_schema OUTCOME_* values.
+     */
+    public static function outcome_for(string $state, ?float $fraction, bool $solved): string {
+        if ($fraction === null && $state === 'complete') {
+            return slot_config_schema::OUTCOME_COMPLETE;
+        }
+        return $solved ? slot_config_schema::OUTCOME_GRADEDRIGHT : slot_config_schema::OUTCOME_GRADEDWRONG;
+    }
+
+    /**
      * Resolve the navigation step following an outcome on a slot.
      *
      * @param int $cmid The course-module ID.
@@ -71,11 +97,11 @@ final class navigation_resolver {
         int $attemptid = 0
     ): array {
         // An instruction scene asks for nothing, so it never holds the player back - whatever the
-        // outcome, including none at all. The schema has always described the type as "no answer
-        // required", but nothing honoured it: a welcome or briefing page was treated like any
-        // challenge, the player could never answer it (such pages usually hide their input), and
-        // the run stopped on its very first scene. Resolved here, before any outcome is looked
-        // at, so an unanswered instruction scene is the same as a solved one.
+        // outcome, including none at all. The schema describes the type as "no answer required":
+        // treated like a challenge, a welcome or briefing page could never be answered (such
+        // pages usually hide their input), and the run would stop on its very first scene.
+        // Resolved here, before any outcome is looked at, so an unanswered instruction scene is
+        // the same as a solved one.
         $sceneconfig = flow_service::get_slot_config($cmid, $currentslot) ?? [];
         $scenetype = (string)($sceneconfig['scene']['type'] ?? '');
         if ($scenetype === slot_config_schema::SCENE_TYPE_INSTRUCTION) {
@@ -86,8 +112,7 @@ final class navigation_resolver {
         // rule would offer a way forward the moment an answer is graded wrong, which is the
         // opposite of what a game wants: the retry is the point. A rule the author configured for
         // a wrong answer is different - a jump to a help scene, or an early end - and is carried
-        // out. It used to be ignored: this returned "stay" before the rule was even read
-        // (re-audit N06).
+        // out, so the configured rule is read before "stay" is returned.
         if ($outcome === slot_config_schema::OUTCOME_GRADEDWRONG) {
             $target = branch_resolver::configured_target($cmid, $quizid, $currentslot, $outcome);
             if ($target === null) {
@@ -110,7 +135,7 @@ final class navigation_resolver {
         // alternatives would move on after the first of several the player was given.
         //
         // The distinction is deliberate: advancing within a group is a different fact from
-        // advancing between nodes, and the two used to be the same word.
+        // advancing between nodes, so the two get different action names.
         $group = self::group_for($cmid, $quizid, $currentslot, $profile, $attemptid);
         $subslot = ($group !== null && $group['mode'] !== slot_config_schema::GROUP_MODE_SCENES)
             ? (int)$group['active']
@@ -179,12 +204,28 @@ final class navigation_resolver {
         int $attemptid
     ): ?array {
         $page = self::page_for_slot($quizid, $currentslot);
-        $solved = profile_service::solved_slots($profile);
+        $solved = profile_service::solved_slots($profile, $cmid);
         // The slot just answered counts as solved: the profile is written after navigation is
         // resolved, so reading it alone would offer the same stage again.
         $solved[$currentslot] = true;
 
         return page_group_resolver::resolve($cmid, $page, $attemptid, $solved);
+    }
+
+    /**
+     * Every slot's zero-based attempt page, in one query (issue #27).
+     *
+     * @param int $quizid The quiz instance ID.
+     * @return array Slot number => zero-based page.
+     */
+    public static function pages_for_quiz(int $quizid): array {
+        global $DB;
+
+        $pages = [];
+        foreach ($DB->get_records_menu('quiz_slots', ['quizid' => $quizid], 'slot ASC', 'slot, page') as $slot => $page) {
+            $pages[(int)$slot] = max(0, (int)$page - 1);
+        }
+        return $pages;
     }
 
     /**
@@ -231,8 +272,8 @@ final class navigation_resolver {
         if ($attemptid > 0) {
             if ($action === self::ACTION_CONTINUE || $action === self::ACTION_SUBSTEP) {
                 // The slot travels with the page. A quiz page can hold several questions, and the
-                // page number alone left the runtime to pick the first of them - not the stage or
-                // the target the server had just resolved (re-audit N06). The attempt page checks
+                // page number alone would leave the runtime to pick the first of them - not the
+                // stage or the target the server has just resolved. The attempt page checks
                 // the requested slot against what the player may play before honouring it.
                 $url = (new \moodle_url('/mod/quiz/attempt.php', [
                     'attempt' => $attemptid,

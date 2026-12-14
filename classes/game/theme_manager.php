@@ -131,9 +131,8 @@ class theme_manager {
     /**
      * Return the preview image of a design, resolved as the game resolves its artwork.
      *
-     * The settings form used to build a path under pix/themes/ from a filename column, which no
-     * package fills; bundled packages and uploaded designs both name their preview as the
-     * "thumbnail" asset instead.
+     * Bundled packages and uploaded designs both name their preview as the "thumbnail" asset, so
+     * that is what is resolved; a filename column under pix/themes/ is filled by no package.
      *
      * @param \stdClass $design The design record.
      * @return string The URL, or an empty string when the design has no preview.
@@ -165,18 +164,36 @@ class theme_manager {
     /**
      * Return the designs a teacher can pick from, bounded.
      *
-     * The settings page loaded every active design with all its columns - package JSON included -
-     * to render a thumbnail picker; a site with many designs paid for that on every visit
-     * (re-audit N05). The list is now bounded like the label search, and the design the quiz
-     * already uses is always included, so a bounded list never hides the current choice.
+     * The list is bounded like the label search, so a site with many designs does not load every
+     * design - package JSON included - on each visit. The design the quiz already uses is always
+     * included, so a bounded list never hides the current choice.
+     *
+     * A search narrows the list by name, which is how a design beyond the first page is reached:
+     * the picker says when there are more, and the teacher types part of the name (issue #14).
      *
      * @param int $includeid A design ID to include even beyond the limit, 0 for none.
      * @param int $limit The maximum number of designs besides $includeid.
+     * @param string $search Part of the design name, or '' for all.
      * @return array [\stdClass[] designs ordered by name, bool whether more exist].
      */
-    public static function get_selectable(int $includeid = 0, int $limit = self::PICKER_LIMIT): array {
+    public static function get_selectable(int $includeid = 0, int $limit = self::PICKER_LIMIT, string $search = ''): array {
         global $DB;
-        $records = $DB->get_records('local_stackmathgame_design', ['isactive' => 1], 'name ASC, id ASC', '*', 0, $limit + 1);
+        $where = 'isactive = 1';
+        $params = [];
+        $search = trim($search);
+        if ($search !== '') {
+            $where .= ' AND ' . $DB->sql_like('name', ':search', false, false);
+            $params['search'] = '%' . $DB->sql_like_escape($search) . '%';
+        }
+        $records = $DB->get_records_select(
+            'local_stackmathgame_design',
+            $where,
+            $params,
+            'name ASC, id ASC',
+            '*',
+            0,
+            $limit + 1
+        );
         $more = count($records) > $limit;
         $designs = array_slice($records, 0, $limit, true);
         if ($includeid > 0 && !isset($designs[$includeid])) {
@@ -208,10 +225,9 @@ class theme_manager {
     /**
      * Return the base URL for a design's own package assets.
      *
-     * The parameter was previously accepted and ignored, so every design - bundled or imported -
-     * resolved to the same generic shared directory. The manifests, package_registry and
-     * export_design were all correct; this one function quietly discarded the result, and a
-     * wrong asset path is invisible in the DOM because the element simply renders empty.
+     * The slug must select the design's own directory: resolving every design to the shared
+     * directory would go unnoticed, because a wrong asset path is invisible in the DOM - the
+     * element simply renders empty.
      *
      * Prefer the resolved asset map from export_design(): it addresses assets by key and works
      * for imported packages too. This helper remains for the shared fallback directory, which is

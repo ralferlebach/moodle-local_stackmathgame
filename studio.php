@@ -177,12 +177,19 @@ if ($action === 'import') {
 }
 
 // Default: gallery overview.
-$designs = \local_stackmathgame\studio\theme_manager_studio::export_all();
+$page = optional_param('page', 0, PARAM_INT);
+[$designs, $total] = \local_stackmathgame\studio\theme_manager_studio::export_page($page);
 
 echo $OUTPUT->header();
 echo $renderer->studio_tabs('overview', $caps);
 echo $renderer->studio_intro($caps);
 echo $renderer->design_gallery($designs);
+echo $OUTPUT->paging_bar(
+    $total,
+    $page,
+    \local_stackmathgame\studio\theme_manager_studio::GALLERY_PERPAGE,
+    new moodle_url('/local/stackmathgame/studio.php')
+);
 
 if ($caps['managethemes']) {
     $newurl = new moodle_url('/local/stackmathgame/studio.php', ['action' => 'edit']);

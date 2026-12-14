@@ -57,9 +57,11 @@ async function enableGame(page, design) {
   // It now fails when the design is not on offer, and says what was.
   const radios = page.locator('input[type="radio"][name="designid"]');
   await expect(radios.first(), 'The game settings offer no design to choose').toBeAttached({ timeout: 30000 });
-  const choices = await radios.evaluateAll((nodes) => nodes.map((n) => {
+  const offered = () => radios.evaluateAll((nodes) => nodes.map((n) => {
     const label = n.closest('label') || document.querySelector(`label[for="${n.id}"]`);
-    const text = ((label && label.textContent) || n.parentElement.textContent || '').replace(/\s+/g, ' ').trim();
+    const text = ((label && label.textContent) || n.parentElement.textContent || '').replace(/\s+/g, ' ').trim()
+      // A card without a thumbnail starts with its placeholder text, not with the name.
+      .replace(/^No preview\s*/i, '');
     return { id: n.id, value: n.value, text };
   }));
   // Anchored at the start, without a closing word boundary: the card's text runs the design name
@@ -67,7 +69,18 @@ async function enableGame(page, design) {
   // never matched - and "RPG" alone would have matched two designs.
   const escaped = String(design).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const wanted = design instanceof RegExp ? design : new RegExp(`^${escaped}`, 'i');
-  const match = choices.find((c) => wanted.test(c.text));
+  let choices = await offered();
+  let match = choices.find((c) => wanted.test(c.text));
+  if (!match && !(design instanceof RegExp)) {
+    // Beyond the first page of designs: searched by name, as a teacher would (issue #14).
+    await page.getByPlaceholder('Search designs by name').fill(String(design));
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await page.waitForLoadState('domcontentloaded');
+    await expect(page.locator('#id_enabled')).toBeVisible({ timeout: 30000 });
+    await page.locator('#id_enabled').check();
+    choices = await offered();
+    match = choices.find((c) => wanted.test(c.text));
+  }
   expect(match, `No design matching "${design}" - offered: ${choices.map((c) => c.text).join(' | ')}`).toBeTruthy();
   await page.locator(`input[type="radio"][name="designid"][value="${match.value}"]`).check({ force: true });
 

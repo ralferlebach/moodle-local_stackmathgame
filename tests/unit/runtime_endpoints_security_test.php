@@ -31,6 +31,7 @@ use local_stackmathgame\tests\game_quiz_testcase;
  * @package    local_stackmathgame
  * @covers     \local_stackmathgame\external\get_question_fragment
  * @covers     \local_stackmathgame\external\submit_answer
+ * @covers     \local_stackmathgame\local\service\attempt_guard
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
@@ -208,6 +209,104 @@ final class runtime_endpoints_security_test extends game_quiz_testcase {
 
         $this->expectException(\moodle_exception::class);
         get_question_fragment::execute((int)$attemptobj->get_attemptid(), 1);
+    }
+
+    // One guard for both endpoints (issue #6).
+
+    /**
+     * Run both endpoints for the same attempt and slot and return what each threw.
+     *
+     * @param int $attemptid The attempt.
+     * @param int $slot The slot.
+     * @param \mod_quiz\quiz_attempt $answersfrom An attempt to build the answer fields from.
+     * @return array Two entries, 'fragment' and 'submit': the exception class and message, or 'ok'.
+     */
+    private function both_endpoints(int $attemptid, int $slot, \mod_quiz\quiz_attempt $answersfrom): array {
+        $outcome = [];
+        $calls = [
+            'fragment' => fn() => get_question_fragment::execute($attemptid, $slot),
+            'submit' => fn() => submit_answer::execute(
+                $attemptid,
+                $slot,
+                in_array($slot, array_map('intval', $answersfrom->get_slots()), true)
+                    ? $this->answers($answersfrom, $slot, 'x')
+                    : []
+            ),
+        ];
+        foreach ($calls as $name => $call) {
+            try {
+                $call();
+                $outcome[$name] = 'ok';
+            } catch (\moodle_exception $e) {
+                $outcome[$name] = get_class($e) . ': ' . $e->getMessage();
+            }
+        }
+        return $outcome;
+    }
+
+    /**
+     * Every refusal is the same on the read and the write endpoint.
+     *
+     * The two used to carry their own copies of the checks, and they had drifted once already.
+     */
+    public function test_both_endpoints_refuse_alike(): void {
+        global $DB;
+
+        // A foreign attempt.
+        $own = $this->start_attempt();
+        $this->create_enrolled_student();
+        $_POST['sesskey'] = sesskey();
+        $foreign = $this->both_endpoints((int)$own->get_attemptid(), 1, $own);
+        $this->assertSame($foreign['fragment'], $foreign['submit']);
+        $this->assertStringContainsString(get_string('notyourattempt', 'quiz'), $foreign['submit']);
+
+        // An unknown slot of the player's own attempt.
+        $mine = $this->start_attempt();
+        $unknown = $this->both_endpoints((int)$mine->get_attemptid(), 99, $mine);
+        $this->assertSame($unknown['fragment'], $unknown['submit']);
+        $this->assertStringContainsString(
+            get_string('err_unknownslot', 'local_stackmathgame', 99),
+            $unknown['submit']
+        );
+
+        // A finished attempt.
+        $mine->process_finish(time(), false);
+        $finished = $this->both_endpoints((int)$mine->get_attemptid(), 1, $mine);
+        $this->assertSame($finished['fragment'], $finished['submit']);
+        $this->assertStringContainsString(get_string('attemptalreadyclosed', 'quiz'), $finished['submit']);
+
+        // Without the play capability - a further student, whose first attempt this is.
+        $this->create_enrolled_student();
+        $_POST['sesskey'] = sesskey();
+        $running = $this->start_attempt();
+        $roleid = (int)$DB->get_field('role', 'id', ['shortname' => 'student']);
+        assign_capability(
+            'local/stackmathgame:play',
+            CAP_PROHIBIT,
+            $roleid,
+            \context_module::instance($this->fixturecmid)->id,
+            true
+        );
+        $nocap = $this->both_endpoints((int)$running->get_attemptid(), 1, $running);
+        $this->assertSame($nocap['fragment'], $nocap['submit']);
+        $this->assertStringContainsString('required_capability_exception', $nocap['submit']);
+    }
+
+    /**
+     * An alternative the player was not given is refused alike, and the one given is not.
+     */
+    public function test_both_endpoints_agree_on_alternatives(): void {
+        $this->group_page(slot_config_schema::GROUP_MODE_ALTERNATIVES, 1);
+        $attemptobj = $this->start_attempt();
+
+        $unoffered = $this->both_endpoints((int)$attemptobj->get_attemptid(), 2, $attemptobj);
+        $this->assertSame($unoffered['fragment'], $unoffered['submit']);
+        $this->assertStringContainsString(
+            get_string('err_slotnotoffered', 'local_stackmathgame', 2),
+            $unoffered['submit']
+        );
+
+        $this->assertSame('ok', get_question_fragment::execute((int)$attemptobj->get_attemptid(), 1)['status']);
     }
 
     // Quest stages (re-audit N06).

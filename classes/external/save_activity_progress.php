@@ -24,16 +24,28 @@
 
 namespace local_stackmathgame\external;
 
+use local_stackmathgame\local\service\client_state;
 use local_stackmathgame\local\service\profile_service;
 
 /**
- * Persist game progress deltas for the current activity profile.
+ * Store the browser's own presentation state in the current activity profile.
+ *
+ * Not a way to earn anything: score, XP, currency and the solved record are written only by
+ * submit_answer after the question engine has marked an answer (issue #21). Non-zero deltas,
+ * event types other than client_state::EVENTTYPES and patches that break client_state's rules
+ * are refused; an activity whose game is off is refused too.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class save_activity_progress extends \core_external\external_api {
+    /** @var string Description of the delta parameters, which must be 0. */
+    const NOREWARD = 'Must be 0: rewards are paid by the server';
+
+    /** @var string Description of the client state parameters. */
+    const CLIENTJSON = 'Client state: a flat JSON object of plain values, stored under "client"';
+
     /**
      * Describe input parameters.
      *
@@ -44,13 +56,13 @@ class save_activity_progress extends \core_external\external_api {
             'cmid' => new \core_external\external_value(PARAM_INT, 'Course-module id'),
             'modname' => new \core_external\external_value(PARAM_PLUGIN, 'Activity module name', VALUE_DEFAULT, 'quiz'),
             'instanceid' => new \core_external\external_value(PARAM_INT, 'Activity instance id', VALUE_DEFAULT, 0),
-            'scoredelta' => new \core_external\external_value(PARAM_INT, 'Score delta', VALUE_DEFAULT, 0),
-            'xpdelta' => new \core_external\external_value(PARAM_INT, 'XP delta', VALUE_DEFAULT, 0),
-            'softcurrencydelta' => new \core_external\external_value(PARAM_INT, 'Soft currency delta', VALUE_DEFAULT, 0),
-            'hardcurrencydelta' => new \core_external\external_value(PARAM_INT, 'Hard currency delta', VALUE_DEFAULT, 0),
-            'progressjson' => new \core_external\external_value(PARAM_RAW, 'Progress patch as JSON', VALUE_DEFAULT, '{}'),
-            'flagsjson' => new \core_external\external_value(PARAM_RAW, 'Flags patch as JSON', VALUE_DEFAULT, '{}'),
-            'statsjson' => new \core_external\external_value(PARAM_RAW, 'Stats patch as JSON', VALUE_DEFAULT, '{}'),
+            'scoredelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'xpdelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'softcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'hardcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'progressjson' => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
+            'flagsjson' => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
+            'statsjson' => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
             'eventtype' => new \core_external\external_value(
                 PARAM_ALPHANUMEXT,
                 'Logged event type',
@@ -92,23 +104,39 @@ class save_activity_progress extends \core_external\external_api {
         // The session key protects browser-originated POSTs against cross-site request forgery.
         // A web-service call authenticates with a token and carries no cookie session, so there
         // is nothing to forge against - and requiring it there makes the endpoint unusable over
-        // REST, which is how the load plans found this.
+        // REST.
         if (!defined('WS_SERVER') || !WS_SERVER) {
             require_sesskey();
         }
 
-        [, , $config, $profile, $design, $activity] = api::validate_activity_access($cmid, $modname, $instanceid);
-
-        $changes = [
-            'designid' => (int)$config->designid,
+        // Checked before anything is looked up or created: a refused call leaves no trace.
+        // Rewards are the server's alone (issue #21, AK01) - submit_answer pays them after the
+        // question engine has marked an answer. The delta parameters stay in the signature so
+        // that existing clients get a clear refusal instead of an unknown-parameter error, and
+        // they must be zero.
+        client_state::require_no_rewards([
             'scoredelta' => $scoredelta,
             'xpdelta' => $xpdelta,
             'softcurrencydelta' => $softcurrencydelta,
             'hardcurrencydelta' => $hardcurrencydelta,
-            'progress' => json_decode($progressjson, true) ?: [],
-            'flags' => json_decode($flagsjson, true) ?: [],
-            'stats' => json_decode($statsjson, true) ?: [],
+        ]);
+        client_state::require_client_eventtype($eventtype);
+        $patch = [
+            'progress' => client_state::parse($progressjson, 'progressjson'),
+            'flags' => client_state::parse($flagsjson, 'flagsjson'),
+            'stats' => client_state::parse($statsjson, 'statsjson'),
         ];
+
+        [, , $config, $profile, $design, $activity] = api::validate_running_activity($cmid, $modname, $instanceid);
+
+        // The client's state goes to its own namespace and nowhere else (AK02): the solved and
+        // fraction record under "slots", which navigation and rewards read, is out of its reach.
+        $changes = ['designid' => (int)$config->designid];
+        foreach ($patch as $field => $values) {
+            if ($values) {
+                $changes[$field] = [client_state::CLIENT_KEY => $values];
+            }
+        }
         if (!empty($activity['quizid'])) {
             $changes['quizid'] = (int)$activity['quizid'];
         }
@@ -124,17 +152,14 @@ class save_activity_progress extends \core_external\external_api {
                 'cmid' => (int)$activity['cmid'],
                 'modname' => (string)$activity['modname'],
                 'instanceid' => (int)$activity['instanceid'],
-                'progress' => json_decode($progressjson, true) ?: [],
-                'flags' => json_decode($flagsjson, true) ?: [],
-                'stats' => json_decode($statsjson, true) ?: [],
-            ],
-            $scoredelta + $xpdelta
+                'client' => $patch,
+            ]
         );
 
         return array_merge(api::export_activity($activity), [
             'labelid' => (int)$config->labelid,
             'designid' => (int)$config->designid,
-            'profile' => api::export_profile($updated),
+            'profile' => api::export_profile($updated, (int)$activity['cmid']),
             'design' => api::export_design($design),
             'eventtype' => $eventtype,
         ]);

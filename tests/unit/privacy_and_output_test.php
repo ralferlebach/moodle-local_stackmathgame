@@ -70,7 +70,7 @@ final class privacy_and_output_test extends game_quiz_testcase {
         profile_service::apply_progress((int)$profile->id, [
             'score' => 10,
             'xp' => 5,
-            'progress' => ['slots' => ['1' => ['state' => 'complete', 'solved' => 1]]],
+            'progress' => profile_service::node_patch($this->cmid, 1, ['state' => 'complete', 'solved' => 1]),
         ]);
     }
 

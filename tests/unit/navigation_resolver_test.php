@@ -139,6 +139,70 @@ final class navigation_resolver_test extends advanced_testcase {
     }
 
     /**
+     * A stored, unmarked answer is "complete"; a mark always decides first (issue #2).
+     */
+    public function test_outcome_precedence(): void {
+        $this->assertSame(
+            slot_config_schema::OUTCOME_COMPLETE,
+            navigation_resolver::outcome_for('complete', null, false)
+        );
+        // A mark wins over the bare fact of completion - right or wrong.
+        $this->assertSame(
+            slot_config_schema::OUTCOME_GRADEDRIGHT,
+            navigation_resolver::outcome_for('complete', 1.0, true)
+        );
+        $this->assertSame(
+            slot_config_schema::OUTCOME_GRADEDWRONG,
+            navigation_resolver::outcome_for('complete', 0.5, false)
+        );
+        $this->assertSame(
+            slot_config_schema::OUTCOME_GRADEDRIGHT,
+            navigation_resolver::outcome_for('gradedright', 1.0, true)
+        );
+        // An invalid or empty answer is no completion.
+        $this->assertSame(
+            slot_config_schema::OUTCOME_GRADEDWRONG,
+            navigation_resolver::outcome_for('invalid', null, false)
+        );
+        $this->assertSame(
+            slot_config_schema::OUTCOME_GRADEDWRONG,
+            navigation_resolver::outcome_for('todo', null, false)
+        );
+    }
+
+    /**
+     * A "complete" rule is carried out on its own, distinct from the gradedright rule.
+     */
+    public function test_a_complete_rule_is_distinct_from_gradedright(): void {
+        global $DB;
+        $config = slot_config_schema::defaults();
+        $config['branching'][slot_config_schema::OUTCOME_COMPLETE] = ['mode' => 'end'];
+        $config['branching'][slot_config_schema::OUTCOME_GRADEDRIGHT] = ['mode' => 'slot', 'target' => 3];
+        $DB->set_field(
+            'local_stackmathgame_questionmap',
+            'configjson',
+            json_encode($config),
+            ['cmid' => (int)$this->cm->id, 'slotnumber' => 1]
+        );
+
+        $complete = $this->resolve(1, slot_config_schema::OUTCOME_COMPLETE);
+        $this->assertSame(navigation_resolver::ACTION_FINISH, $complete['action']);
+
+        $right = $this->resolve(1, slot_config_schema::OUTCOME_GRADEDRIGHT);
+        $this->assertSame(navigation_resolver::ACTION_CONTINUE, $right['action']);
+        $this->assertSame(3, $right['nextslot']);
+    }
+
+    /**
+     * Without a rule of its own, "complete" follows the default and moves on.
+     */
+    public function test_complete_without_a_rule_moves_on(): void {
+        $navigation = $this->resolve(1, slot_config_schema::OUTCOME_COMPLETE);
+        $this->assertSame(navigation_resolver::ACTION_CONTINUE, $navigation['action']);
+        $this->assertSame(2, $navigation['nextslot']);
+    }
+
+    /**
      * The `end` mode finishes the run rather than silently doing nothing.
      */
     public function test_end_mode_finishes(): void {

@@ -59,7 +59,7 @@ class get_activity_profile_state extends \core_external\external_api {
         return array_merge(api::export_activity($activity), [
             'labelid' => (int)$config->labelid,
             'designid' => (int)$config->designid,
-            'profile' => api::export_profile($profile),
+            'profile' => api::export_profile($profile, (int)$activity['cmid']),
             'design' => api::export_design($design),
         ]);
     }

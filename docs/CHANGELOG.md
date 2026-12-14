@@ -1,5 +1,73 @@
 # Changelog
 
+## 2026090257
+
+Folgeaudit of 2 November and the re-audit against the review checklists of 3 November 2026
+(issues #1-#9, #13-#16, #18-#29). Versions 2026090253-2026090256 were never released separately.
+
+### Security and integrity
+- **#21** The progress endpoints no longer accept rewards: score/XP/currency deltas must be 0,
+  only the browser's own event types are logged, and JSON patches are checked strictly (flat
+  object, at most 16 plain values, lowercase keys, no server-owned names, 2 KB). Accepted state is
+  kept under `client`. Writing endpoints refuse an activity whose game is off; reading one creates
+  neither a configuration nor a profile; `submit_answer` and `get_question_fragment` refuse a game
+  that is off (`attempt_guard`).
+- **#22** Scenes are kept per activity (`progressjson.activities.<cmid>.slots`); the HUD cache,
+  guards, navigation, first-solve and rewards use that identity. Every profile write takes a
+  profile-wide lock. Upgrade step 2026090254 attributes old entries by evidence and records each
+  decision in `progressjson.migrations`; unattributed entries are kept under `legacyslots`.
+- **#24** The stash and XP bridges act on `firstsolve` only; a stash item must belong to the
+  quiz's course stash, checked when the card is saved and again when the item is granted. The
+  local inventory key names the quiz.
+- **#26** `[smgleaderboard]` needs a logged-in, non-guest viewer with the new capability
+  `local/stackmathgame:viewleaderboard` on a course page, lists only course participants (own
+  groups under separate groups) unless the site setting `leaderboardscope` says otherwise, and
+  reads names in one query.
+- **#2** The outcome precedence is mark first, `complete` only for an answered, unmarked question.
+- **#6** One shared guard (`attempt_guard`) for the submit and fragment endpoints.
+- **#8** Editing teachers no longer create site-wide labels by default; upgrade 2026090253
+  withdraws the old default and reports deliberate grants.
+
+### Privacy and lifecycle
+- **#23** The privacy provider exports every stored profile field, dependent rows, the log with
+  payload and authorship; lists log-only users; deletes dependent rows; anonymises authorship of
+  shared material. New scheduled task "Remove old game log entries" with the setting
+  `eventlogretentiondays`.
+- **#29** Backup, restore, import and duplication of an activity's game (settings, cards, stash
+  mappings; label by idnumber/name, design by slug). Deleting an activity or course removes what
+  it owns; a course reset that deletes quiz attempts clears the scene progress of its quizzes.
+- **#25** Design packages: the studio export carries the artwork, thumbnail and sprite geometry
+  (schema 2) and re-imports byte-identically; a replacement is one transaction and keeps the
+  previous artwork referenced, so a failure leaves the design as it was; sizes, entry count and
+  JSON depth are limited before anything is inflated, checksums are verified, messages localised.
+
+### Runtime and authoring
+- **#20** The attempt page starts in the mode's frame (`styles.css`, server-set body state) and
+  never shows the native question area first; failure or a missing script falls back to the
+  standard view.
+- **#1** When the quiz is reorganised, a direction card stays with its question (by question bank
+  entry); jump targets move with their questions; new questions get the default card.
+- **#14** Design search beyond the first 50, an explicit "no design" for drafts.
+- **#27** Card lookups read one row; the map is synchronised once per request; the page layout is
+  read in one query; the studio gallery is paginated; flow synchronisation and bulk apply accept
+  POST only.
+
+### Quality
+- **#28** The unused legacy runtime (`bootstrap`, `app`, `api_client`, `navigation_controller`,
+  `state_store`, `event_bus`, `ui_renderer`, `question_controller`) and `mechanic_registry` are
+  removed (listed in `db/removed_files.txt`). History-style comments rewritten as invariants. Jest
+  dependencies pinned by a checked-in lockfile, installed with `npm ci`, audited with
+  `--audit-level=high`. `static_checks_test` enforces boilerplate, EN/DE parity, AMD source/build
+  pairs and removed files. German language files for the three modes.
+- **#19** The race oracle fails on no award, over-award, an unreadable profile and an invalid
+  expected value (`tests/load/race_oracle.js`, Jest-tested); the race can spread over several
+  scenes (`NODES`).
+- The "No preview" placeholder of the design picker met only 4.42:1 contrast; it now meets AA.
+- The journey helper finds a design beyond the first 50 by searching, as a teacher does.
+- New browser specs: `early-frame`, `design-switch`, `quest-through`, `answer-matrix`,
+  `hud-state`, `outcome-complete`, `game-settings-ui`. New Behat: `game_activation.feature`,
+  rebuild round trip in `flow_editor.feature`.
+
 ## 2026090252
 
 CI (issue #18) and the browser journeys for all three games.

@@ -70,7 +70,7 @@ function local_stackmathgame_render_navbar_output(\renderer_base $renderer): str
  *   output_hooks::inject_tertiary_nav() → Tertiary nav dropdown entry on quiz pages.
  *     Uses before_http_headers + optional_param('cmid') because $PAGE->cm is NOT
  *     populated when that hook fires on quiz management pages. This is the sole
- *     source of the AMD call; duplicating it here caused double entries.
+ *     source of the AMD call; duplicating it here would add the entry twice.
  *
  * @param settings_navigation $settingsnav The settings navigation tree.
  * @param context $context The current context.
@@ -151,4 +151,35 @@ function local_stackmathgame_pluginfile($course, $cm, $context, $filearea, $args
     }
     // Artwork changes only by re-import, which replaces the file; a long cache lifetime is safe.
     send_stored_file($file, DAYSECS, 0, $forcedownload, $options);
+}
+
+/**
+ * Remove an activity's game data before the activity is deleted (issue #29).
+ *
+ * @param stdClass $cm The course-module being deleted.
+ * @return void
+ */
+function local_stackmathgame_pre_course_module_delete($cm) {
+    $quizid = (($cm->modname ?? '') === 'quiz') ? (int)$cm->instance : 0;
+    if (!$quizid && empty($cm->modname)) {
+        global $DB;
+        $quizid = (int)$DB->get_field_sql(
+            'SELECT cm.instance FROM {course_modules} cm JOIN {modules} m ON m.id = cm.module AND m.name = :quiz
+              WHERE cm.id = :cmid',
+            ['quiz' => 'quiz', 'cmid' => $cm->id]
+        );
+    }
+    \local_stackmathgame\local\service\lifecycle::delete_activity((int)$cm->id, $quizid);
+}
+
+/**
+ * Remove the game data of a course's activities before the course is deleted (issue #29).
+ *
+ * Course deletion removes activities without calling the per-activity callback.
+ *
+ * @param stdClass $course The course being deleted.
+ * @return void
+ */
+function local_stackmathgame_pre_course_delete($course) {
+    \local_stackmathgame\local\service\lifecycle::delete_course((int)$course->id);
 }

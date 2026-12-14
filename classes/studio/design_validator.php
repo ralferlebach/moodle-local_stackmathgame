@@ -24,6 +24,8 @@
 
 namespace local_stackmathgame\studio;
 
+use local_stackmathgame\local\packaging\design_assets;
+
 /**
  * Validates the structure and content of a design ZIP bundle before import.
  *
@@ -59,72 +61,55 @@ final class design_validator {
         $errors = [];
 
         if (!is_readable($zippath)) {
-            $errors[] = 'ZIP file is not readable.';
-            return $errors;
+            return [design_assets::error('unreadable', basename($zippath))];
         }
-
         if (!class_exists(\ZipArchive::class)) {
-            $errors[] = 'ZipArchive PHP extension is not available.';
-            return $errors;
+            return [design_assets::error('nozip')];
+        }
+        // Bounded before anything is opened or inflated (issue #25, AK04).
+        if (filesize($zippath) > design_assets::MAX_PACKAGE_BYTES) {
+            return [design_assets::error('packagetoolarge', display_size(design_assets::MAX_PACKAGE_BYTES))];
         }
 
         $zip = new \ZipArchive();
         $result = $zip->open($zippath, \ZipArchive::RDONLY);
         if ($result !== true) {
-            $errors[] = 'ZIP file could not be opened (error code: ' . $result . ').';
-            return $errors;
+            return [design_assets::error('notazip', $result)];
+        }
+        if ($zip->numFiles > design_assets::MAX_ENTRIES) {
+            $zip->close();
+            return [design_assets::error('toomanyentries', design_assets::MAX_ENTRIES)];
         }
 
-        // Validate manifest.json.
-        $manifestraw = $zip->getFromName('manifest.json');
-        if ($manifestraw === false) {
-            $errors[] = 'manifest.json is missing from the ZIP root.';
+        if ($zip->statName('manifest.json') === false) {
             $zip->close();
-            return $errors;
+            return [design_assets::error('nomanifest')];
         }
-
-        $manifest = json_decode($manifestraw, true);
-        if (!is_array($manifest)) {
-            $errors[] = 'manifest.json is not valid JSON.';
+        $manifest = design_assets::read_json($zip, 'manifest.json', $errors);
+        if ($manifest === null) {
             $zip->close();
-            return $errors;
+            return $errors ?: [design_assets::error('jsoninvalid', 'manifest.json')];
         }
 
         foreach (self::MANIFEST_REQUIRED as $key) {
-            if (!isset($manifest[$key]) || (string)$manifest[$key] === '') {
-                $errors[] = "manifest.json is missing required field: '$key'.";
+            if (!isset($manifest[$key]) || !is_scalar($manifest[$key]) || (string)$manifest[$key] === '') {
+                $errors[] = design_assets::error('manifestfield', $key);
             }
         }
-
         if (isset($manifest['version']) && (int)$manifest['version'] < 1) {
-            $errors[] = 'manifest.json: version must be an integer >= 1.';
+            $errors[] = design_assets::error('manifestversion');
+        }
+        if (isset($manifest['modecomponent']) && clean_param((string)$manifest['modecomponent'], PARAM_COMPONENT) === '') {
+            $errors[] = design_assets::error('manifestmode');
         }
 
-        if (isset($manifest['modecomponent'])) {
-            $cleaned = clean_param((string)$manifest['modecomponent'], PARAM_COMPONENT);
-            if ($cleaned === '') {
-                $errors[] = 'manifest.json: modecomponent is not a valid Moodle component name.';
-            }
-        }
-
-        // Validate optional JSON payload files.
         foreach (self::OPTIONAL_JSON_FILES as $filename) {
-            $raw = $zip->getFromName($filename);
-            if ($raw === false) {
-                continue;
-            }
-            $decoded = json_decode($raw, true);
-            if (!is_array($decoded)) {
-                $errors[] = "$filename is present but is not a valid JSON object.";
-            }
+            design_assets::read_json($zip, $filename, $errors);
         }
 
         // The artwork: every declared file present, of an allowed type, within size, and - for
         // SVG - free of script. A package that passes here stores completely or not at all.
-        $errors = array_merge(
-            $errors,
-            \local_stackmathgame\local\packaging\design_assets::validate($zip, $manifest)
-        );
+        $errors = array_merge($errors, design_assets::validate($zip, $manifest));
 
         $zip->close();
         return $errors;

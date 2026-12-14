@@ -41,6 +41,11 @@
 import http from 'k6/http';
 import { check } from 'k6';
 import { Counter } from 'k6/metrics';
+import exec from 'k6/execution';
+
+// The decision itself lives in race_oracle.js so that it can be tested without k6
+// (tests/jest/race_oracle.test.js).
+const { verdict } = require('./race_oracle.js');
 
 const BASE_URL = __ENV.BASE_URL;
 const TOKEN = __ENV.TOKEN;
@@ -50,6 +55,11 @@ const SLOT = Number(__ENV.SLOT || 1);
 const ANSWER = __ENV.ANSWER || 'x^3';
 const EXPECTED_XP = Number(__ENV.EXPECTED_XP || 10);
 const VUS = Number(__ENV.VUS || 30);
+// NODES > 1: the requests are spread over that many different scenes of the same profile, and
+// every scene must pay exactly once (issue #22: parallel writes to different scenes must not
+// drop each other's progress or rewards).
+const NODES = Math.max(1, Number(__ENV.NODES || 1));
+const FIELDPREFIX = __ENV.FIELDPREFIX || '';
 
 // The exact field names of this attempt, from seed_capacity.php. Rebuilding them here would mean
 // guessing the question usage id, and a wrong name is accepted silently: the request succeeds,
@@ -130,6 +140,11 @@ export function setup() {
         '(siehe tests/load/seed_capacity.php).'
     );
   }
+  // The oracle must be able to fail (issue #19): an expected reward of zero or less would let a
+  // race that granted nothing - or broke - pass as "no over-grant".
+  if (!(EXPECTED_XP > 0)) {
+    throw new Error(`EXPECTED_XP muss positiv sein (gesetzt: ${__ENV.EXPECTED_XP}).`);
+  }
   const baseline = readXp();
   if (baseline < 0) {
     throw new Error('Profilstand nicht lesbar - Token oder Quiz pruefen.');
@@ -138,17 +153,19 @@ export function setup() {
 }
 
 export default function () {
+  const slot = NODES > 1 ? 1 + (exec.scenario.iterationInTest % NODES) : SLOT;
+  const field = (suffix, single) => (NODES > 1 ? `${FIELDPREFIX}${slot}_${suffix}` : single);
   const response = ws('submit_answer', {
     attemptid: ATTEMPTID,
-    slot: SLOT,
-    'answers[0][name]': ANSWERFIELD,
+    slot: slot,
+    'answers[0][name]': field('ans1', ANSWERFIELD),
     'answers[0][value]': ANSWER,
     // STACK grades only once the input has been confirmed, so the validation field goes with it.
-    'answers[1][name]': VALFIELD,
+    'answers[1][name]': field('ans1_val', VALFIELD),
     'answers[1][value]': ANSWER,
-    'answers[2][name]': SUBMITFIELD,
+    'answers[2][name]': field('-submit', SUBMITFIELD),
     'answers[2][value]': '1',
-    'answers[3][name]': SEQFIELD,
+    'answers[3][name]': field(':sequencecheck', SEQFIELD),
     'answers[3][value]': '1',
   });
 
@@ -179,9 +196,12 @@ export function teardown(data) {
   const finalxp = readXp();
   const gained = finalxp - data.baseline;
   console.log(`XP vorher: ${data.baseline}, nachher: ${finalxp}, Zuwachs: ${gained}`);
-  if (gained > EXPECTED_XP) {
-    throw new Error(
-      `Reward-Farming: ${VUS} parallele Submits haben ${gained} XP vergeben, erlaubt waren ${EXPECTED_XP}.`
-    );
+  // Exactly one grant (issue #19): more is farming; nothing means the race never solved the
+  // scene - a wrong answer field, a broken seed or a refused submit would otherwise "pass"; an
+  // unreadable profile proves nothing.
+  const result = verdict(data.baseline, finalxp, EXPECTED_XP * NODES);
+  if (result !== 'ok') {
+    throw new Error(`Race-Orakel: ${result} (Zuwachs ${gained} XP, erwartet genau ${EXPECTED_XP * NODES}, `
+      + `${VUS} Submits auf ${NODES} Szene(n)).`);
   }
 }

@@ -91,8 +91,8 @@ final class profile_service_test extends advanced_testcase {
      * Missing slot returns empty string.
      */
     public function test_get_slot_state_missing(): void {
-        $profile = (object)['progressjson' => json_encode(['slots' => []])];
-        $this->assertSame('', profile_service::get_slot_state($profile, 1));
+        $profile = (object)['progressjson' => json_encode(profile_service::node_patch(7, 2, ['state' => 'gradedright']))];
+        $this->assertSame('', profile_service::get_slot_state($profile, 1, 7));
     }
 
     /**
@@ -100,9 +100,9 @@ final class profile_service_test extends advanced_testcase {
      */
     public function test_get_slot_state_scalar(): void {
         $profile = (object)[
-            'progressjson' => json_encode(['slots' => ['3' => 'gradedright']]),
+            'progressjson' => json_encode(profile_service::node_patch(7, 3, ['state' => 'gradedright'])),
         ];
-        $this->assertSame('gradedright', profile_service::get_slot_state($profile, 3));
+        $this->assertSame('gradedright', profile_service::get_slot_state($profile, 3, 7));
     }
 
     /**
@@ -110,11 +110,9 @@ final class profile_service_test extends advanced_testcase {
      */
     public function test_get_slot_state_array(): void {
         $profile = (object)[
-            'progressjson' => json_encode([
-                'slots' => ['2' => ['state' => 'gradedpartial', 'attempts' => 2]],
-            ]),
+            'progressjson' => json_encode(profile_service::node_patch(7, 2, ['state' => 'gradedpartial', 'attempts' => 2])),
         ];
-        $this->assertSame('gradedpartial', profile_service::get_slot_state($profile, 2));
+        $this->assertSame('gradedpartial', profile_service::get_slot_state($profile, 2, 7));
     }
 
     /**
@@ -183,13 +181,18 @@ final class profile_service_test extends advanced_testcase {
      * Mixed slots are counted correctly in the summary.
      */
     public function test_build_summary_mixed_slots(): void {
+        // Two activities of the label: the summary counts both, each scene once.
         $progress = [
-            'slots' => [
-                '1' => ['state' => 'gradedright'],
-                '2' => ['state' => 'gradedwrong'],
-                '3' => ['state' => 'gradedpartial'],
-                '4' => ['state' => 'gradedright'],
-                '5' => 'complete',
+            profile_service::ACTIVITIES => [
+                '11' => [profile_service::SLOTS => [
+                    '1' => ['state' => 'gradedright'],
+                    '2' => ['state' => 'gradedwrong'],
+                    '3' => ['state' => 'gradedpartial'],
+                ]],
+                '12' => [profile_service::SLOTS => [
+                    '1' => ['state' => 'gradedright'],
+                    '2' => 'complete',
+                ]],
             ],
         ];
         $profile = (object)[
@@ -201,5 +204,32 @@ final class profile_service_test extends advanced_testcase {
         $this->assertSame(1, $summary['partialcount'], '1 gradedpartial');
         $this->assertSame(5, $summary['trackedslots'], '5 total slots');
         $this->assertSame(50, $summary['levelprogress'], '150 xp -> progress 50');
+    }
+
+    /**
+     * The same slot number in two activities is two scenes (issue #22).
+     */
+    public function test_slots_are_scoped_by_activity(): void {
+        $progress = array_replace_recursive(
+            profile_service::node_patch(11, 3, ['state' => 'complete', 'solved' => 1, 'fraction' => 1.0]),
+            profile_service::node_patch(12, 1, ['state' => 'gradedwrong', 'solved' => 0, 'fraction' => 0.0])
+        );
+        $profile = (object)['progressjson' => json_encode($progress)];
+
+        $this->assertTrue(profile_service::is_slot_solved($profile, 3, 11));
+        $this->assertFalse(profile_service::is_slot_solved($profile, 3, 12), 'Quiz 12 inherited quiz 11\'s scene.');
+        $this->assertSame([3 => true], profile_service::solved_slots($profile, 11));
+        $this->assertSame([], profile_service::solved_slots($profile, 12));
+        $this->assertSame(1.0, profile_service::get_slot_fraction($profile, 3, 11));
+        $this->assertNull(profile_service::get_slot_fraction($profile, 3, 12));
+    }
+
+    /**
+     * Entries in the old shape (bare slot numbers) are not read as any activity's (issue #22).
+     */
+    public function test_legacy_slots_are_not_read(): void {
+        $profile = (object)['progressjson' => json_encode(['slots' => ['3' => ['solved' => 1, 'state' => 'complete']]])];
+        $this->assertFalse(profile_service::is_slot_solved($profile, 3, 11));
+        $this->assertSame([], profile_service::solved_slots($profile, 11));
     }
 }

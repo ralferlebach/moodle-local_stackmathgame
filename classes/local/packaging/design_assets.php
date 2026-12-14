@@ -36,6 +36,9 @@ class design_assets {
     /** File area holding the artwork of uploaded designs; the item id is the design id. */
     const FILEAREA = 'designasset';
 
+    /** File area holding the previous artwork while a replacement is in progress. */
+    const FILEAREA_PREVIOUS = 'designassetprev';
+
     /** Extensions an asset may have. */
     const ALLOWED_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'];
 
@@ -44,6 +47,108 @@ class design_assets {
 
     /** Largest total of all assets in one package, in bytes. */
     const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
+
+    /** Largest JSON file in a package (manifest, narrative, ui, mechanics), in bytes. */
+    const MAX_JSON_BYTES = 1024 * 1024;
+
+    /** Deepest nesting a package's JSON may have. */
+    const MAX_JSON_DEPTH = 32;
+
+    /** Most entries a package may hold. */
+    const MAX_ENTRIES = 500;
+
+    /** Largest uploaded package file, in bytes. */
+    const MAX_PACKAGE_BYTES = 120 * 1024 * 1024;
+
+    /** Largest SVG, which is read whole to be checked for script. */
+    const MAX_SVG_BYTES = 2 * 1024 * 1024;
+
+    /**
+     * A localised package error.
+     *
+     * @param string $key The string key after "designimport_".
+     * @param mixed $a Placeholder data.
+     * @return string The message.
+     */
+    public static function error(string $key, $a = null): string {
+        return get_string('designimport_' . $key, 'local_stackmathgame', $a);
+    }
+
+    /**
+     * Read one entry of a package, never more than its limit (issue #25, AK04/AK05).
+     *
+     * The declared size in the ZIP directory is checked before anything is inflated. The read
+     * that follows is a whole-entry read: libzip reads exactly the declared size, so an entry
+     * that inflates beyond what it declares fails rather than grows. The checksum is compared
+     * as well: a damaged entry is refused instead of being stored damaged.
+     *
+     * @param \ZipArchive $zip The open package.
+     * @param string $name The entry.
+     * @param int $limit Bytes allowed.
+     * @return string|null The content; null when absent, unreadable or over the limit.
+     */
+    public static function read_limited(\ZipArchive $zip, string $name, int $limit): ?string {
+        $stat = $zip->statName($name);
+        if ($stat === false || (int)$stat['size'] > $limit) {
+            return null;
+        }
+        $content = $zip->getFromName($name);
+        // The checksum is compared here: getFromName() does not verify it.
+        if (
+            $content === false || strlen($content) !== (int)$stat['size']
+                || (crc32($content) & 0xFFFFFFFF) !== ((int)$stat['crc'] & 0xFFFFFFFF)
+        ) {
+            return null;
+        }
+        return $content;
+    }
+
+    /**
+     * Decode a JSON entry within the size and depth limits.
+     *
+     * @param \ZipArchive $zip The open package.
+     * @param string $name The entry.
+     * @param string[] $errors Collects the problem, when there is one.
+     * @return array|null The decoded object; null when absent or refused.
+     */
+    public static function read_json(\ZipArchive $zip, string $name, array &$errors): ?array {
+        $stat = $zip->statName($name);
+        if ($stat === false) {
+            return null;
+        }
+        if ((int)$stat['size'] > self::MAX_JSON_BYTES) {
+            $errors[] = self::error('jsontoolarge', (object)['file' => $name, 'max' => display_size(self::MAX_JSON_BYTES)]);
+            return null;
+        }
+        $raw = self::read_limited($zip, $name, self::MAX_JSON_BYTES);
+        if ($raw === null) {
+            $errors[] = self::error('unreadable', $name);
+            return null;
+        }
+        $decoded = json_decode($raw, true, self::MAX_JSON_DEPTH);
+        if (!is_array($decoded) || ($decoded !== [] && array_is_list($decoded))) {
+            $errors[] = self::error('jsoninvalid', $name);
+            return null;
+        }
+        return $decoded;
+    }
+
+    /**
+     * The asset keys of a manifest with their package paths, the thumbnail included.
+     *
+     * @param array $manifest The decoded manifest.
+     * @return array Key => relative path.
+     */
+    public static function declared(array $manifest): array {
+        $slots = [];
+        foreach ((array)($manifest['assetslots'] ?? []) as $key => $relative) {
+            $slots[(string)$key] = (string)$relative;
+        }
+        if (!empty($manifest['thumbnail']) && !isset($slots['thumbnail'])) {
+            $slots['thumbnail'] = (string)$manifest['thumbnail'];
+        }
+        return $slots;
+    }
 
     /**
      * Check the asset part of a package: every declared file present, allowed, safe and in bounds.
@@ -55,50 +160,58 @@ class design_assets {
     public static function validate(\ZipArchive $zip, array $manifest): array {
         $errors = [];
         $total = 0;
-        $slots = (array)($manifest['assetslots'] ?? []);
+        $slots = self::declared($manifest);
 
         foreach ($slots as $key => $relative) {
-            $key = (string)$key;
-            $relative = (string)$relative;
             if (clean_param($key, PARAM_ALPHANUMEXT) !== $key || $key === '') {
-                $errors[] = "Asset key '$key' may only contain letters, digits, '_' and '-'.";
+                $errors[] = self::error('assetkey', $key);
                 continue;
             }
-            if ($relative === '' || strpos($relative, '..') !== false || $relative[0] === '/') {
-                $errors[] = "Asset '$key' points outside the package: '$relative'.";
+            $outside = $relative === '' || strpos($relative, '..') !== false
+                || $relative[0] === '/' || strpos($relative, '\\') !== false;
+            if ($outside) {
+                $errors[] = self::error('assetoutside', (object)['key' => $key, 'path' => $relative]);
                 continue;
             }
             $ext = strtolower(pathinfo($relative, PATHINFO_EXTENSION));
             if (!in_array($ext, self::ALLOWED_EXTENSIONS, true)) {
-                $errors[] = "Asset '$key' has the unsupported type '.$ext'.";
+                $errors[] = self::error('assettype', (object)['key' => $key, 'ext' => $ext]);
                 continue;
             }
             $stat = $zip->statName($relative);
             if ($stat === false) {
-                $errors[] = "Asset '$key' is declared in manifest.json but '$relative' is not in the package.";
+                $errors[] = self::error('assetmissing', (object)['key' => $key, 'path' => $relative]);
                 continue;
             }
-            if ($stat['size'] > self::MAX_FILE_BYTES) {
-                $errors[] = "Asset '$key' is larger than " . display_size(self::MAX_FILE_BYTES) . '.';
+            $total += (int)$stat['size'];
+            if ((int)$stat['size'] > self::MAX_FILE_BYTES) {
+                $errors[] = self::error('assettoolarge', (object)['key' => $key, 'max' => display_size(self::MAX_FILE_BYTES)]);
+                continue;
             }
-            $total += $stat['size'];
-            if ($ext === 'svg' && !self::svg_is_safe((string)$zip->getFromName($relative))) {
-                $errors[] = "Asset '$key' is an SVG with script or event handlers, which is not allowed.";
+            if ($ext === 'svg') {
+                // A known overrun is not read at all (AK05): the size is checked before the
+                // content is inflated, and the read is capped in case the directory lies.
+                $content = self::read_limited($zip, $relative, self::MAX_SVG_BYTES);
+                if ($content === null) {
+                    $errors[] = self::error('assettoolarge', (object)['key' => $key, 'max' => display_size(self::MAX_SVG_BYTES)]);
+                } else if (!self::svg_is_safe($content)) {
+                    $errors[] = self::error('svgunsafe', $key);
+                }
             }
         }
         if ($total > self::MAX_TOTAL_BYTES) {
-            $errors[] = 'The package assets are larger than ' . display_size(self::MAX_TOTAL_BYTES) . ' in total.';
+            $errors[] = self::error('assetstotal', display_size(self::MAX_TOTAL_BYTES));
         }
 
         foreach ((array)($manifest['sprites'] ?? []) as $key => $meta) {
             if (!array_key_exists((string)$key, $slots)) {
-                $errors[] = "Sprite '$key' has no matching entry in assetslots.";
+                $errors[] = self::error('spriteorphan', (string)$key);
                 continue;
             }
             $meta = (array)$meta;
             foreach (['frames', 'framewidth', 'frameheight', 'frameduration'] as $field) {
                 if (!isset($meta[$field]) || (int)$meta[$field] < 1) {
-                    $errors[] = "Sprite '$key' needs a positive '$field'.";
+                    $errors[] = self::error('spritefield', (object)['key' => (string)$key, 'field' => $field]);
                 }
             }
         }
@@ -135,23 +248,38 @@ class design_assets {
     /**
      * Replace a design's stored artwork with the files of a package.
      *
+     * Run inside the importer's transaction: the old files' records are removed and the new ones
+     * written in the same database transaction as the design row, so a failure part-way leaves
+     * the previous artwork in place (issue #25, AK03). A declared file that cannot be read is a
+     * failure, never a silent gap.
+     *
      * @param \ZipArchive $zip The open, already validated package.
      * @param array $manifest The decoded manifest.
      * @param int $designid The design the artwork belongs to.
      * @return array What was stored: ['assetslots' => key => filename, 'sprites' => key => geometry].
+     * @throws \moodle_exception When a declared file cannot be read.
      */
     public static function store(\ZipArchive $zip, array $manifest, int $designid): array {
         $fs = get_file_storage();
         $context = \context_system::instance();
+        // Keep a reference to the current files before removing them. Moodle moves a file's
+        // content out of the file store as soon as its last record is deleted, and a rollback
+        // brings the record back but not the content - the design would point at files that are
+        // gone. With a second record on the same content, deleting the first does not move it.
+        // discard_previous() drops these copies once the import has committed.
+        $fs->delete_area_files($context->id, 'local_stackmathgame', self::FILEAREA_PREVIOUS, $designid);
+        foreach ($fs->get_area_files($context->id, 'local_stackmathgame', self::FILEAREA, $designid, 'id', false) as $old) {
+            $fs->create_file_from_storedfile(['filearea' => self::FILEAREA_PREVIOUS], $old);
+        }
         $fs->delete_area_files($context->id, 'local_stackmathgame', self::FILEAREA, $designid);
 
         $stored = [];
-        foreach ((array)($manifest['assetslots'] ?? []) as $key => $relative) {
-            $content = $zip->getFromName((string)$relative);
-            if ($content === false) {
-                continue;
+        foreach (self::declared($manifest) as $key => $relative) {
+            $content = self::read_limited($zip, $relative, self::MAX_FILE_BYTES);
+            if ($content === null) {
+                throw new \moodle_exception('designimport_unreadable', 'local_stackmathgame', '', $relative);
             }
-            $filename = $key . '.' . strtolower(pathinfo((string)$relative, PATHINFO_EXTENSION));
+            $filename = $key . '.' . strtolower(pathinfo($relative, PATHINFO_EXTENSION));
             $fs->create_file_from_string([
                 'contextid' => $context->id,
                 'component' => 'local_stackmathgame',
@@ -160,7 +288,7 @@ class design_assets {
                 'filepath' => '/',
                 'filename' => $filename,
             ], $content);
-            $stored[(string)$key] = $filename;
+            $stored[$key] = $filename;
         }
 
         $sprites = [];
@@ -177,6 +305,40 @@ class design_assets {
             ];
         }
         return ['source' => 'upload', 'assetslots' => $stored, 'sprites' => $sprites];
+    }
+
+    /**
+     * Drop the copies store() kept of the replaced artwork, once the replacement has committed.
+     *
+     * @param int $designid The design.
+     */
+    public static function discard_previous(int $designid): void {
+        get_file_storage()->delete_area_files(
+            \context_system::instance()->id,
+            'local_stackmathgame',
+            self::FILEAREA_PREVIOUS,
+            $designid
+        );
+    }
+
+    /**
+     * The stored files of an uploaded design, for export.
+     *
+     * @param \stdClass $design The design record.
+     * @return array Key => [filename, content].
+     */
+    public static function stored_files(\stdClass $design): array {
+        $record = json_decode((string)($design->assetmanifestjson ?? '{}'), true) ?: [];
+        $fs = get_file_storage();
+        $context = \context_system::instance();
+        $files = [];
+        foreach ((array)($record['assetslots'] ?? []) as $key => $filename) {
+            $file = $fs->get_file($context->id, 'local_stackmathgame', self::FILEAREA, (int)$design->id, '/', (string)$filename);
+            if ($file) {
+                $files[(string)$key] = [(string)$filename, $file->get_content()];
+            }
+        }
+        return $files;
     }
 
     /**

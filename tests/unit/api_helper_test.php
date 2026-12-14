@@ -161,7 +161,11 @@ final class api_helper_test extends advanced_testcase {
         $this->assertSame((int)$page->id, (int)$activity['instanceid']);
         $this->assertSame(0, (int)$activity['quizid']);
         $this->assertGreaterThan(0, (int)$config->labelid);
-        $this->assertGreaterThan(0, (int)$profile->id);
+        // Reading an activity whose game was never configured stores nothing (issue #21, AK04):
+        // the configuration is an unsaved default and the profile an unsaved blank.
+        $this->assertEmpty($config->id ?? 0);
+        $this->assertSame(0, (int)$profile->id);
+        $this->assertFalse($GLOBALS['DB']->record_exists('local_stackmathgame', ['cmid' => $page->cmid]));
         $this->assertIsObject($design);
     }
 

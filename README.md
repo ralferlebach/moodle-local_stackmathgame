@@ -147,7 +147,101 @@ This plugin introduces these additional capabilities:
   governance decision rather than a course setting, and editing teachers do not get it by default.
   *Selecting* an existing label needs only `configurequiz`, so a teacher can still set a quiz up
   without it. The installer creates the label `default` for exactly that reason.
+* **local/stackmathgame:viewleaderboard** — see a leaderboard shortcode on a course page.
+  Granted to students, teachers and managers by default; `RISK_PERSONAL`.
 
+### Who may do what with labels
+
+| Right | Capability | Manager | Editing teacher | Student |
+|---|---|---|---|---|
+| See and search the active labels | `configurequiz` | yes | yes | no |
+| Assign an existing label to a quiz | `configurequiz` | yes | yes | no |
+| Create a new label | `managelabels` | yes | no | no |
+| Rename, deactivate or delete a label | - | not offered by the plugin; site administration only | | |
+
+Every right is checked on the server, in the context of the quiz being configured - a form field
+that is hidden or frozen is not a permission. The module context is deliberate although a label is
+site-wide: the action happens while configuring one quiz, and checking it there lets a site grant
+`managelabels` broadly (system or category) and still refuse it in a particular course or
+activity with an ordinary override.
+
+Changing a quiz's label moves the quiz into another progress space. Progress already earned stays
+with the old label; it is neither moved nor merged.
+
+**Upgrading from a release before 2026090224.** Those releases granted `managelabels` to editing
+teachers by default, and Moodle keeps such grants when only the default changes. The upgrade to
+2026090253 withdraws that old default - an ALLOW in the system context on roles of the
+editingteacher archetype - and lists every other grant it leaves in place (other roles, or
+overrides in a category, course or activity) in the upgrade log for review. A site that wants its
+editing teachers to create labels grants it again, deliberately.
+
+Progress, rewards and what the browser may store
+------------------------------------------------
+
+Score, XP, currency and the solved/mark record of a scene are written **only by the server**,
+after the question engine has marked an answer (`submit_answer`). The progress endpoints
+`save_progress` / `save_activity_progress` store the browser's own presentation state and nothing
+else: the four delta parameters must be 0, the event type must be `progress_saved` or
+`frontend_progress_sync`, and each JSON patch must be a flat object of at most 16 plain values
+with lowercase keys, none of them a name the server uses (`slots`, `solved`, `fraction`, `score`,
+`xp`, ...). A patch that breaks a rule is refused whole; what is accepted is kept under `client`
+in the profile, where nothing that decides navigation or rewards reads it. An activity whose
+game is switched off is refused by every writing endpoint, and reading it creates neither a
+configuration nor a profile.
+
+A profile belongs to a label (a campaign shared by quizzes), but **each quiz keeps its own
+scenes**: `progressjson.activities.<cmid>.slots.<slot>`. Slot 1 of one quiz and slot 1 of another
+are two scenes; each pays its first-solve reward once. Every write to a profile takes a
+profile-wide lock, so parallel answers to different scenes never drop each other's progress.
+The optional stash and XP bridges act on the first solve of a scene only, and a stash reward
+must be an item of the quiz's own course stash. The upgrade to 2026090254 moved old entries keyed
+by bare slot number; how each profile was attributed is recorded in `progressjson.migrations`.
+
+When the quiz is reorganised, a direction card stays with its question (its question bank
+entry, so a new version keeps it), jump targets move with the questions they point at, and a
+question new to the quiz gets the default card.
+
+Privacy and retention
+---------------------
+
+The privacy provider exports every stored field of a profile (currencies, avatar, progress,
+flags, statistics) with the rows that hang off it (inventory and the schema of planned features),
+the game log with its payload, and the authorship of labels, designs and activity settings. It
+lists users who only have log rows, deletes a user's dependent rows with their profile, and sets
+authorship to empty rather than deleting shared labels, designs or settings. The game log is
+removed after `eventlogretentiondays` days (default 365, 0 keeps it) by the scheduled task
+"Remove old game log entries". The browser keeps a copy of the HUD counters in sessionStorage,
+per user, label and quiz; the server's values always win.
+
+Leaderboards
+------------
+
+`[smgleaderboard]` shows names and scores only to a logged-in, non-guest viewer with
+`local/stackmathgame:viewleaderboard` on a page inside a course. By default (setting
+**Leaderboard scope = Course**) it lists only players enrolled in that course - and, under
+separate groups, only the viewer's own groups. The **Campaign** scope lists every player of the
+label across courses; it is a site decision, not a shortcode argument. A refused viewer gets
+no output at all.
+
+Course lifecycle
+----------------
+
+Backup, restore, import and duplication carry an activity's game settings, its direction cards
+and its stash mappings; the label is matched on the target site by idnumber, then name, and only
+created when missing; a design missing on the target site restores the game switched off with
+the default design; stash items are mapped through block_stash's restore or dropped. Player
+profiles do not travel - they belong to the campaign, and a restored activity is a new set of
+scenes. Deleting an activity or a course removes its configuration, cards and stash mappings and
+the progress entries of its scenes; profiles, labels and designs stay. A course reset that deletes
+quiz attempts also clears the scene progress of the course's quizzes.
+
+The game page from the first paint
+----------------------------------
+
+On an attempt page of a running game the server marks the body `smg-game-pending`, and
+`styles.css` hides the native question area behind the mode's frame until the engine has built
+the stage (`smg-game-ready`) or given up (`smg-game-failed`, standard view). Without JavaScript the
+rules do not apply; if the engine never answers, the native page is revealed after 8 seconds.
 
 Subplugins
 ----------
@@ -182,9 +276,13 @@ The runtime is a chain, and every link matters:
 3. Answering calls a web service instead of submitting the page. The question is re-rendered
    from a fragment endpoint, so feedback appears without a full reload. The endpoint serves running
    attempts only; a finished attempt is reviewed on Moodle's review page.
-4. Branch resolution decides the next slot from the outcome and the slot's configuration. A wrong
+4. Branch resolution decides the next slot from the outcome and the slot's configuration. The
+   server decides the outcome once and returns it with the answer, so the client's follow-up
+   requests resolve the same rule. A mark always decides first: a solved scene is `gradedright`,
+   any other mark - wrong, partial, invalid - is `gradedwrong`. Only an answer that is stored but
+   carries no mark at all, such as a reflection a teacher grades by hand, is `complete`. A wrong
    answer stays on the scene unless the author configured a rule for it (a help scene, an early
-   end). On a page with several questions the server decides which one is presented - the active
+   end); `complete` without a rule of its own moves on like the default. On a page with several questions the server decides which one is presented - the active
    quest stage, the offered alternative - and the navigation carries that slot in the URL
    (`smgslot`), honoured only when the player may play it.
 

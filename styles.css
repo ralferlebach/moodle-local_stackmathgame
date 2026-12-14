@@ -1,0 +1,96 @@
+/**
+ * Early game frame for local_stackmathgame (issue #20).
+ *
+ * Loaded by the theme with every page, so it is in effect from the first paint - unlike the
+ * modes' own styles, which their scripts add once loaded. On an attempt page of a running game the
+ * server marks the body "smg-game-pending"; until the engine has built the mode's stage, the
+ * native question area is kept invisible (its space is kept, so nothing jumps) and the mode's
+ * frame is shown in its place. The engine then sets "smg-game-ready", or "smg-game-failed" to
+ * show the standard view.
+ *
+ * Fallbacks, so the page can never stay unusable:
+ *  - without JavaScript nothing here applies: every rule requires body.jsenabled;
+ *  - if the engine never answers, the reveal animation shows the native page after 8 seconds.
+ *
+ * @package    local_stackmathgame
+ * @copyright  2026 Ralf Erlebach
+ * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+
+@keyframes smg-reveal {
+    to {
+        visibility: visible;
+    }
+}
+
+@keyframes smg-frame-out {
+    to {
+        visibility: hidden;
+        opacity: 0;
+    }
+}
+
+@keyframes smg-frame-pulse {
+    0%,
+    100% {
+        opacity: .55;
+    }
+    50% {
+        opacity: 1;
+    }
+}
+
+body.jsenabled.smg-game-pending #responseform {
+    position: relative;
+    min-height: 22rem;
+}
+
+body.jsenabled.smg-game-pending #responseform .que,
+body.jsenabled.smg-game-pending #responseform .submitbtns,
+body.jsenabled.smg-game-pending #mod_quiz_navblock .qn_buttons {
+    visibility: hidden;
+    animation: smg-reveal 0s 8s forwards;
+}
+
+body.jsenabled.smg-game-pending #responseform::before {
+    content: "";
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    border-radius: .75rem;
+    background: radial-gradient(ellipse at 50% 35%, #3b3f6b 0%, #1d1f38 70%);
+    box-shadow: inset 0 0 0 3px rgba(255, 255, 255, .08);
+    animation: smg-frame-out 0s 8s forwards;
+}
+
+body.jsenabled.smg-game-pending #responseform::after {
+    content: "";
+    position: absolute;
+    z-index: 3;
+    top: calc(50% - 1.5rem);
+    left: calc(50% - 1.5rem);
+    width: 3rem;
+    height: 3rem;
+    border-radius: 50%;
+    border: .35rem solid rgba(255, 255, 255, .25);
+    border-top-color: rgba(255, 255, 255, .85);
+    animation: smg-frame-pulse 1.2s ease-in-out infinite, smg-frame-out 0s 8s forwards;
+}
+
+body.jsenabled.smg-game-pending.smg-mode-rpg #responseform::before {
+    background: radial-gradient(ellipse at 50% 30%, #4a5d3a 0%, #1f2a1a 72%);
+}
+
+body.jsenabled.smg-game-pending.smg-mode-exitgames #responseform::before {
+    background: radial-gradient(ellipse at 50% 30%, #3d3d3d 0%, #111 75%);
+}
+
+body.jsenabled.smg-game-pending.smg-mode-wisewizzard #responseform::before {
+    background: radial-gradient(ellipse at 50% 30%, #4b3b6e 0%, #1c1430 72%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    body.jsenabled.smg-game-pending #responseform::after {
+        animation: smg-frame-out 0s 8s forwards;
+    }
+}

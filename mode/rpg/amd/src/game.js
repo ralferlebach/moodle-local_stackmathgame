@@ -141,7 +141,7 @@ define(['local_stackmathgame/game_core', 'core_filters/events'], function(GameCo
     var CACHE_PREFIX = 'smg_rpg_score:';
 
     /**
-     * Build the storage key for the counters of one player in one campaign.
+     * Build the storage key for the counters of one player in one quiz of one campaign.
      *
      * Scoped by user as well as by campaign. sessionStorage belongs to the browser tab, not to
      * the Moodle session: after a logout and a login as somebody else in the same tab the
@@ -153,7 +153,10 @@ define(['local_stackmathgame/game_core', 'core_filters/events'], function(GameCo
      */
     function cacheKeyFor(config) {
         var cfg = config || {};
-        var campaign = cfg.labelid ? 'l' + cfg.labelid : 'q' + (cfg.quizid || 0);
+        // The counters are derived from this quiz's scenes (issue #22: scenes are kept per
+        // activity), so the cache is per quiz too - two quizzes of one campaign must not show
+        // each other's fairies.
+        var campaign = (cfg.labelid ? 'l' + cfg.labelid + ':' : '') + 'q' + (cfg.quizid || 0);
         return CACHE_PREFIX + 'u' + (parseInt(cfg.userid || 0, 10) || 0) + ':' + campaign;
     }
 

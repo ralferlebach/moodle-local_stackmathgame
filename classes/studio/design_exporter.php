@@ -32,13 +32,58 @@ namespace local_stackmathgame\studio;
  *   narrative.json  Narrative text blocks keyed by scene name.
  *   ui.json         UI configuration for the design.
  *   mechanics.json  Mechanics/rules configuration.
- *   assets/         Asset manifest entries (metadata only, not binary files).
+ *   assets/         The artwork: every asset slot, the thumbnail, and the sprite geometry in
+ *                   manifest.json (assetslots, sprites, thumbnail) - the same fields the importer
+ *                   reads, so export → import reproduces the design (issue #25). Older exports
+ *                   carried only assets/manifest.json and no files.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class design_exporter {
+    /** @var int Package schema written by this exporter; manifest "version". */
+    const SCHEMA_VERSION = 2;
+
+    /**
+     * Gather a design's artwork for a package.
+     *
+     * @param \stdClass $design The design record.
+     * @return array [assetslots key => package path, sprites, files path => content];
+     *               [null, [], []] when the artwork of a bundled design cannot be found.
+     */
+    public static function artwork(\stdClass $design): array {
+        $record = json_decode((string)($design->assetmanifestjson ?? '{}'), true) ?: [];
+        $slots = [];
+        $files = [];
+        if (!empty($design->isbundled) || ($record['source'] ?? '') === 'bundled') {
+            $package = \local_stackmathgame\local\packaging\package_registry::get_bundled_package(
+                (string)$design->modecomponent,
+                (string)$design->slug
+            );
+            if (!$package) {
+                return [null, [], []];
+            }
+            $declared = \local_stackmathgame\local\packaging\design_assets::declared($package);
+            foreach ($declared as $key => $relative) {
+                $path = $package['_packagepath'] . '/' . ltrim($relative, '/');
+                if (!is_readable($path)) {
+                    return [null, [], []];
+                }
+                $target = 'assets/' . $key . '.' . strtolower(pathinfo($relative, PATHINFO_EXTENSION));
+                $slots[$key] = $target;
+                $files[$target] = file_get_contents($path);
+            }
+            return [$slots, (array)($package['sprites'] ?? []), $files];
+        }
+        foreach (\local_stackmathgame\local\packaging\design_assets::stored_files($design) as $key => [$filename, $content]) {
+            $target = 'assets/' . $filename;
+            $slots[$key] = $target;
+            $files[$target] = $content;
+        }
+        return [$slots, (array)($record['sprites'] ?? []), $files];
+    }
+
     /**
      * Build and return the raw ZIP content for a design.
      *
@@ -70,14 +115,26 @@ final class design_exporter {
             return null;
         }
 
-        // Build manifest.
+        // The artwork, for an uploaded design from its file area, for a bundled one from the
+        // package directory. A design whose artwork cannot be gathered is not exported at all:
+        // a package without it would, on re-import, replace the design's files with nothing.
+        [$assetslots, $sprites, $files] = self::artwork($design);
+        if ($assetslots === null) {
+            $zip->close();
+            @unlink($zippath);
+            return null;
+        }
+
         $manifest = [
-            'version'       => 1,
+            'version'       => self::SCHEMA_VERSION,
             'name'          => (string)$design->name,
             'slug'          => (string)$design->slug,
             'modecomponent' => (string)$design->modecomponent,
             'description'   => (string)($design->description ?? ''),
+            'versioncode'   => (int)($design->versioncode ?? 1),
             'isbundled'     => !empty($design->isbundled),
+            'assetslots'    => (object)$assetslots,
+            'sprites'       => (object)$sprites,
             'exported'      => date('Y-m-d\TH:i:s\Z'),
             'exportedby'    => 'local_stackmathgame',
         ];
@@ -86,7 +143,6 @@ final class design_exporter {
             json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
         );
 
-        // Add narrative, UI, and mechanics JSON payloads.
         $payloads = [
             'narrative.json' => (string)($design->narrativejson ?? '{}'),
             'ui.json'        => (string)($design->uijson ?? '{}'),
@@ -99,19 +155,12 @@ final class design_exporter {
             }
             $zip->addFromString(
                 $filename,
-                json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
+                json_encode((object)$decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
             );
         }
-
-        // Add asset manifest (metadata only; binary files not included).
-        $assetmanifest = json_decode((string)($design->assetmanifestjson ?? '{}'), true);
-        if (!is_array($assetmanifest)) {
-            $assetmanifest = [];
+        foreach ($files as $path => $content) {
+            $zip->addFromString($path, $content);
         }
-        $zip->addFromString(
-            'assets/manifest.json',
-            json_encode($assetmanifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
-        );
 
         $zip->close();
 

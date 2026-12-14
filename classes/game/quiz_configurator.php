@@ -97,12 +97,29 @@ class quiz_configurator {
      * @return \stdClass The configuration record.
      */
     public static function ensure_default(int $cmid, ?string $modname = null): \stdClass {
-        global $DB, $USER;
+        global $DB;
 
         $record = self::get_plugin_config($cmid);
         if ($record) {
             return $record;
         }
+
+        $id = $DB->insert_record('local_stackmathgame', self::build_default($cmid, $modname));
+        return $DB->get_record('local_stackmathgame', ['id' => $id], '*', MUST_EXIST);
+    }
+
+    /**
+     * The configuration a course-module has before anyone saved one - not stored.
+     *
+     * Read paths use it so that a player opening an activity whose game was never configured
+     * does not write a configuration row as a side effect (issue #21, AK04).
+     *
+     * @param int $cmid The course-module ID.
+     * @param string|null $modname Optional module name hint.
+     * @return \stdClass The unsaved record (no id).
+     */
+    public static function build_default(int $cmid, ?string $modname = null): \stdClass {
+        global $USER;
 
         $cm       = self::get_supported_cm($cmid, $modname);
         $courseid = (int)$cm->course;
@@ -123,9 +140,7 @@ class quiz_configurator {
             'createdby'         => empty($USER->id) ? null : (int)$USER->id,
             'modifiedby'        => empty($USER->id) ? null : (int)$USER->id,
         ];
-
-        $id = $DB->insert_record('local_stackmathgame', $data);
-        return $DB->get_record('local_stackmathgame', ['id' => $id], '*', MUST_EXIST);
+        return $data;
     }
 
     /**
@@ -196,7 +211,7 @@ class quiz_configurator {
         return (int)$DB->insert_record('local_stackmathgame_label', (object)[
             'name'         => 'default',
             'idnumber'     => 'default',
-            'description'  => 'Default global STACK Math Game label.',
+            'description'  => get_string('defaultlabel_desc', 'local_stackmathgame'),
             'status'       => 1,
             'timecreated'  => $now,
             'timemodified' => $now,

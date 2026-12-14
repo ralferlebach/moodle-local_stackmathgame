@@ -35,31 +35,71 @@ use local_stackmathgame\local\packaging\package_registry;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class theme_manager_studio {
+    /** @var int Designs per gallery page (issue #27). */
+    const GALLERY_PERPAGE = 24;
+
+    /**
+     * One page of active designs for the studio gallery, with the total.
+     *
+     * Only the columns the gallery shows are read - not the package JSON - and only one page of
+     * them, so the gallery's cost does not grow with every design and column (issue #27).
+     *
+     * @param int $page Zero-based page.
+     * @param int $perpage Designs per page.
+     * @return array [designs, total].
+     */
+    public static function export_page(int $page = 0, int $perpage = self::GALLERY_PERPAGE): array {
+        global $DB;
+
+        $total = $DB->count_records('local_stackmathgame_design', ['isactive' => 1]);
+        $records = $DB->get_records(
+            'local_stackmathgame_design',
+            ['isactive' => 1],
+            'name ASC, id ASC',
+            'id, name, slug, modecomponent, description, isbundled, isactive, assetmanifestjson',
+            max(0, $page) * $perpage,
+            $perpage
+        );
+        $designs = [];
+        foreach ($records as $design) {
+            $designs[] = self::gallery_entry($design);
+        }
+        return [$designs, $total];
+    }
+
     /**
      * Export all active designs for the studio gallery.
      *
      * @return array<int, array<string, mixed>> Array of design export arrays.
      */
     public static function export_all(): array {
-        $designs = [];
-        foreach (theme_manager::get_all_enabled() as $design) {
-            $runtimeassets = package_registry::build_runtime_assets(
-                (string)$design->modecomponent,
-                (string)$design->slug
-            );
-            $designs[] = [
-                'id'            => (int)$design->id,
-                'name'          => (string)$design->name,
-                'slug'          => (string)$design->slug,
-                'modecomponent' => (string)$design->modecomponent,
-                'description'   => (string)($design->description ?? ''),
-                'isbundled'     => !empty($design->isbundled),
-                'isactive'      => !empty($design->isactive),
-                'thumbnailurl'  => (string)($runtimeassets['thumbnail'] ?? ''),
-                'canexport'     => true,
-            ];
+        return array_map([self::class, 'gallery_entry'], theme_manager::get_all_enabled());
+    }
+
+    /**
+     * One design as the gallery shows it.
+     *
+     * @param \stdClass $design The design record.
+     * @return array The entry.
+     */
+    private static function gallery_entry(\stdClass $design): array {
+        $record = json_decode((string)($design->assetmanifestjson ?? '{}'), true) ?: [];
+        if (($record['source'] ?? '') === 'upload') {
+            $assets = \local_stackmathgame\local\packaging\design_assets::runtime_assets($design);
+        } else {
+            $assets = package_registry::build_runtime_assets((string)$design->modecomponent, (string)$design->slug);
         }
-        return $designs;
+        return [
+            'id'            => (int)$design->id,
+            'name'          => (string)$design->name,
+            'slug'          => (string)$design->slug,
+            'modecomponent' => (string)$design->modecomponent,
+            'description'   => (string)($design->description ?? ''),
+            'isbundled'     => !empty($design->isbundled),
+            'isactive'      => !empty($design->isactive),
+            'thumbnailurl'  => (string)($assets['thumbnail'] ?? ''),
+            'canexport'     => true,
+        ];
     }
 
     /**

@@ -98,6 +98,7 @@ final class bridge_dispatcher_test extends advanced_testcase {
             'score' => 10,
             'xp' => 5,
             'solved' => true,
+            'firstsolve' => true,
         ]);
         $this->assertFalse($result['available'], 'available must be false when block_xp absent');
         $this->assertFalse($result['dispatched'], 'dispatched must be false when block_xp absent');
@@ -117,6 +118,7 @@ final class bridge_dispatcher_test extends advanced_testcase {
             'score' => 10,
             'xp' => 5,
             'solved' => true,
+            'firstsolve' => true,
         ]);
         // Without block_stash, the bridge falls back to the local inventory table.
         // Dispatched is therefore true (local write succeeded), stash=false (no real stash used).
@@ -160,7 +162,7 @@ final class bridge_dispatcher_test extends advanced_testcase {
             1,
             3,
             ['state' => 'gradedright', 'questionid' => 5],
-            ['score' => 10, 'xp' => 5, 'solved' => true]
+            ['score' => 10, 'xp' => 5, 'solved' => true, 'firstsolve' => true]
         );
         $this->assertArrayHasKey('xp', $result);
         $this->assertArrayHasKey('stash', $result);
@@ -210,7 +212,7 @@ final class bridge_dispatcher_test extends advanced_testcase {
             1,
             3,
             ['state' => 'gradedright', 'questionid' => 5],
-            ['score' => 10, 'xp' => 5, 'solved' => true]
+            ['score' => 10, 'xp' => 5, 'solved' => true, 'firstsolve' => true]
         );
 
         $events = $sink->get_events();

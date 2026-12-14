@@ -326,7 +326,10 @@ final class page_group_resolver_test extends game_quiz_testcase {
             $this->fixturequizid
         );
         profile_service::apply_progress((int)$profile->id, [
-            'progress' => ['slots' => ['1' => ['solved' => 1], '2' => ['solved' => 1]]],
+            'progress' => array_replace_recursive(
+                profile_service::node_patch($this->fixturecmid, 1, ['solved' => 1]),
+                profile_service::node_patch($this->fixturecmid, 2, ['solved' => 1])
+            ),
         ]);
         $profile = profile_service::get_or_create_for_quiz((int)$profile->userid, $this->fixturequizid);
 
@@ -374,7 +377,7 @@ final class page_group_resolver_test extends game_quiz_testcase {
             );
             $steps[] = [$decision['action'], $decision['nextslot']];
             profile_service::apply_progress((int)$profile->id, [
-                'progress' => ['slots' => [(string)$stage => ['solved' => 1]]],
+                'progress' => profile_service::node_patch($this->fixturecmid, $stage, ['solved' => 1]),
             ]);
             $profile = profile_service::get_or_create_for_quiz((int)$profile->userid, $this->fixturequizid);
         }

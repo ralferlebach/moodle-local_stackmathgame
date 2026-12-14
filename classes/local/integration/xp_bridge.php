@@ -84,7 +84,9 @@ final class xp_bridge {
             'other'         => $payload + ['labelid' => (int)$profile->labelid],
         ])->trigger();
 
-        if (!empty($deltas['solved'])) {
+        // The event question_solved means "solved for the first time" (issue #24): block_xp and any other
+        // listener may reward it, and a repeat of a solved scene must not be rewarded again.
+        if (!empty($deltas['firstsolve'])) {
             \local_stackmathgame\event\question_solved::create([
                 'context'       => $context,
                 'userid'        => (int)$profile->userid,

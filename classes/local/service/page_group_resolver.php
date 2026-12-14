@@ -125,8 +125,8 @@ final class page_group_resolver {
      * Decide which question of a page the runtime presents.
      *
      * The server's answer to "which slot now", used at first render, on reload and after a stage
-     * change alike. The runtime used to take the first question of the page, whatever the group
-     * resolution said (re-audit N06). A slot asked for explicitly - the navigation puts it in the
+     * change alike: the runtime follows the group resolution, not simply the first question of the
+     * page. A slot asked for explicitly - the navigation puts it in the
      * URL - is honoured only when the player may play it; anything else falls back to the slot
      * the resolution makes active, and on a finished group to the last slot the player played.
      *
@@ -218,9 +218,9 @@ final class page_group_resolver {
      * Resolve a staged quest: every stage in order, the first unsolved one is active.
      *
      * Playable are the stages already solved - a player who has solved stage two can still look
-     * back at stage one - and the active stage. Stages after it are not: they used to be playable
-     * as well, so a stage two steps ahead could be answered, and rewarded, by posting its slot
-     * number, which skipped the quest's order entirely (re-audit N06).
+     * back at stage one - and the active stage. Stages after it are not: otherwise a stage two
+     * steps ahead could be answered, and rewarded, by posting its slot number, which would skip
+     * the quest's order entirely.
      *
      * @param int[] $slots The page's slots in quiz order.
      * @param array $solved Slot numbers already solved.

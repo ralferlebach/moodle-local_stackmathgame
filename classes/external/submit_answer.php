@@ -25,7 +25,6 @@
 namespace local_stackmathgame\external;
 
 use local_stackmathgame\local\service\navigation_resolver;
-use local_stackmathgame\local\service\slot_config_schema;
 
 /**
  * Process a game-side answer submission and return updated attempt metadata.
@@ -69,7 +68,7 @@ class submit_answer extends \core_external\external_api {
         // The session key protects browser-originated POSTs against cross-site request forgery.
         // A web-service call authenticates with a token and carries no cookie session, so there
         // is nothing to forge against - and requiring it there makes the endpoint unusable over
-        // REST, which is how the load plans found this.
+        // REST.
         if (!defined('WS_SERVER') || !WS_SERVER) {
             require_sesskey();
         }
@@ -78,56 +77,12 @@ class submit_answer extends \core_external\external_api {
         $cm         = $attemptobj->get_cm();
         $context    = \context_module::instance((int)$cm->id);
         self::validate_context($context);
-        require_capability('local/stackmathgame:play', $context);
-
-        // The capability says the user may play here; it does not say this attempt is theirs.
-        // Without the owner check any player could post answers into a classmate's attempt, and
-        // the reward would land in that classmate's profile.
-        if ((int)$attemptobj->get_userid() !== (int)$USER->id) {
-            throw new \moodle_exception('notyourattempt', 'quiz');
-        }
-        if ($attemptobj->is_finished()) {
-            throw new \moodle_exception('attemptalreadyclosed', 'quiz');
-        }
-        if (!$attemptobj->is_own_attempt()) {
-            throw new \moodle_exception('notyourattempt', 'quiz');
-        }
-        // A slot the attempt does not have would otherwise surface as an undefined-index notice
-        // several calls deeper, inside the question engine.
-        // get_slots() can hand back the numbers as strings depending on the driver, so compare
-        // on value rather than identity - a strict comparison rejected every valid slot.
-        if (!in_array((int)$slot, array_map('intval', $attemptobj->get_slots()), true)) {
-            throw new \moodle_exception('err_unknownslot', 'local_stackmathgame', '', $slot);
-        }
-
+        // The user's own running attempt, and a slot on offer to them: an answer to a hidden
+        // alternative or to a classmate's attempt is refused before anything is processed. The
+        // same guard protects the read endpoint (issue #6).
+        \local_stackmathgame\local\service\attempt_guard::require_playable_slot($attemptobj, (int)$slot);
         $quizid  = (int)$attemptobj->get_quizid();
 
-        // Belonging to the attempt is not the same as being on offer. Where a quiz page holds
-        // alternatives, the player is given a subset - and the question engine would accept an
-        // answer to any of them, because as far as it is concerned every slot of the attempt is
-        // legitimate. Without this check a player could answer a question they were never shown
-        // by posting its slot number, and collect the reward for it.
-        $groupcmid = (int)$cm->id;
-        $grouppage = \local_stackmathgame\local\service\navigation_resolver::page_for_slot(
-            (int)$cm->instance,
-            (int)$slot
-        );
-        $groupprofile = \local_stackmathgame\local\service\profile_service::get_or_create_for_quiz(
-            (int)$USER->id,
-            $quizid
-        );
-        $solvedslots = \local_stackmathgame\local\service\profile_service::solved_slots($groupprofile);
-        if (
-            !\local_stackmathgame\local\service\page_group_resolver::is_slot_playable(
-                $groupcmid,
-                $grouppage,
-                (int)$slot,
-                (int)$attemptid,
-                $solvedslots
-            )
-        ) {
-            throw new \moodle_exception('err_slotnotoffered', 'local_stackmathgame', '', $slot);
-        }
         // Use cmid as source of truth for config lookup (patch 2026032827).
         $config  = \local_stackmathgame\game\quiz_configurator::ensure_default((int)$cm->id);
         $profile = \local_stackmathgame\local\service\profile_service::get_or_create_for_quiz(
@@ -141,8 +96,8 @@ class submit_answer extends \core_external\external_api {
             $name = (string)($answer['name'] ?? '');
             // The session key is a credential, not an answer. The request itself is protected by
             // require_sesskey() above, which reads the key from the request parameters; a copy
-            // inside the answers is never needed, and keeping one here is how it used to end up
-            // in the event log (re-audit N01).
+            // inside the answers is never needed, and keeping one here would put it into the
+            // event log.
             if ($name === '' || $name === 'sesskey') {
                 continue;
             }
@@ -174,9 +129,9 @@ class submit_answer extends \core_external\external_api {
         try {
             // Processed directly rather than through mod_quiz_external::process_attempt().
             // That route rebuilds $_POST and hands the question engine a request it never
-            // received: the answer was stored, but no behaviour action ever fired, so the
-            // attempt stayed in "todo" with no mark - while the endpoint still reported
-            // "processed". Nothing was graded, nothing was rewarded, and no scene unlocked.
+            // received: the answer is stored, but no behaviour action fires, so the attempt
+            // stays in "todo" with no mark - nothing graded, nothing rewarded, no scene
+            // unlocked, while the endpoint would still report "processed".
             //
             // process_submitted_actions() takes the data per slot with unprefixed field names,
             // which is also what makes the intent explicit: this call submits THIS slot.
@@ -217,7 +172,8 @@ class submit_answer extends \core_external\external_api {
         $feedbackhtml  = '';
         $previousstate = \local_stackmathgame\local\service\profile_service::get_slot_state(
             $profile,
-            $slot
+            $slot,
+            (int)$cm->id
         );
         $scoredelta = 0;
         $xpdelta    = 0;
@@ -231,7 +187,9 @@ class submit_answer extends \core_external\external_api {
         // earlier write - so the guard is a cross-process lock, and the proof lives in
         // tests/load/stackmathgame-capacity-race.js.
         $lockfactory = \core\lock\lock_config::get_lock_factory('local_stackmathgame_reward');
-        $lock = $lockfactory->get_lock('profile' . (int)$profile->id . '_slot' . $slot, 10);
+        // The scene's identity is the activity and the slot (issue #22): slot 3 of one quiz and slot 3
+        // of another quiz of the same label are different scenes and must not wait for each other.
+        $lock = $lockfactory->get_lock('profile' . (int)$profile->id . '_cm' . (int)$cm->id . '_slot' . $slot, 10);
         if (!$lock) {
             // Losing the race is a refusal, not an error: another request is already awarding
             // this scene, and awarding it twice is exactly what must not happen.
@@ -249,7 +207,8 @@ class submit_answer extends \core_external\external_api {
                 );
                 $previousstate = \local_stackmathgame\local\service\profile_service::get_slot_state(
                     $profile,
-                    $slot
+                    $slot,
+                    (int)$cm->id
                 );
                 $slotconfig = \local_stackmathgame\local\service\flow_service::get_slot_config(
                     (int)$cm->id,
@@ -257,14 +216,16 @@ class submit_answer extends \core_external\external_api {
                 );
                 $previousfraction = \local_stackmathgame\local\service\profile_service::get_slot_fraction(
                     $profile,
-                    $slot
+                    $slot,
+                    (int)$cm->id
                 );
                 // Read from the profile rather than from a local variable built later in this
                 // function: the flag has to reflect the state before this submission, and tying
                 // it to the order of statements is how it would quietly stop doing that.
                 $wassolved = \local_stackmathgame\local\service\profile_service::is_slot_solved(
                     $profile,
-                    $slot
+                    $slot,
+                    (int)$cm->id
                 );
                 $deltas     = \local_stackmathgame\local\service\profile_service::calculate_submit_deltas(
                     $previousstate,
@@ -285,7 +246,10 @@ class submit_answer extends \core_external\external_api {
                 $progress         = \local_stackmathgame\local\service\profile_service::decode_json_field(
                     $profile->progressjson ?? '{}'
                 );
-                $slots            = (array)($progress['slots'] ?? []);
+                $slots            = \local_stackmathgame\local\service\profile_service::node_slots(
+                    $progress,
+                    (int)$cm->id
+                );
                 $slotkey          = (string)$slot;
                 $previousattempts = 0;
                 if (isset($slots[$slotkey]) && is_array($slots[$slotkey])) {
@@ -312,7 +276,11 @@ class submit_answer extends \core_external\external_api {
                         'designid'   => (int)$config->designid,
                         'scoredelta' => $scoredelta,
                         'xpdelta'    => $xpdelta,
-                        'progress'   => ['slots' => [$slotkey => $slotpayload]],
+                        'progress'   => \local_stackmathgame\local\service\profile_service::node_patch(
+                            (int)$cm->id,
+                            $slot,
+                            $slotpayload
+                        ),
                         'stats'      => [
                             'lastsubmit' => time(),
                             'laststate'  => $state,
@@ -336,6 +304,9 @@ class submit_answer extends \core_external\external_api {
                         'score' => $scoredelta,
                         'xp' => $xpdelta,
                         'solved' => $cannext,
+                        // The only flag a bridge may reward on: true on exactly one submission
+                        // per scene (issue #24).
+                        'firstsolve' => $firstsolve,
                         ]
                     );
                 } catch (\Throwable $bridgeerr) {
@@ -379,8 +350,10 @@ class submit_answer extends \core_external\external_api {
             $state
         );
 
+        $outcome = navigation_resolver::outcome_for($state, $fraction, $cannext);
+
         return [
-            // The old "accepted" was returned for a failed submit too, which reads like success.
+            // No catch-all "accepted": it would read like success for a failed submit too.
             // A submission that was not processed is a refusal, and the client has to be able to
             // tell the difference without parsing a message.
             'status'        => $processed ? 'processed' : 'notprocessed',
@@ -409,7 +382,7 @@ class submit_answer extends \core_external\external_api {
             'inputnames'    => api::answer_input_names($qa),
             'previousstate' => $previousstate,
             'message'       => $message,
-            'profile'       => api::export_profile($profile),
+            'profile'       => api::export_profile($profile, (int)$cm->id),
             'design'        => api::export_design($design),
             'feedbackhtml'  => $feedbackhtml,
             'scoredelta'    => $scoredelta,
@@ -418,15 +391,17 @@ class submit_answer extends \core_external\external_api {
             'cannext'       => $cannext,
             'firstsolve'    => $firstsolve,
             // Resolved here, once, from the same branch_resolver the rest of the server uses.
-            // The client used to re-read configjson and reach its own conclusion, which is how
-            // `linear` - the default every auto-created slot gets - ended up with no way forward.
+            // A client re-reading configjson would reach its own conclusion, and could leave
+            // `linear` - the default every auto-created slot gets - with no way forward.
+            // The outcome the branching was resolved for. The client hands it to the prefetch,
+            // so both decide the same way; an outcome rebuilt from cannext could never reach a
+            // "complete" rule (issue #2).
+            'outcome'       => $outcome,
             'navigation'    => navigation_resolver::resolve(
                 (int)$cm->id,
                 $quizid,
                 $slot,
-                $cannext
-                    ? slot_config_schema::OUTCOME_GRADEDRIGHT
-                    : slot_config_schema::OUTCOME_GRADEDWRONG,
+                $outcome,
                 $profile,
                 $attemptid
             ),
@@ -438,9 +413,9 @@ class submit_answer extends \core_external\external_api {
      *
      * The event log keeps what a teacher or developer needs to understand a submission: the
      * question's own response fields (with STACK's validation echoes) and the sequence check. It is
-     * a positive list on purpose. The previous form logged the whole request with its keys thrown
-     * away, which put the session key into the database next to the answer (re-audit N01) - and a
-     * negative list would have to be extended every time a client sends something new.
+     * a positive list on purpose: logging the whole request would put the session key into the
+     * database next to the answer, and a negative list would have to be extended every time a
+     * client sends something new.
      *
      * @param \question_attempt $qa The question attempt that was submitted.
      * @param array $flatpayload The submitted fields, prefixed name => value.
@@ -542,6 +517,12 @@ class submit_answer extends \core_external\external_api {
             'scoredelta'    => new \core_external\external_value(PARAM_INT, 'Score delta'),
             'xpdelta'       => new \core_external\external_value(PARAM_INT, 'XP delta'),
             'canretry'      => new \core_external\external_value(PARAM_BOOL, 'Whether retry remains possible'),
+            'outcome'       => new \core_external\external_value(
+                PARAM_ALPHA,
+                'Branching outcome of this submission: gradedright, gradedwrong or complete',
+                VALUE_DEFAULT,
+                'gradedwrong'
+            ),
             'cannext'       => new \core_external\external_value(PARAM_BOOL, 'Whether frontend may advance immediately'),
             'firstsolve'    => new \core_external\external_value(
                 PARAM_BOOL,

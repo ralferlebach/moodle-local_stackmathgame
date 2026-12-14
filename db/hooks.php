@@ -38,4 +38,9 @@ $callbacks = [
         'callback' => \local_stackmathgame\hook\output_hooks::class . '::inject_game_assets',
         'priority' => 500,
     ],
+    [
+        // The early game frame's status line (issue #20), on the pages inject_game_assets marked.
+        'hook' => \core\hook\output\before_standard_top_of_body_html_generation::class,
+        'callback' => \local_stackmathgame\hook\output_hooks::class . '::early_frame_status',
+    ],
 ];

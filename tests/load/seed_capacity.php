@@ -69,13 +69,19 @@ $context = \context_module::instance($cmid);
 
 // STACK questions, because the game behaviour only accepts multi-part gradable ones.
 $qcategory = question_make_default_categories([$context]);
-$added = smg_seed_import_questions(
-    __DIR__ . '/../fixtures/stack_playwright.xml',
-    $qcategory,
-    $course,
-    $quizrecord,
-    $context
-);
+// NODES > 1 puts the question into that many slots: separate scenes of one profile, for the
+// race of parallel writes to different scenes (issue #22).
+$nodes = max(1, (int)(getenv('NODES') ?: 1));
+$added = 0;
+for ($n = 0; $n < $nodes; $n++) {
+    $added += smg_seed_import_questions(
+        __DIR__ . '/../fixtures/stack_playwright.xml',
+        $qcategory,
+        $course,
+        $quizrecord,
+        $context
+    );
+}
 if ($added === 0) {
     cli_error('No questions could be imported - check tests/fixtures/.');
 }
@@ -90,12 +96,14 @@ $DB->update_record('local_stackmathgame', $config);
 // The reward the race asserts against. Written through flow_service so it goes into configjson
 // the same way the flow editor writes it - a hand-built row would test a shape nothing else uses.
 $slot = 1;
-$slotconfig = \local_stackmathgame\local\service\flow_service::get_slot_config($cmid, $slot);
-$slotconfig['rewards']['xp'] = $rewardxp;
-$slotconfig['rewards']['score'] = $rewardscore;
-$errors = \local_stackmathgame\local\service\flow_service::save_slot_config($cmid, $slot, $slotconfig);
-if ($errors) {
-    cli_error('Could not configure the reward: ' . implode(' ', $errors));
+for ($s = 1; $s <= $nodes; $s++) {
+    $slotconfig = \local_stackmathgame\local\service\flow_service::get_slot_config($cmid, $s);
+    $slotconfig['rewards']['xp'] = $rewardxp;
+    $slotconfig['rewards']['score'] = $rewardscore;
+    $errors = \local_stackmathgame\local\service\flow_service::save_slot_config($cmid, $s, $slotconfig);
+    if ($errors) {
+        cli_error('Could not configure the reward: ' . implode(' ', $errors));
+    }
 }
 
 $username = 'smgrace' . $now;
@@ -160,4 +168,7 @@ echo "export VALFIELD='" . $qa->get_qt_field_name('ans1_val') . "'\n";
 echo "export SUBMITFIELD='" . $qa->get_behaviour_field_name('submit') . "'\n";
 echo "export SEQFIELD='" . $qa->get_control_field_name('sequencecheck') . "'\n";
 echo "export EXPECTED_XP='" . $rewardxp . "'\n";
+echo "export NODES='" . $nodes . "'\n";
+// The field prefix of the attempt's usage; slot n's fields are <prefix><n>_ans1 and so on.
+echo "export FIELDPREFIX='" . substr($qa->get_qt_field_name('ans1'), 0, strpos($qa->get_qt_field_name('ans1'), ':') + 1) . "'\n";
 echo "export TOKEN='" . $token . "'\n";

@@ -130,6 +130,8 @@ final class stack_submit_test extends advanced_testcase {
 
         quiz_configurator::ensure_default($this->cmid);
         question_map_service::ensure_for_cmid($this->cmid);
+        // The game runs: a game that is off pays nothing and is refused (issue #21).
+        $DB->set_field('local_stackmathgame', 'enabled', 1, ['cmid' => $this->cmid]);
 
         $this->student = $generator->create_user();
         $generator->enrol_user($this->student->id, $course->id, 'student');
@@ -274,6 +276,7 @@ final class stack_submit_test extends advanced_testcase {
         $this->assertSame(42, $result['scoredelta']);
         $this->assertSame(17, $result['xpdelta']);
         $this->assertTrue($result['cannext']);
+        $this->assertSame('gradedright', $result['outcome'], 'A correct answer must branch as gradedright.');
     }
 
     /**
@@ -289,6 +292,7 @@ final class stack_submit_test extends advanced_testcase {
         $this->assertSame(0, $result['scoredelta']);
         $this->assertSame(0, $result['xpdelta']);
         $this->assertFalse($result['cannext']);
+        $this->assertSame('gradedwrong', $result['outcome'], 'A wrong answer must branch as gradedwrong.');
         $this->assertSame('stay', $result['navigation']['action']);
     }
 

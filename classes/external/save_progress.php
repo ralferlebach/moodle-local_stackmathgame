@@ -24,16 +24,22 @@
 
 namespace local_stackmathgame\external;
 
-use local_stackmathgame\local\service\profile_service;
-
 /**
- * Persist game progress deltas for the current quiz/label profile.
+ * Legacy quiz form of save_activity_progress: stores the browser's presentation state only.
+ *
+ * Earns nothing - see save_activity_progress (issue #21).
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class save_progress extends \core_external\external_api {
+    /** @var string Description of the delta parameters, which must be 0. */
+    const NOREWARD = 'Must be 0: rewards are paid by the server';
+
+    /** @var string Description of the client state parameters. */
+    const CLIENTJSON = 'Client state: a flat JSON object of plain values, stored under "client"';
+
     /**
      * Describe input parameters.
      *
@@ -42,13 +48,13 @@ class save_progress extends \core_external\external_api {
     public static function execute_parameters(): \core_external\external_function_parameters {
         return new \core_external\external_function_parameters([
             'quizid'            => new \core_external\external_value(PARAM_INT, 'Quiz id'),
-            'scoredelta'        => new \core_external\external_value(PARAM_INT, 'Score delta', VALUE_DEFAULT, 0),
-            'xpdelta'           => new \core_external\external_value(PARAM_INT, 'XP delta', VALUE_DEFAULT, 0),
-            'softcurrencydelta' => new \core_external\external_value(PARAM_INT, 'Soft currency delta', VALUE_DEFAULT, 0),
-            'hardcurrencydelta' => new \core_external\external_value(PARAM_INT, 'Hard currency delta', VALUE_DEFAULT, 0),
-            'progressjson'      => new \core_external\external_value(PARAM_RAW, 'Progress patch as JSON', VALUE_DEFAULT, '{}'),
-            'flagsjson'         => new \core_external\external_value(PARAM_RAW, 'Flags patch as JSON', VALUE_DEFAULT, '{}'),
-            'statsjson'         => new \core_external\external_value(PARAM_RAW, 'Stats patch as JSON', VALUE_DEFAULT, '{}'),
+            'scoredelta'        => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'xpdelta'           => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'softcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'hardcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
+            'progressjson'      => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
+            'flagsjson'         => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
+            'statsjson'         => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
             'eventtype'         => new \core_external\external_value(
                 PARAM_ALPHANUMEXT,
                 'Logged event type',

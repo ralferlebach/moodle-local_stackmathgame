@@ -108,7 +108,11 @@ final class output_hooks_test extends game_quiz_testcase {
                 $this->fixturequizid
             );
             \local_stackmathgame\local\service\profile_service::apply_progress((int)$profile->id, [
-                'progress' => ['slots' => ['1' => ['solved' => 1]]],
+                'progress' => \local_stackmathgame\local\service\profile_service::node_patch(
+                    $this->fixturecmid,
+                    1,
+                    ['solved' => 1]
+                ),
             ]);
             $this->assertSame(2, $presented((int)$student->id));
 

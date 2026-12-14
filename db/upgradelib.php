@@ -197,3 +197,152 @@ function local_stackmathgame_redact_sesskey_values(array $answers): array {
     }
     return $kept;
 }
+
+/**
+ * Withdraw the label-creation right that earlier releases gave editing teachers by default.
+ *
+ * Up to 2026090222 the capability definition granted local/stackmathgame:managelabels to the
+ * editingteacher archetype. Moodle keeps a role's capabilities when only the default in
+ * db/access.php changes, so every site installed before then still lets each editing teacher add
+ * to the site-wide label namespace - the opposite of the documented model (issue #8).
+ *
+ * Only the old default is withdrawn: an ALLOW in the system context on a role whose archetype is
+ * editingteacher. Grants a site made deliberately elsewhere - on other roles, or as an override in
+ * a category, course or activity - are left alone and listed, so an administrator can review them.
+ *
+ * @return array Two lists of strings: 'withdrawn' and 'kept', for the upgrade log.
+ */
+function local_stackmathgame_upgrade_withdraw_teacher_managelabels(): array {
+    global $DB;
+
+    $capability = 'local/stackmathgame:managelabels';
+    $systemid = \context_system::instance()->id;
+    $report = ['withdrawn' => [], 'kept' => []];
+
+    $teacherroles = $DB->get_records('role', ['archetype' => 'editingteacher'], '', 'id, shortname');
+    foreach ($teacherroles as $role) {
+        $default = $DB->get_record('role_capabilities', [
+            'roleid' => $role->id,
+            'capability' => $capability,
+            'contextid' => $systemid,
+        ]);
+        if ($default && (int)$default->permission === CAP_ALLOW) {
+            unassign_capability($capability, (int)$role->id, $systemid);
+            $report['withdrawn'][] = $role->shortname;
+        }
+    }
+
+    $remaining = $DB->get_records_select(
+        'role_capabilities',
+        'capability = :cap AND permission = :allow',
+        ['cap' => $capability, 'allow' => CAP_ALLOW]
+    );
+    foreach ($remaining as $grant) {
+        $role = $DB->get_record('role', ['id' => $grant->roleid], 'shortname, archetype');
+        // The current default - managers, site-wide - is not a decision anybody needs to review.
+        if ((int)$grant->contextid === $systemid && $role && $role->archetype === 'manager') {
+            continue;
+        }
+        $report['kept'][] = ($role ? $role->shortname : '?') . '@context' . (int)$grant->contextid;
+    }
+    return $report;
+}
+
+
+/**
+ * Move each profile's scenes from bare slot numbers to their activity (issue #22).
+ *
+ * Until 2026090254 a profile kept its scenes in progressjson.slots, keyed by slot number alone -
+ * and a profile belongs to a label that several quizzes can share, so slot 3 of one quiz and
+ * slot 3 of another were the same entry. They now live in progressjson.activities.<cmid>.slots.
+ *
+ * Old entries carry no quiz, so they are attributed by evidence:
+ *  - exactly one quiz of the label holds attempts by the player: the entries are that quiz's;
+ *  - several do: the entries go to the quiz the player last played (lastquizid) - the one the
+ *    newest entries most likely came from - and the other quizzes start without them;
+ *  - none can be told: the entries are not attributed.
+ * Whatever was not attributed with certainty is kept, unread, under legacyslots, and every
+ * profile touched gets a line in progressjson.migrations saying what was done, so a teacher or
+ * administrator can trace a missing or doubtful scene back to this step.
+ *
+ * Idempotent: a profile without progressjson.slots is left alone.
+ *
+ * @return array Counts: moved (one quiz), guessed (several, lastquizid used), kept (unattributed).
+ */
+function local_stackmathgame_upgrade_scope_progress_by_activity(): array {
+    global $DB;
+
+    $report = ['moved' => 0, 'guessed' => 0, 'kept' => 0];
+    $like = $DB->sql_like('progressjson', ':needle');
+    $rs = $DB->get_recordset_select(
+        'local_stackmathgame_profile',
+        $like,
+        ['needle' => '%"slots"%'],
+        'id',
+        'id, userid, labelid, lastquizid, progressjson'
+    );
+    foreach ($rs as $profile) {
+        $progress = json_decode((string)$profile->progressjson, true);
+        if (!is_array($progress) || !array_key_exists('slots', $progress)) {
+            continue;
+        }
+        $legacy = is_array($progress['slots']) ? $progress['slots'] : [];
+        unset($progress['slots']);
+
+        $candidates = array_map('intval', $DB->get_fieldset_sql(
+            "SELECT DISTINCT c.cmid
+               FROM {local_stackmathgame} c
+               JOIN {course_modules} cm ON cm.id = c.cmid
+               JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+               JOIN {quiz_attempts} qa ON qa.quiz = cm.instance AND qa.userid = :userid
+              WHERE c.labelid = :labelid
+           ORDER BY c.cmid",
+            ['modname' => 'quiz', 'userid' => $profile->userid, 'labelid' => $profile->labelid]
+        ));
+        $lastcmid = 0;
+        if (!empty($profile->lastquizid)) {
+            $cm = get_coursemodule_from_instance('quiz', (int)$profile->lastquizid, 0, false, IGNORE_MISSING);
+            $lastcmid = $cm ? (int)$cm->id : 0;
+        }
+
+        $target = 0;
+        $how = 'kept';
+        if (count($candidates) === 1) {
+            $target = $candidates[0];
+            $how = 'moved';
+        } else if ($lastcmid && (in_array($lastcmid, $candidates, true) || !$candidates)) {
+            $target = $lastcmid;
+            $how = count($candidates) > 1 ? 'guessed' : 'moved';
+        }
+
+        if ($legacy && $target) {
+            $key = (string)$target;
+            $current = (array)($progress['activities'][$key]['slots'] ?? []);
+            // Entries already written in the new shape are newer than the old ones: they win.
+            $progress['activities'][$key]['slots'] = array_replace($legacy, $current);
+        }
+        if ($legacy && $how !== 'moved') {
+            $progress['legacyslots'] = $legacy;
+        }
+        $progress['migrations'][] = [
+            'step' => 'scope_progress_by_activity',
+            'version' => 2026090254,
+            'time' => time(),
+            'entries' => count($legacy),
+            'result' => $legacy ? $how : 'empty',
+            'target' => $target,
+            'candidates' => $candidates,
+        ];
+        $DB->set_field(
+            'local_stackmathgame_profile',
+            'progressjson',
+            json_encode($progress, JSON_UNESCAPED_UNICODE),
+            ['id' => $profile->id]
+        );
+        if ($legacy) {
+            $report[$how]++;
+        }
+    }
+    $rs->close();
+    return $report;
+}

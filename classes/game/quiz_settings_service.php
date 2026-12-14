@@ -21,11 +21,10 @@ use local_stackmathgame\local\service\prerequisite_checker;
 /**
  * Validation and saving of the quiz-level game settings, in one place.
  *
- * The settings page used to validate in the form and save in the page script, with the form
- * checking the stored configuration rather than the submitted one and the page script creating
- * labels outside any transaction (issue #14). Both halves now call this class: validate() states
- * every rule once, save() applies them again on the server - a form is not a security boundary -
- * and writes label and configuration together or not at all.
+ * The form and the page script both call this class, so the rules are checked against the
+ * submitted values, not the stored configuration (issue #14): validate() states every rule once,
+ * save() applies them again on the server - a form is not a security boundary - and writes label
+ * and configuration in one transaction, together or not at all.
  *
  * Rules for labels, as shown to the teacher in the help text:
  *  - A name typed into "new label" wins over the selection: typing a name is the explicit act.
@@ -50,8 +49,8 @@ class quiz_settings_service {
     /**
      * Return the values the form starts with, without writing anything.
      *
-     * Opening or cancelling the settings page must not change the site. The page used to call
-     * ensure_default(), which inserted a configuration row, the default label and possibly the
+     * Opening or cancelling the settings page must not change the site, so this does not call
+     * ensure_default(), which would insert a configuration row, the default label and possibly the
      * bundled designs as soon as a teacher merely looked at the page.
      *
      * @param int $cmid The course-module ID.
@@ -89,9 +88,8 @@ class quiz_settings_service {
     /**
      * Classify the submitted design field.
      *
-     * Keep, clear and invalid used to be one case: every non-positive value silently kept the old
-     * design, so a negative or garbled id was "accepted" and a draft could not drop its design
-     * (re-audit N05). They are now told apart.
+     * Keep, clear and invalid are distinct cases: a negative or garbled id must be refused rather
+     * than silently keep the stored design, and a draft must be able to drop its design.
      *
      * @param array $data The submitted values.
      * @return array [one of the DESIGN_* constants, the design id (0 unless DESIGN_SET)].
@@ -119,7 +117,7 @@ class quiz_settings_service {
      * The service is a public operation, called by the settings page but callable from anywhere.
      * Relying on the page's require_capability() made the page the security boundary; a caller
      * passing another activity's context - or a context of its own choosing - could otherwise
-     * save settings for a quiz it may not configure (re-audit N05).
+     * save settings for a quiz it may not configure.
      *
      * @param int $cmid The course-module ID.
      * @param \context $context The context the caller claims for it.
@@ -179,8 +177,7 @@ class quiz_settings_service {
                 $errors['labelid'] = get_string('err_labelrequired', 'local_stackmathgame');
             } else {
                 // Checked even when unchanged: a label archived or deleted since the last save is
-                // no longer one a quiz may be saved with, and "it was fine before" is not a reason
-                // to keep writing it (re-audit N05).
+                // not one a quiz may be saved with, whatever was stored before.
                 $label = $DB->get_record('local_stackmathgame_label', ['id' => $labelid]);
                 if (!$label || !self::label_is_active($label)) {
                     $errors['labelid'] = get_string('err_labelinvalid', 'local_stackmathgame');
@@ -216,7 +213,7 @@ class quiz_settings_service {
 
         // Switching the game on is checked against the submitted design, not the stored one: a
         // teacher choosing a design and activating in the same save must not be refused because
-        // the old design was missing.
+        // the stored design is missing.
         if ($enabled && !isset($errors['designid_group'])) {
             $blockers = prerequisite_checker::get_blockers($cmid, $effectivedesign);
             if ($blockers) {

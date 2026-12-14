@@ -95,3 +95,27 @@ Feature: Authoring the game flow of a quiz
     When I am on the "Game Quiz" "local_stackmathgame > Game settings" page
     And I follow "Game flow"
     Then I should see "Game flow"
+
+  Scenario: Changing the quiz and resynchronising keeps the direction cards
+    # Issue #1: quiz changed, flow rebuilt, configuration kept.
+    Given I am on the "Game Quiz" "local_stackmathgame > Game flow" page
+    And I click on "Edit" "link" in the "Scene one" "table_row"
+    And I set the field "Scene type" to "Boss"
+    And I set the field "Shown when the scene opens" to "The dragon stirs."
+    And I press "Save changes"
+    And the following "questions" exist:
+      | questioncategory | qtype       | name       | questiontext |
+      | Test questions   | shortanswer | Scene four | 4 + 4?       |
+    # The generator only appends to page 1 here; that puts Scene four in slot 2 and moves the
+    # later scenes up by one - a real reorganisation of the quiz.
+    And quiz "Game Quiz" contains the following questions:
+      | question   | page |
+      | Scene four | 1    |
+    When I am on the "Game Quiz" "local_stackmathgame > Game flow" page
+    And I press "Resynchronise with the quiz"
+    Then I should see "Existing scene configuration was kept"
+    And I should see "Scene four"
+    When I click on "Edit" "link" in the "Scene one" "table_row"
+    Then the field "Scene type" matches value "Boss"
+    And the field "Shown when the scene opens" matches value "The dragon stirs."
+

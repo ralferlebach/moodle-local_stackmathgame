@@ -41,6 +41,50 @@ use xmldb_table;
  */
 final class question_map_service {
     /**
+     * Synchronise the map at most once per request (issue #27).
+     *
+     * Runtime paths - submit, navigation, prefetch, group resolution - would otherwise run the
+     * full synchronisation several times in one answer. The quiz cannot change in the middle of a
+     * request, so the first synchronisation of the request stands for the rest. The authoring
+     * pages and the explicit "synchronise" action still call ensure_for_cmid() directly.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @return array Summary counters of the synchronisation this request made.
+     */
+    public static function ensure_once(int $cmid): array {
+        $cache = self::request_cache();
+        $summary = $cache->get($cmid);
+        if ($summary === false) {
+            $summary = self::ensure_for_cmid($cmid);
+            $cache->set($cmid, $summary);
+        }
+        return $summary;
+    }
+
+    /**
+     * Forget which course-modules were synchronised in this request.
+     *
+     * @param int|null $cmid One course-module, or null for all.
+     */
+    public static function reset_request_cache(?int $cmid = null): void {
+        if ($cmid === null) {
+            self::request_cache()->purge();
+        } else {
+            self::request_cache()->delete($cmid);
+        }
+    }
+
+    /**
+     * The request-scoped record of synchronised course-modules (a MUC request cache, which Moodle
+     * also empties between unit tests).
+     *
+     * @return \cache The cache.
+     */
+    private static function request_cache(): \cache {
+        return \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapsync');
+    }
+
+    /**
      * Ensure question-map rows exist and are canonical for one activity.
      *
      * @param int $cmid The quiz course-module ID.
@@ -95,11 +139,19 @@ final class question_map_service {
             $summary['deleted'] += count($deleteids);
         }
 
+        // Every old row counts, also those of slots the quiz no longer has: when a question is
+        // removed, the ones behind it move up and their cards sit on slot numbers now gone.
+        $oldrows = $byslot;
+        foreach ($existingrows as $row) {
+            if (!isset($oldrows[(int)$row->slotnumber])) {
+                $oldrows[(int)$row->slotnumber] = $row;
+            }
+        }
+        $cards = self::cards_following_questions($oldrows, $slots);
+
         foreach ($slots as $slotnumber => $slot) {
             $existing = $byslot[$slotnumber] ?? null;
-            $configjson = $existing && !empty($existing->configjson)
-                ? (string)$existing->configjson
-                : json_encode(slot_config_schema::defaults(), JSON_UNESCAPED_UNICODE);
+            $configjson = $cards[$slotnumber];
             $nodekey = $existing && !empty($existing->nodekey)
                 ? (string)$existing->nodekey
                 : 'slot_' . $slotnumber;
@@ -161,6 +213,98 @@ final class question_map_service {
         }
 
         return $summary;
+    }
+
+    /**
+     * The direction card each slot gets after the quiz changed (issue #1, policy of issue #22).
+     *
+     * A card belongs to its question, not to the position it happens to have: when a teacher
+     * inserts, removes or reorders questions, the card moves with its question. "Its question" is
+     * the question bank entry, so a new version of the same question keeps its card. A slot whose
+     * question is new to the quiz gets the default card - never the card of the question that
+     * used to sit there. Jump targets are moved along with the questions they point at; a target
+     * whose question left the quiz is kept as it was and reported by the flow page's validation.
+     *
+     * Progress is a different matter: it records what a player did in an attempt's slot, and
+     * attempts keep their own question layout, so it is not moved (see profile_service).
+     *
+     * @param array $byslot Existing map rows by old slot number, removed slots included.
+     * @param array $slots The quiz's slot records by slot number (questionid).
+     * @return array Slot number => configjson for the new layout.
+     */
+    private static function cards_following_questions(array $byslot, array $slots): array {
+        $defaults = json_encode(slot_config_schema::defaults(), JSON_UNESCAPED_UNICODE);
+        $questionids = array_filter(array_merge(
+            array_map(static fn($row) => (int)$row->questionid, $byslot),
+            array_map(static fn($slot) => (int)$slot->questionid, $slots)
+        ));
+        $entries = self::bank_entries($questionids);
+        $entryof = static fn(int $questionid): int => (int)($entries[$questionid] ?? -$questionid);
+
+        // Old slot => entry, and entry => old card.
+        $oldentry = [];
+        $cardbyentry = [];
+        foreach ($byslot as $oldslot => $row) {
+            $entry = $entryof((int)$row->questionid);
+            $oldentry[(int)$oldslot] = $entry;
+            if (!isset($cardbyentry[$entry]) && !empty($row->configjson)) {
+                $cardbyentry[$entry] = (string)$row->configjson;
+            }
+        }
+        // Entry => new slot, for moving jump targets.
+        $newslotofentry = [];
+        foreach ($slots as $slotnumber => $slot) {
+            $newslotofentry[$entryof((int)$slot->questionid)] = (int)$slotnumber;
+        }
+
+        $result = [];
+        foreach ($slots as $slotnumber => $slot) {
+            $entry = $entryof((int)$slot->questionid);
+            $json = $cardbyentry[$entry] ?? null;
+            if ($json === null) {
+                $result[$slotnumber] = $defaults;
+                continue;
+            }
+            $card = json_decode($json, true);
+            if (is_array($card) && !empty($card['branching']) && is_array($card['branching'])) {
+                foreach ($card['branching'] as $outcome => $rule) {
+                    $target = (int)($rule['target'] ?? 0);
+                    if (($rule['mode'] ?? '') !== 'slot' || $target <= 0 || !isset($oldentry[$target])) {
+                        continue;
+                    }
+                    $moved = $newslotofentry[$oldentry[$target]] ?? null;
+                    if ($moved !== null && $moved !== $target) {
+                        $card['branching'][$outcome]['target'] = $moved;
+                    }
+                }
+                $json = json_encode($card, JSON_UNESCAPED_UNICODE);
+            }
+            $result[$slotnumber] = $json;
+        }
+        return $result;
+    }
+
+    /**
+     * The question bank entry of each question, where the schema has entries.
+     *
+     * @param int[] $questionids Question ids.
+     * @return array Question id => entry id.
+     */
+    private static function bank_entries(array $questionids): array {
+        global $DB;
+
+        $questionids = array_values(array_unique(array_filter($questionids)));
+        if (!$questionids || !$DB->get_manager()->table_exists('question_versions')) {
+            return [];
+        }
+        [$insql, $params] = $DB->get_in_or_equal($questionids, SQL_PARAMS_NAMED);
+        return array_map('intval', $DB->get_records_select_menu(
+            'question_versions',
+            "questionid {$insql}",
+            $params,
+            '',
+            'questionid, questionbankentryid'
+        ));
     }
 
     /**

@@ -218,17 +218,46 @@ function xmldb_local_stackmathgame_upgrade(int $oldversion): bool {
     }
 
     if ($oldversion < 2026090251) {
-        // Session keys are no longer logged with an answer, and the ones already logged are
-        // removed (re-audit N01). The rule is documented at the helper.
+        // Session keys are not logged with an answer; this removes the ones already logged.
+        // The rule is documented at the helper.
         local_stackmathgame_redact_eventlog_sesskeys();
 
-        // Fresh installations never had the default label: it was created lazily the first time
-        // a configuration row was written, and since opening the settings page writes nothing, a
-        // teacher on a new site had no label to choose and could not save (re-audit N05). The
-        // installer now creates it; this brings existing sites level.
+        // Every site needs the default label: opening the settings page writes nothing, so a
+        // teacher on a site without it has no label to choose and cannot save. The installer
+        // creates it; this brings existing sites level.
         \local_stackmathgame\game\quiz_configurator::ensure_default_label();
 
         upgrade_plugin_savepoint(true, 2026090251, 'local', 'stackmathgame');
+    }
+
+    if ($oldversion < 2026090253) {
+        // Editing teachers no longer create site-wide labels by default (issue #8). Releases up
+        // to 2026090222 granted it, and an upgrade keeps such grants unless they are withdrawn.
+        $report = local_stackmathgame_upgrade_withdraw_teacher_managelabels();
+        if ($report['withdrawn']) {
+            mtrace('local_stackmathgame: managelabels withdrawn from the default of: ' .
+                implode(', ', $report['withdrawn']));
+        }
+        if ($report['kept']) {
+            mtrace('local_stackmathgame: managelabels kept as deliberately granted: ' .
+                implode(', ', $report['kept']));
+        }
+        upgrade_plugin_savepoint(true, 2026090253, 'local', 'stackmathgame');
+    }
+
+    if ($oldversion < 2026090254) {
+        // Scenes are kept per activity instead of by bare slot number (issue #22): two quizzes of
+        // one label no longer share "slot 3". How the old entries are attributed is documented
+        // at the helper; every profile touched records it in progressjson.migrations.
+        $report = local_stackmathgame_upgrade_scope_progress_by_activity();
+        mtrace(sprintf(
+            'local_stackmathgame: progress by activity - %d moved, %d attributed to the last quiz played, '
+                . '%d kept unattributed under legacyslots',
+            $report['moved'],
+            $report['guessed'],
+            $report['kept']
+        ));
+        upgrade_plugin_savepoint(true, 2026090254, 'local', 'stackmathgame');
     }
 
     return true;

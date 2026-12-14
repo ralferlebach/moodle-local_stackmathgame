@@ -273,13 +273,25 @@ final class flow_service_test extends advanced_testcase {
      * other rewards.
      */
     public function test_stash_reward_round_trips(): void {
+        global $DB;
+
+        if (!\local_stackmathgame\local\integration\availability::has_block_stash()) {
+            $this->markTestSkipped('block_stash is not installed: a stash reward cannot be configured.');
+        }
+        // A real item of the quiz's own course: the save refuses any other (issue #24).
+        $courseid = (int)$DB->get_field('course_modules', 'course', ['id' => $this->cmid]);
+        $stashid = $DB->insert_record('block_stash', (object)['courseid' => $courseid, 'timecreated' => time(),
+            'timemodified' => time()]);
+        $itemid = (int)$DB->insert_record('block_stash_items', (object)['stashid' => $stashid, 'name' => 'Gem',
+            'detail' => '', 'detailformat' => FORMAT_HTML, 'amounttopickup' => 0, 'timecreated' => time(),
+            'timemodified' => time()]);
         $config = flow_service::get_slot_config($this->cmid, 1);
-        $config['rewards']['stash'] = ['itemid' => 7, 'quantity' => 3];
+        $config['rewards']['stash'] = ['itemid' => $itemid, 'quantity' => 3];
 
         $this->assertSame([], flow_service::save_slot_config($this->cmid, 1, $config));
 
         $stored = flow_service::get_slot_config($this->cmid, 1);
-        $this->assertSame(7, $stored['rewards']['stash']['itemid']);
+        $this->assertSame($itemid, $stored['rewards']['stash']['itemid']);
         $this->assertSame(3, $stored['rewards']['stash']['quantity']);
     }
 
@@ -303,11 +315,13 @@ final class flow_service_test extends advanced_testcase {
      * take items away from a player who just solved a scene.
      */
     public function test_stash_quantity_is_clamped(): void {
+        // Checked on the schema the save runs through: the save itself also checks the item
+        // against the course's stash (issue #24), which is not what this test is about.
         $config = flow_service::get_slot_config($this->cmid, 1);
         $config['rewards']['stash'] = ['itemid' => 4, 'quantity' => -5];
-        flow_service::save_slot_config($this->cmid, 1, $config);
+        $normalised = \local_stackmathgame\local\service\slot_config_schema::parse(json_encode($config));
 
-        $this->assertSame(1, flow_service::get_slot_config($this->cmid, 1)['rewards']['stash']['quantity']);
+        $this->assertSame(1, $normalised['rewards']['stash']['quantity']);
     }
     /**
      * A quiz without section headings is one unnamed level.

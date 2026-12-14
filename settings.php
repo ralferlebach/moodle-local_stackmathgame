@@ -36,5 +36,28 @@ if ($hassiteconfig) {
         get_string('settingsdesc', 'local_stackmathgame')
     ));
 
+    // How long the game's own diagnostic log is kept (issue #23, AK05). Profiles - the game
+    // state - are not affected.
+    $settings->add(new admin_setting_configtext(
+        'local_stackmathgame/eventlogretentiondays',
+        get_string('eventlogretentiondays', 'local_stackmathgame'),
+        get_string('eventlogretentiondays_desc', 'local_stackmathgame'),
+        \local_stackmathgame\task\purge_eventlog::DEFAULT_DAYS,
+        PARAM_INT
+    ));
+
+    // Whose names a leaderboard may show (issue #26). Course scope is the protective default; the
+    // campaign scope lists every player of a label across courses and must be chosen here.
+    $settings->add(new admin_setting_configselect(
+        'local_stackmathgame/leaderboardscope',
+        get_string('leaderboardscope', 'local_stackmathgame'),
+        get_string('leaderboardscope_desc', 'local_stackmathgame'),
+        \local_stackmathgame\shortcodes::LEADERBOARD_COURSE,
+        [
+            \local_stackmathgame\shortcodes::LEADERBOARD_COURSE => get_string('leaderboardscope_course', 'local_stackmathgame'),
+            \local_stackmathgame\shortcodes::LEADERBOARD_CAMPAIGN => get_string('leaderboardscope_campaign', 'local_stackmathgame'),
+        ]
+    ));
+
     $ADMIN->add('localplugins', $settings);
 }

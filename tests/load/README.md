@@ -136,3 +136,24 @@ Nicht mehr geraten, sondern aus den Messungen oben abgeleitet:
 Der alte Wert von 2000 ms fuer `http_req_duration` haette eine Verfuenffachung der Latenz
 stillschweigend durchgelassen. Wer auf deutlich schwaecherer Hardware misst, sollte die Werte neu
 bestimmen statt sie anzuheben - ein Schwellwert, der jede Messung besteht, ist keiner.
+
+### Race-Plan, 3. November 2026 (lokal, PHP-Builtin-Server, PostgreSQL 16)
+
+Das Orakel verlangt jetzt **genau eine** Vergabe pro Szene (`tests/load/race_oracle.js`, Issue #19):
+zu viel ist Farming, nichts ist ein Lauf, der nie gelöst hat, und ein unlesbares Profil beweist
+nichts.
+
+```
+Gleiche Szene:    30 VUs, 30/30 angenommen, 0 Fehler, XP 0 -> 10 (erwartet genau 10)   -> ok
+Gegenprobe:       falsche Antwort, 10 VUs, Zuwachs 0                                  -> Abbruch "no-award", Exit 107
+Sechs Szenen:     NODES=6, 30 VUs, 30/30 angenommen, XP 0 -> 60, Punkte 150, alle 6 gelöst -> ok
+```
+
+Sechs Szenen desselben Profils parallel (Issue #22): ohne profilweite Sperre konnte eine
+Schreiboperation die einer anderen überschreiben (statisch begründet, nicht vorher gemessen); mit
+der Sperre sind alle sechs Lösungen und die volle Summe da.
+
+```bash
+NODES=6 php tests/load/seed_capacity.php > race.env && . race.env
+k6 run -e NODES=$NODES -e FIELDPREFIX=$FIELDPREFIX -e ANSWER='x^3' ... tests/load/stackmathgame-capacity-race.js
+```

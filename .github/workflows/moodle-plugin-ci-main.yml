@@ -207,7 +207,12 @@ jobs:
         run: |
           set -o pipefail
           cd plugin/tests/jest
-          npm install --no-audit --no-fund
+          # The lockfile pins every version (issue #28); npm ci installs exactly that tree.
+          npm ci --no-fund
+          # Gate on high/critical findings in these dev-only test tools; lower ones are listed in
+          # the log and in the session protocol.
+          set -o pipefail
+          npm audit --audit-level=high 2>&1 | tee ../../../ci-logs/jest-audit.log
           npx jest 2>&1 | tee ../../../ci-logs/jest.log
       - name: PHPUnit tests
         if: ${{ always() }}

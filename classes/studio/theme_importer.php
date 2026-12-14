@@ -25,10 +25,22 @@
 namespace local_stackmathgame\studio;
 
 use local_stackmathgame\game\theme_manager;
+use local_stackmathgame\local\packaging\design_assets;
 use local_stackmathgame\studio\design_validator;
 
 /**
  * Imports zipped design bundles into the local_stackmathgame_design table.
+ *
+ * Contract (issue #25):
+ *  - the package is checked whole before anything is written (design_validator): sizes, entry
+ *    count, JSON depth and every declared asset, with limits applied before content is inflated;
+ *  - the design row and its artwork are replaced in one database transaction: a failure part-way
+ *    - an unreadable file, a storage error - leaves the previous design and its files as they
+ *    were;
+ *  - what design_exporter writes, this reads: assetslots, sprites and thumbnail in manifest.json,
+ *    so export → import reproduces the artwork and geometry.
+ * Messages are language strings (designimport_*) and name entries of the package, never paths of
+ * the server.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
@@ -38,194 +50,150 @@ class theme_importer {
     /**
      * Process an uploaded ZIP draft file and create or update a design record.
      *
-     * The ZIP should contain a manifest.json at its root declaring at minimum
-     * the modecomponent field. Without it, the import is rejected.
-     *
      * @return array{success: bool, designid: int|null, error: string|null}
      */
     public static function process_upload(): array {
-        global $DB, $USER;
+        global $USER;
 
         $draftid = optional_param('importzip', 0, PARAM_INT);
-        if (!$draftid) {
-            return ['success' => false, 'designid' => null, 'error' => 'No file uploaded.'];
-        }
-
-        $fs          = get_file_storage();
-        $usercontext = \context_user::instance($USER->id);
-        $files       = $fs->get_area_files(
-            $usercontext->id,
+        $files = $draftid ? get_file_storage()->get_area_files(
+            \context_user::instance($USER->id)->id,
             'user',
             'draft',
             $draftid,
             'id',
             false
-        );
+        ) : [];
         if (!$files) {
-            return ['success' => false, 'designid' => null, 'error' => 'No file uploaded.'];
+            return self::fail(design_assets::error('nofile'));
         }
-
-        $file     = reset($files);
-        $filename = $file->get_filename();
-        $slug     = clean_param(
-            str_replace([' ', '-'], '_', strtolower(pathinfo($filename, PATHINFO_FILENAME))),
-            PARAM_ALPHANUMEXT
-        );
-        if ($slug === '') {
-            $slug = 'imported_' . time();
+        $file = reset($files);
+        if ($file->get_filesize() > design_assets::MAX_PACKAGE_BYTES) {
+            return self::fail(design_assets::error('packagetoolarge', display_size(design_assets::MAX_PACKAGE_BYTES)));
         }
-
-        $manifest   = [];
-        $tmpdir     = make_request_directory();
-        $tmpzippath = $tmpdir . '/' . $filename;
+        $tmpzippath = make_request_directory() . '/package.zip';
         $file->copy_content_to($tmpzippath);
+        return self::import_file($tmpzippath, $file->get_filename());
+    }
 
-        $narrativejson  = '{}';
-        $uijson         = '{}';
-        $mechanicsjson  = '{}';
+    /**
+     * Import a package file.
+     *
+     * @param string $zippath The package on disk.
+     * @param string $filename The name it was uploaded as.
+     * @return array{success: bool, designid: int|null, error: string|null}
+     */
+    public static function import_file(string $zippath, string $filename): array {
+        global $DB, $USER;
 
-        if (is_readable($tmpzippath) && class_exists('ZipArchive')) {
-            $zip = new \ZipArchive();
-            if ($zip->open($tmpzippath) === true) {
-                $manifestraw = $zip->getFromName('manifest.json');
-                if ($manifestraw !== false) {
-                    $manifest = json_decode($manifestraw, true) ?: [];
-                }
-                // Validate the ZIP before proceeding.
-                $zip->close();
-
-                $errors = design_validator::validate_zip($tmpzippath);
-                if (!empty($errors)) {
-                    return [
-                        'success'  => false,
-                        'designid' => null,
-                        'error'    => implode(' ', $errors),
-                    ];
-                }
-
-                // Re-open to read payload files.
-                if ($zip->open($tmpzippath) === true) {
-                    $payloadmap = [
-                        'narrative.json' => 'narrativejson',
-                        'ui.json'        => 'uijson',
-                        'mechanics.json' => 'mechanicsjson',
-                    ];
-                    foreach ($payloadmap as $file => $field) {
-                        $raw = $zip->getFromName($file);
-                        if ($raw !== false) {
-                            $decoded = json_decode($raw, true);
-                            if (is_array($decoded)) {
-                                $$field = json_encode(
-                                    $decoded,
-                                    JSON_UNESCAPED_UNICODE
-                                );
-                            }
-                        }
-                    }
-                    $zip->close();
-                }
-            }
+        $errors = design_validator::validate_zip($zippath);
+        if ($errors) {
+            return self::fail(implode(' ', $errors));
+        }
+        $zip = new \ZipArchive();
+        if ($zip->open($zippath, \ZipArchive::RDONLY) !== true) {
+            return self::fail(design_assets::error('notazip', 0));
+        }
+        $readerrors = [];
+        $manifest = design_assets::read_json($zip, 'manifest.json', $readerrors) ?? [];
+        $payloads = [];
+        $files = ['narrative.json' => 'narrativejson', 'ui.json' => 'uijson', 'mechanics.json' => 'mechanicsjson'];
+        foreach ($files as $entry => $field) {
+            $decoded = design_assets::read_json($zip, $entry, $readerrors);
+            $payloads[$field] = json_encode((object)($decoded ?? []), JSON_UNESCAPED_UNICODE);
+        }
+        if ($readerrors) {
+            $zip->close();
+            return self::fail(implode(' ', $readerrors));
         }
 
         // The manifest names the design, not the file it happened to be uploaded as: a package
         // renamed on its way to the site ("rpg_fantasy (1).zip") must still update the same design.
-        $manifestslug = clean_param((string)($manifest['slug'] ?? $manifest['designslug'] ?? ''), PARAM_ALPHANUMEXT);
-        if ($manifestslug !== '') {
-            $slug = $manifestslug;
+        $slug = clean_param((string)($manifest['slug'] ?? $manifest['designslug'] ?? ''), PARAM_ALPHANUMEXT);
+        if ($slug === '') {
+            $slug = clean_param(
+                str_replace([' ', '-'], '_', strtolower(pathinfo($filename, PATHINFO_FILENAME))),
+                PARAM_ALPHANUMEXT
+            ) ?: 'imported_' . time();
         }
-
-        $name          = clean_param(
+        $name = clean_param(
             (string)($manifest['name'] ?? $manifest['displayname'] ?? ucwords(str_replace('_', ' ', $slug))),
             PARAM_TEXT
         );
         $modecomponent = clean_param((string)($manifest['modecomponent'] ?? ''), PARAM_COMPONENT);
-        $description   = clean_param((string)($manifest['description'] ?? ''), PARAM_TEXT);
-        $version       = (int)($manifest['versioncode'] ?? 1);
-
         if ($modecomponent === '') {
-            return [
-                'success'  => false,
-                'designid' => null,
-                'error'    => 'manifest.json is missing or does not declare a modecomponent.',
-            ];
+            $zip->close();
+            return self::fail(design_assets::error('manifestmode'));
         }
-
         $existing = $DB->get_record('local_stackmathgame_design', ['slug' => $slug]);
         if ($existing && !empty($existing->isbundled)) {
-            return [
-                'success'  => false,
-                'designid' => null,
-                'error'    => 'Built-in (bundled) designs cannot be overwritten via import.',
-            ];
+            $zip->close();
+            return self::fail(design_assets::error('bundled'));
         }
 
         $now = time();
+        $record = [
+            'name'           => $name,
+            'modecomponent'  => $modecomponent,
+            'description'    => clean_param((string)($manifest['description'] ?? ''), PARAM_TEXT),
+            'versioncode'    => max(1, (int)($manifest['versioncode'] ?? 1)),
+            'isactive'       => 1,
+            'importmetajson' => json_encode([
+                'origin'   => 'upload',
+                'filename' => clean_param($filename, PARAM_FILE),
+                'imported' => $now,
+                'schema'   => (int)($manifest['version'] ?? 1),
+            ], JSON_UNESCAPED_UNICODE),
+            'timemodified'   => $now,
+            'modifiedby'     => (int)$USER->id,
+        ] + $payloads;
 
-        if ($existing) {
-            $DB->update_record('local_stackmathgame_design', (object)[
-                'id'            => (int)$existing->id,
-                'name'          => $name,
-                'modecomponent' => $modecomponent,
-                'description'   => $description,
-                'versioncode'   => $version,
-                'isactive'      => 1,
-                'importmetajson' => json_encode([
-                    'origin'   => 'upload',
-                    'filename' => $filename,
-                    'imported' => $now,
-                    'manifest' => $manifest,
-                ], JSON_UNESCAPED_UNICODE),
-                'narrativejson' => $narrativejson,
-                'uijson'        => $uijson,
-                'mechanicsjson' => $mechanicsjson,
-                'timemodified'  => $now,
-                'modifiedby'    => (int)$USER->id,
-            ]);
-            $designid = (int)$existing->id;
-        } else {
-            $assetslots = (array)($manifest['assetslots'] ?? []);
-            $designid   = (int)$DB->insert_record('local_stackmathgame_design', (object)[
-                'name'             => $name,
-                'slug'             => $slug,
-                'modecomponent'    => $modecomponent,
-                'description'      => $description,
-                'isbundled'        => 0,
-                'isactive'         => 1,
-                'versioncode'      => $version,
-                'narrativejson'    => $narrativejson,
-                'uijson'           => $uijson,
-                'mechanicsjson'    => $mechanicsjson,
-                'assetmanifestjson' => json_encode($assetslots, JSON_UNESCAPED_UNICODE),
-                'importmetajson'   => json_encode([
-                    'origin'   => 'upload',
-                    'filename' => $filename,
-                    'imported' => $now,
-                    'manifest' => $manifest,
-                ], JSON_UNESCAPED_UNICODE),
-                'timecreated'      => $now,
-                'timemodified'     => $now,
-                'createdby'        => (int)$USER->id,
-                'modifiedby'       => (int)$USER->id,
-            ]);
-        }
-
-        // The artwork goes into Moodle's file storage, under this design. Until this step the
-        // importer kept the manifest and threw the files away, so an uploaded design had no
-        // artwork at all.
-        $zip = new \ZipArchive();
-        if ($zip->open($tmpzippath) === true) {
-            $stored = \local_stackmathgame\local\packaging\design_assets::store($zip, $manifest, $designid);
-            $zip->close();
+        $transaction = $DB->start_delegated_transaction();
+        try {
+            if ($existing) {
+                $designid = (int)$existing->id;
+                $DB->update_record('local_stackmathgame_design', (object)(['id' => $designid] + $record));
+            } else {
+                $designid = (int)$DB->insert_record('local_stackmathgame_design', (object)($record + [
+                    'slug'              => $slug,
+                    'isbundled'         => 0,
+                    'assetmanifestjson' => '{}',
+                    'timecreated'       => $now,
+                    'createdby'         => (int)$USER->id,
+                ]));
+            }
+            $stored = design_assets::store($zip, $manifest, $designid);
             $DB->set_field(
                 'local_stackmathgame_design',
                 'assetmanifestjson',
                 json_encode($stored, JSON_UNESCAPED_UNICODE),
                 ['id' => $designid]
             );
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $zip->close();
+            try {
+                $transaction->rollback($e);
+            } catch (\Throwable $rolledback) {
+                // The rollback rethrows; the design and its files are back as they were.
+                debugging('local_stackmathgame design import rolled back: ' . $rolledback->getMessage(), DEBUG_DEVELOPER);
+            }
+            return self::fail(design_assets::error('storefailed'));
         }
+        $zip->close();
+        design_assets::discard_previous($designid);
 
         theme_manager::purge_cache();
-
         return ['success' => true, 'designid' => $designid, 'error' => null];
+    }
+
+    /**
+     * A failed import's result.
+     *
+     * @param string $error The message.
+     * @return array The result.
+     */
+    private static function fail(string $error): array {
+        return ['success' => false, 'designid' => null, 'error' => $error];
     }
 }

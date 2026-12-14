@@ -37,7 +37,13 @@ namespace local_stackmathgame\local\integration;
  */
 final class stash_bridge {
     /**
-     * Dispatch a stash item grant after a question slot is solved.
+     * Dispatch a stash item grant after a scene is solved for the first time.
+     *
+     * Grants follow the first solve of a scene and nothing else (issue #24): $deltas['firstsolve']
+     * is true on exactly one submission per scene - decided by submit_answer under the scene's
+     * lock - whereas 'solved' stays true for every later correct answer and would pay the item
+     * again each time. A grant that fails is not retried by a later submission: a missing item
+     * is preferred to a doubled one, and the failure is reported through debugging().
      *
      * @param \stdClass $profile  The user game profile.
      * @param int       $quizid   The quiz ID.
@@ -57,7 +63,7 @@ final class stash_bridge {
     ): array {
         $stashavailable = availability::has_block_stash();
 
-        if (empty($deltas['solved'])) {
+        if (empty($deltas['firstsolve'])) {
             return ['available' => $stashavailable, 'dispatched' => false, 'stash' => false];
         }
 
@@ -75,7 +81,7 @@ final class stash_bridge {
             }
         }
 
-        $itemkey = self::dispatch_to_local_inventory($profile, $slot, $slotdata);
+        $itemkey = self::dispatch_to_local_inventory($profile, $quizid, $slot, $slotdata);
         self::fire_event($profile, $quizid, $designid, $slot, $itemkey);
 
         return [
@@ -147,7 +153,7 @@ final class stash_bridge {
         // The direction card is the source of truth: a stash reward is per-slot game
         // configuration, and that lives in configjson like every other reward. The legacy
         // local_stackmathgame_stashmap table is still consulted afterwards so sites that already
-        // have rows in it keep working, but it can no longer be edited into existence.
+        // have rows in it keep working; nothing writes new rows to it.
         $mapping = self::mapping_from_direction_card($quizid, $slot);
         if (!$mapping) {
             $mapping = $DB->get_record('local_stackmathgame_stashmap', [
@@ -157,6 +163,17 @@ final class stash_bridge {
             ]);
         }
         if (!$mapping) {
+            return null;
+        }
+        // The item must belong to the stash of the quiz's own course (issue #24, AK03): a mapping
+        // naming another course's stash, or an item id from elsewhere, grants nothing.
+        $quizcourse = (int)$DB->get_field('quiz', 'course', ['id' => $quizid]);
+        if (
+            (int)$mapping->stashcourseid !== $quizcourse
+                || !self::item_belongs_to_course((int)$mapping->stashitemid, $quizcourse)
+        ) {
+            debugging('local_stackmathgame stash_bridge: item ' . (int)$mapping->stashitemid
+                . ' is not an item of the stash of course ' . $quizcourse, DEBUG_DEVELOPER);
             return null;
         }
 
@@ -231,21 +248,26 @@ final class stash_bridge {
      * Write a local inventory record as fallback.
      *
      * @param \stdClass $profile  The game profile.
+     * @param int       $quizid   The quiz ID.
      * @param int       $slot     The question slot.
      * @param array     $slotdata Slot state data.
      * @return string The itemkey used.
      */
     private static function dispatch_to_local_inventory(
         \stdClass $profile,
+        int $quizid,
         int $slot,
         array $slotdata
     ): string {
         global $DB;
 
+        // The default key names the quiz as well as the slot (issue #22): a profile serves every
+        // quiz of its label, and slot 3 of two quizzes are two different scenes.
+        $default = 'smg_q' . $quizid . '_slot_' . $slot;
         $progresscfg = (array)($slotdata['config'] ?? []);
-        $itemkey = (string)($progresscfg['stashitemkey'] ?? ('smg_slot_' . $slot));
+        $itemkey = (string)($progresscfg['stashitemkey'] ?? $default);
         if ($itemkey === '') {
-            $itemkey = 'smg_slot_' . $slot;
+            $itemkey = $default;
         }
 
         $record = $DB->get_record(
@@ -313,5 +335,27 @@ final class stash_bridge {
                 'itemkey' => $itemkey,
             ],
         ])->trigger();
+    }
+
+    /**
+     * Whether a block_stash item belongs to the stash of a course.
+     *
+     * @param int $itemid The block_stash item ID.
+     * @param int $courseid The course ID.
+     * @return bool False as well when block_stash is not installed or the item is gone.
+     */
+    public static function item_belongs_to_course(int $itemid, int $courseid): bool {
+        global $DB;
+
+        if ($itemid <= 0 || $courseid <= 0 || !availability::has_block_stash()) {
+            return false;
+        }
+        return $DB->record_exists_sql(
+            'SELECT 1
+               FROM {block_stash_items} i
+               JOIN {block_stash} s ON s.id = i.stashid
+              WHERE i.id = :itemid AND s.courseid = :courseid',
+            ['itemid' => $itemid, 'courseid' => $courseid]
+        );
     }
 }

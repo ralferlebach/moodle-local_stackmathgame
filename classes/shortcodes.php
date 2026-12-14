@@ -86,7 +86,11 @@ class shortcodes {
         if ($cmid <= 0) {
             return null;
         }
-        $config = quiz_configurator::ensure_default($cmid);
+        // Displaying a shortcode must not configure the quiz as a side effect.
+        $config = quiz_configurator::get_plugin_config($cmid);
+        if (!$config) {
+            return null;
+        }
         return $DB->get_record('local_stackmathgame_label', ['id' => (int)$config->labelid]) ?: null;
     }
 
@@ -336,8 +340,24 @@ class shortcodes {
         return isset($data[$field]) ? (string)$data[$field] : '';
     }
 
+    /** @var string Leaderboard scope: the viewer's course, and their group under separate groups. */
+    const LEADERBOARD_COURSE = 'course';
+
+    /** @var string Leaderboard scope: every player of the label, site-wide - an explicit site decision. */
+    const LEADERBOARD_CAMPAIGN = 'campaign';
+
     /**
      * Render a leaderboard for a game label.
+     *
+     * Who sees whom (issue #26) - names and scores are personal data, so the default is narrow:
+     *  - only a logged-in, non-guest viewer, on a page inside a course, holding
+     *    local/stackmathgame:viewleaderboard there, sees anything at all;
+     *  - in the default scope (setting leaderboardscope = course) only players enrolled in that
+     *    course are listed, and where the course or activity uses separate groups and the viewer
+     *    cannot access all groups, only members of the viewer's own groups;
+     *  - a site may choose the campaign scope (every player of the label, across courses). That is
+     *    an administrator's recorded decision, not something a shortcode argument can ask for.
+     * A refusal renders nothing: no names, no count, no placeholder that tells whether data exists.
      *
      * @param string      $shortcode The shortcode name.
      * @param array       $args      The shortcode arguments.
@@ -353,27 +373,77 @@ class shortcodes {
         object $env,
         callable $next
     ): string {
-        global $DB;
+        global $DB, $USER;
+
+        if (!isloggedin() || isguestuser()) {
+            return '';
+        }
+        $context = (!empty($env->context) && $env->context instanceof context) ? $env->context : null;
+        $coursecontext = $context ? $context->get_course_context(false) : null;
+        if (!$coursecontext || (int)$coursecontext->instanceid === SITEID) {
+            return '';
+        }
+        if (!has_capability('local/stackmathgame:viewleaderboard', $context)) {
+            return '';
+        }
         $label = self::resolve_label($args, $env);
         if (!$label) {
             return '';
         }
-        $limit   = min(20, max(1, (int)($args['limit'] ?? 10)));
-        $records = $DB->get_records(
-            'local_stackmathgame_profile',
-            ['labelid' => $label->id],
-            'score DESC, xp DESC, id ASC',
-            '*',
+        $limit = min(20, max(1, (int)($args['limit'] ?? 10)));
+
+        $where = 'p.labelid = :labelid';
+        $params = ['labelid' => (int)$label->id];
+        $join = '';
+        $scope = get_config('local_stackmathgame', 'leaderboardscope') ?: self::LEADERBOARD_COURSE;
+        if ($scope !== self::LEADERBOARD_CAMPAIGN) {
+            $groupid = 0;
+            $course = get_course((int)$coursecontext->instanceid);
+            $groupmode = (int)groups_get_course_groupmode($course);
+            if ($context->contextlevel == CONTEXT_MODULE) {
+                $cm = get_coursemodule_from_id('', (int)$context->instanceid, 0, false, IGNORE_MISSING);
+                if ($cm) {
+                    $groupmode = (int)groups_get_activity_groupmode($cm, $course);
+                }
+            }
+            $restrictgroups = $groupmode === SEPARATEGROUPS
+                && !has_capability('moodle/site:accessallgroups', $context);
+            [$enrolsql, $enrolparams] = get_enrolled_sql($coursecontext, '', 0, true);
+            $join = "JOIN ({$enrolsql}) e ON e.id = p.userid";
+            $params += $enrolparams;
+            if ($restrictgroups) {
+                $groups = array_keys(groups_get_all_groups((int)$course->id, (int)$USER->id));
+                if (!$groups) {
+                    // In no group: the viewer sees themselves only.
+                    $where .= ' AND p.userid = :viewer';
+                    $params['viewer'] = (int)$USER->id;
+                } else {
+                    [$gsql, $gparams] = $DB->get_in_or_equal($groups, SQL_PARAMS_NAMED, 'grp');
+                    $where .= " AND p.userid IN (SELECT gm.userid FROM {groups_members} gm WHERE gm.groupid {$gsql})";
+                    $params += $gparams;
+                }
+            }
+        }
+
+        $records = $DB->get_records_sql(
+            "SELECT p.id, p.userid, p.score, p.xp
+               FROM {local_stackmathgame_profile} p
+               {$join}
+              WHERE {$where}
+           ORDER BY p.score DESC, p.xp DESC, p.id ASC",
+            $params,
             0,
             $limit
         );
         if (!$records) {
             return '';
         }
+        $namefields = \core_user\fields::for_name()->get_sql('', false, '', '', false)->selects;
+        $users = $DB->get_records_list('user', 'id', array_column($records, 'userid'), '', 'id,' . $namefields);
         $items = [];
         foreach ($records as $record) {
-            $user  = $DB->get_record('user', ['id' => (int)$record->userid], 'id,firstname,lastname');
-            $name  = $user ? fullname($user) : get_string('deleteduser');
+            $user = $users[$record->userid] ?? null;
+            $name = $user ? fullname($user) : get_string('deleteduser');
             $items[] = '<li>' . s($name) . ': ' . (int)$record->score . ' / ' . (int)$record->xp . ' XP</li>';
         }
         return '<ol class="smg-shortcode-leaderboard">' . implode('', $items) . '</ol>';

@@ -30,9 +30,10 @@ use local_stackmathgame\game\theme_manager;
 /**
  * Handles label-bound profile state and progress tracking.
  *
- * The apply_progress() method wraps its read-modify-write cycle in a
- * delegated Moodle database transaction to prevent duplicate XP awards
- * when a student submits rapidly or from multiple tabs simultaneously.
+ * apply_progress() is the only writer of a profile row. It takes a profile-wide lock and runs
+ * its read-modify-write inside a delegated transaction, so parallel writes - two scenes, two
+ * quizzes of one label, two tabs - never drop each other's changes (issue #22). Scenes are kept
+ * per activity: see node_slots().
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
@@ -63,6 +64,15 @@ class profile_service {
     /** Share of the full reward paid for partial credit. */
     const PARTIAL_FACTOR = 0.5;
 
+    /** @var string Key in progressjson under which each activity keeps its scenes (issue #22). */
+    const ACTIVITIES = 'activities';
+
+    /** @var string Key inside an activity's entry for its scenes, by slot number. */
+    const SLOTS = 'slots';
+
+    /** @var int Seconds a write waits for another write to the same profile. */
+    const LOCK_TIMEOUT = 10;
+
     /**
      * Calculate the level number for a given XP total.
      *
@@ -84,36 +94,76 @@ class profile_service {
     }
 
     /**
-     * Return the state string for a specific question slot from a profile.
+     * The progress entries of one activity's scenes, keyed by slot number (issue #22).
      *
-     * @param \stdClass $profile The profile record.
-     * @param int       $slot    The slot number.
-     * @return string The state string, or empty string if not tracked.
+     * A profile belongs to a label, and a label is shared by every quiz that uses it. Keyed by the
+     * bare slot number, slot 3 of one quiz and slot 3 of another would be one entry: solving it in
+     * the first would count as solved in the second - opening a quest stage or an alternative not
+     * earned there, and refusing the reward the second quiz should pay. So each activity keeps its
+     * own entries under progress[ACTIVITIES][<cmid>][SLOTS]; slot numbers mean something only
+     * inside one quiz.
+     *
+     * @param array $progress The decoded progressjson.
+     * @param int $cmid The activity's course-module ID.
+     * @return array Slot number => entry.
      */
-    public static function get_slot_state(\stdClass $profile, int $slot): string {
-        $progress = self::decode_json_field($profile->progressjson ?? '{}');
-        $slots    = (array)($progress['slots'] ?? []);
-        $slotkey  = (string)$slot;
-        if (isset($slots[$slotkey]) && is_array($slots[$slotkey])) {
-            return (string)($slots[$slotkey]['state'] ?? '');
-        }
-        if (isset($slots[$slotkey]) && is_scalar($slots[$slotkey])) {
-            return (string)$slots[$slotkey];
-        }
-        return '';
+    public static function node_slots(array $progress, int $cmid): array {
+        $activity = $progress[self::ACTIVITIES][(string)$cmid] ?? ($progress[self::ACTIVITIES][$cmid] ?? []);
+        return is_array($activity) ? (array)($activity[self::SLOTS] ?? []) : [];
     }
 
     /**
-     * Return the slots this profile has already solved, as slot => true.
+     * A progress patch that writes one scene's entry, for apply_progress().
+     *
+     * @param int $cmid The activity's course-module ID.
+     * @param int $slot The slot number.
+     * @param array $entry The entry.
+     * @return array The patch.
+     */
+    public static function node_patch(int $cmid, int $slot, array $entry): array {
+        return [self::ACTIVITIES => [(string)$cmid => [self::SLOTS => [(string)$slot => $entry]]]];
+    }
+
+    /**
+     * One scene's stored entry.
      *
      * @param \stdClass $profile The profile record.
+     * @param int $cmid The activity's course-module ID.
+     * @param int $slot The slot number.
+     * @return array|string|null The entry (an array; a bare state string in very old data), or null.
+     */
+    private static function node_entry(\stdClass $profile, int $cmid, int $slot) {
+        $slots = self::node_slots(self::decode_json_field($profile->progressjson ?? '{}'), $cmid);
+        return $slots[(string)$slot] ?? ($slots[$slot] ?? null);
+    }
+
+    /**
+     * Return the state string for one scene of one activity.
+     *
+     * @param \stdClass $profile The profile record.
+     * @param int       $slot    The slot number.
+     * @param int       $cmid    The activity's course-module ID.
+     * @return string The state string, or empty string if not tracked.
+     */
+    public static function get_slot_state(\stdClass $profile, int $slot, int $cmid): string {
+        $entry = self::node_entry($profile, $cmid, $slot);
+        if (is_array($entry)) {
+            return (string)($entry['state'] ?? '');
+        }
+        return is_scalar($entry) ? (string)$entry : '';
+    }
+
+    /**
+     * Return the scenes of one activity this profile has already solved, as slot => true.
+     *
+     * @param \stdClass $profile The profile record.
+     * @param int $cmid The activity's course-module ID.
      * @return array Map of slot number to true.
      */
-    public static function solved_slots(\stdClass $profile): array {
-        $progress = self::decode_json_field($profile->progressjson ?? '{}');
+    public static function solved_slots(\stdClass $profile, int $cmid): array {
         $solved = [];
-        foreach ((array)($progress['slots'] ?? []) as $slot => $data) {
-            if (!empty($data['solved'])) {
+        foreach (self::node_slots(self::decode_json_field($profile->progressjson ?? '{}'), $cmid) as $slot => $data) {
+            if (is_array($data) && !empty($data['solved'])) {
                 $solved[(int)$slot] = true;
             }
         }
@@ -121,35 +171,30 @@ class profile_service {
     }
 
     /**
-     * Report whether a slot has already been solved.
+     * Report whether one scene of one activity has already been solved.
      *
      * @param \stdClass $profile The profile record.
      * @param int $slot The slot number.
+     * @param int $cmid The activity's course-module ID.
      * @return bool True when the stored progress marks it solved.
      */
-    public static function is_slot_solved(\stdClass $profile, int $slot): bool {
-        $progress = self::decode_json_field($profile->progressjson ?? '{}');
-        $slots = (array)($progress['slots'] ?? []);
-        return !empty($slots[(string)$slot]['solved']);
+    public static function is_slot_solved(\stdClass $profile, int $slot, int $cmid): bool {
+        $entry = self::node_entry($profile, $cmid, $slot);
+        return is_array($entry) && !empty($entry['solved']);
     }
 
     /**
-     * Return the best mark already recorded for a slot.
+     * Return the best mark already recorded for one scene of one activity.
      *
      * @param \stdClass $profile The profile record.
      * @param int $slot The slot number.
+     * @param int $cmid The activity's course-module ID.
      * @return float|null The stored fraction, or null when none was recorded.
      */
-    public static function get_slot_fraction(\stdClass $profile, int $slot): ?float {
-        $progress = self::decode_json_field($profile->progressjson ?? '{}');
-        $slots    = (array)($progress['slots'] ?? []);
-        $slotkey  = (string)$slot;
-        if (
-            isset($slots[$slotkey]) && is_array($slots[$slotkey])
-                && array_key_exists('fraction', $slots[$slotkey])
-                && $slots[$slotkey]['fraction'] !== null
-        ) {
-            return (float)$slots[$slotkey]['fraction'];
+    public static function get_slot_fraction(\stdClass $profile, int $slot, int $cmid): ?float {
+        $entry = self::node_entry($profile, $cmid, $slot);
+        if (is_array($entry) && array_key_exists('fraction', $entry) && $entry['fraction'] !== null) {
+            return (float)$entry['fraction'];
         }
         return null;
     }
@@ -181,9 +226,9 @@ class profile_service {
         $xp    = max(0, (int)($slotconfig['rewards']['xp'] ?? self::DEFAULT_XP));
 
         if ($fraction === null) {
-            // No mark available: fall back to the state names, which is all the older callers
-            // ever had. Partial credit is handled here too - dropping it silently changed the
-            // payout for every caller that cannot supply a fraction.
+            // No mark available: fall back to the state names, which is all some callers have.
+            // Partial credit is handled here too - dropping it would silently change the payout
+            // for every caller that cannot supply a fraction.
             $isright = $newstate === 'gradedright';
             $wasright = $previousstate === 'gradedright';
             $ispartial = $newstate === 'gradedpartial';
@@ -228,8 +273,14 @@ class profile_service {
      * @return array Summary with solvedcount, partialcount, trackedslots, levelprogress.
      */
     public static function build_summary(\stdClass $profile): array {
+        // Label-wide: every activity's scenes count, each under its own identity.
         $progress = self::decode_json_field($profile->progressjson ?? '{}');
-        $slots    = (array)($progress['slots'] ?? []);
+        $slots = [];
+        foreach ((array)($progress[self::ACTIVITIES] ?? []) as $activity) {
+            foreach ((array)($activity[self::SLOTS] ?? []) as $entry) {
+                $slots[] = $entry;
+            }
+        }
         $solved   = 0;
         $partial  = 0;
         foreach ($slots as $slot) {
@@ -342,6 +393,42 @@ class profile_service {
     }
 
     /**
+     * The player's stored profile for a label, or an unsaved empty one - never creates a row.
+     *
+     * For read paths of an activity whose game is off (issue #21, AK04): the player sees what
+     * they already have, and opening the page stores nothing. The blank profile has id 0.
+     *
+     * @param int $userid The user ID.
+     * @param int $labelid The label ID.
+     * @return \stdClass The profile record.
+     */
+    public static function find_or_blank(int $userid, int $labelid): \stdClass {
+        global $DB;
+
+        $record = $DB->get_record('local_stackmathgame_profile', ['userid' => $userid, 'labelid' => $labelid]);
+        if ($record) {
+            return $record;
+        }
+        return (object)[
+            'id' => 0,
+            'userid' => $userid,
+            'labelid' => $labelid,
+            'score' => 0,
+            'xp' => 0,
+            'levelno' => 1,
+            'softcurrency' => 0,
+            'hardcurrency' => 0,
+            'avatarconfigjson' => '{}',
+            'progressjson' => '{}',
+            'statsjson' => '{}',
+            'flagsjson' => '{}',
+            'lastquizid' => 0,
+            'lastdesignid' => 0,
+            'lastaccess' => 0,
+        ];
+    }
+
+    /**
      * Apply a set of delta changes to a profile record inside a DB transaction.
      *
      * The read-modify-write cycle runs inside a delegated Moodle database
@@ -355,6 +442,61 @@ class profile_service {
      * @throws \Throwable Re-thrown after transaction rollback.
      */
     public static function apply_progress(int $profileid, array $changes): \stdClass {
+        global $DB;
+
+        // One writer per profile at a time (issue #22). The transaction alone does not make the
+        // read-modify-write atomic: under the default isolation two requests both read the row,
+        // each adds its own change to the JSON, and the second write drops the first one's - a
+        // scene solved in parallel with another would vanish, and so would its points. The lock is
+        // profile-wide because the row is: two different scenes, two quizzes of the same label,
+        // the browser's own state and the server's rewards all write the same record.
+        $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_profile')
+            ->get_lock('profile' . $profileid, self::LOCK_TIMEOUT);
+        if (!$lock) {
+            throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
+        }
+        try {
+            return self::apply_progress_locked($profileid, $changes);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Replace a profile's progress field, under the same lock as apply_progress().
+     *
+     * For removals, which a merge cannot express (lifecycle::clear_progress()).
+     *
+     * @param int $profileid The profile.
+     * @param array $progress The complete new progress.
+     */
+    public static function replace_progress(int $profileid, array $progress): void {
+        global $DB;
+
+        $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_profile')
+            ->get_lock('profile' . $profileid, self::LOCK_TIMEOUT);
+        if (!$lock) {
+            throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
+        }
+        try {
+            $DB->update_record('local_stackmathgame_profile', (object)[
+                'id' => $profileid,
+                'progressjson' => json_encode((object)$progress, JSON_UNESCAPED_UNICODE),
+                'timemodified' => time(),
+            ]);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * The body of apply_progress(), run while holding the profile's lock.
+     *
+     * @param int $profileid Profile record ID.
+     * @param array $changes See apply_progress().
+     * @return \stdClass The updated profile record.
+     */
+    private static function apply_progress_locked(int $profileid, array $changes): \stdClass {
         global $DB;
 
         $transaction = $DB->start_delegated_transaction();

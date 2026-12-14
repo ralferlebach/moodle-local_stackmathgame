@@ -69,7 +69,7 @@ class get_activity_config extends \core_external\external_api {
             'teacherdisplayname' => (string)($config->teacherdisplayname ?? ''),
             'configjson' => (string)($config->configjson ?? '{}'),
             'design' => api::export_design($design),
-            'profile' => api::export_profile($profile),
+            'profile' => api::export_profile($profile, (int)$activity['cmid']),
             'questionmap' => $questionmap,
         ]);
     }

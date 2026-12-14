@@ -44,6 +44,31 @@ use local_stackmathgame\local\service\prerequisite_checker;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class output_hooks {
+    /** @var bool Whether this request renders the early game frame (set by inject_game_assets). */
+    private static bool $earlyframe = false;
+
+    /**
+     * Announce the loading game on pages with the early frame (issue #20).
+     *
+     * A status line for assistive technology: the frame itself is decoration. The engine replaces
+     * the text once the game is ready, or says that the standard view is shown.
+     *
+     * @param \core\hook\output\before_standard_top_of_body_html_generation $hook The hook.
+     * @return void
+     */
+    public static function early_frame_status(
+        \core\hook\output\before_standard_top_of_body_html_generation $hook
+    ): void {
+        if (!self::$earlyframe) {
+            return;
+        }
+        $hook->add_html(\html_writer::div(
+            get_string('gameloading', 'local_stackmathgame'),
+            'sr-only smg-early-status',
+            ['role' => 'status', 'aria-live' => 'polite', 'id' => 'smg-early-status']
+        ));
+    }
+
     /**
      * Inject Game Settings option into the quiz tertiary navigation dropdown.
      *
@@ -157,8 +182,9 @@ class output_hooks {
         $quizid = (int)$cm->instance;
 
         // Cmid is the source of truth for config lookups; quizid is still passed
-        // to the frontend because the current web-service contract is quiz-based.
-        $config = quiz_configurator::ensure_default($cmid);
+        // to the frontend because the current web-service contract is quiz-based. Read, never
+        // created: opening an attempt must not configure the quiz (issue #21).
+        $config = quiz_configurator::get_plugin_config($cmid);
         if (!$config || empty($config->enabled)) {
             return;
         }
@@ -174,12 +200,25 @@ class output_hooks {
         $design = theme_manager::get_theme((int)$config->designid);
         $themeurl = theme_manager::asset_base_url($design ? (string)$design->slug : 'shared');
 
+        // The game frame from the first paint (issue #20). The page is rendered with the quiz's
+        // native question area hidden behind the mode's frame (styles.css), so the player never
+        // sees the plain quiz flash up and then be rearranged. The engine lifts the state when
+        // the mode has built its stage, or on failure - and styles.css reveals the native page
+        // by itself after a few seconds, so a script that never runs cannot leave it unusable.
+        // Without JavaScript the rules do not apply at all (they require body.jsenabled).
+        $modekey = preg_replace('/^stackmathgamemode_/', '', (string)($design->modecomponent ?? ''));
+        $PAGE->add_body_class('smg-game-pending');
+        if ($modekey !== '') {
+            $PAGE->add_body_class('smg-mode-' . clean_param($modekey, PARAM_ALPHANUMEXT));
+        }
+        self::$earlyframe = true;
+
         $PAGE->requires->strings_for_js(
             // The stage counter string is used by all three mode modules; M.util.get_string()
             // only finds a string declared here, and a missing one renders as the raw
             // key rather than failing, so an omission is easy to ship unnoticed.
             [
-                'nextquestion', 'finishpractice', 'checkanswerhidden', 'gamestatusready', 'stageprogress',
+                'nextquestion', 'finishpractice', 'checkanswerhidden', 'gamestatusready', 'gamefailed', 'stageprogress',
                 'checkanswer', 'standardview', 'nextscene', 'previousscene', 'fairies', 'mana', 'tutorname',
                 'navstart', 'navfinish', 'navboss', 'navlocked', 'assetmissing',
                 'status_saving', 'status_saved', 'status_notsaved', 'status_refreshfailed',
@@ -239,7 +278,7 @@ class output_hooks {
             $cmid,
             $page,
             $attemptid,
-            \local_stackmathgame\local\service\profile_service::solved_slots($profile),
+            \local_stackmathgame\local\service\profile_service::solved_slots($profile, $cmid),
             optional_param('smgslot', 0, PARAM_INT)
         );
     }

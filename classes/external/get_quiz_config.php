@@ -137,9 +137,9 @@ class get_quiz_config extends \core_external\external_api {
             'assetmanifestjson' => new \core_external\external_value(PARAM_RAW, 'Asset manifest json'),
             'runtimejson' => new \core_external\external_value(PARAM_RAW, 'Runtime config json'),
             // The resolved asset map as a first-class field rather than a JSON string nested
-            // inside runtimejson. The client used to have to parse runtimejson to reach it, and
-            // read it at the wrong level - so every mode received an empty map and silently
-            // rendered nothing where a sprite should have been.
+            // inside runtimejson, so the client need not parse runtimejson to reach it: read at
+            // the wrong level, the map comes back empty and a mode silently renders nothing
+            // where a sprite should be.
             'runtimeassets' => new \core_external\external_multiple_structure(
                 new \core_external\external_single_structure([
                     'key' => new \core_external\external_value(PARAM_ALPHANUMEXT, 'Asset key from the package manifest'),

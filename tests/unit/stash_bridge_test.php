@@ -91,12 +91,12 @@ final class stash_bridge_test extends advanced_testcase {
             1,
             3,
             [],
-            ['solved' => true, 'score' => 10, 'xp' => 5]
+            ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5]
         );
 
         $this->assertTrue($result['dispatched']);
         $this->assertFalse($result['stash']);
-        $this->assertStringStartsWith('smg_slot_', $result['itemkey']);
+        $this->assertStringStartsWith('smg_q', $result['itemkey']);
 
         $record = $DB->get_record(
             'local_stackmathgame_inventory',
@@ -107,11 +107,11 @@ final class stash_bridge_test extends advanced_testcase {
     }
 
     /**
-     * Without block_stash, dispatching twice increments quantity.
+     * Without block_stash, only the first solve grants: a repeat (solved, not firstsolve) does not.
      *
      * @group local_stackmathgame_db
      */
-    public function test_dispatch_increments_local_inventory_on_repeat(): void {
+    public function test_dispatch_grants_local_inventory_once(): void {
         global $DB;
         if (availability::has_block_stash()) {
             $this->markTestSkipped('block_stash installed; this test requires it absent.');
@@ -119,16 +119,14 @@ final class stash_bridge_test extends advanced_testcase {
         $this->resetAfterTest();
         $user = $this->getDataGenerator()->create_user();
         $profile = $this->make_profile((int)$user->id);
-        $deltas = ['solved' => true, 'score' => 10, 'xp' => 5];
-
-        stash_bridge::dispatch($profile, 10, 1, 3, [], $deltas);
-        stash_bridge::dispatch($profile, 10, 1, 3, [], $deltas);
+        stash_bridge::dispatch($profile, 10, 1, 3, [], ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5]);
+        stash_bridge::dispatch($profile, 10, 1, 3, [], ['solved' => true, 'firstsolve' => false, 'score' => 0, 'xp' => 0]);
 
         $record = $DB->get_record(
             'local_stackmathgame_inventory',
-            ['profileid' => $profile->id, 'itemkey' => 'smg_slot_3']
+            ['profileid' => $profile->id, 'itemkey' => 'smg_q10_slot_3']
         );
-        $this->assertSame(2, (int)$record->quantity);
+        $this->assertSame(1, (int)$record->quantity, 'A repeat of a solved scene paid the item again.');
     }
 
     /**
@@ -151,7 +149,7 @@ final class stash_bridge_test extends advanced_testcase {
             1,
             5,
             [],
-            ['solved' => true, 'score' => 10, 'xp' => 5]
+            ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5]
         );
 
         $events = $sink->get_events();
@@ -183,14 +181,14 @@ final class stash_bridge_test extends advanced_testcase {
             1,
             3,
             [],
-            ['solved' => true, 'score' => 10, 'xp' => 5]
+            ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5]
         );
 
         $this->assertTrue($result['dispatched']);
         $this->assertFalse($result['stash']);
         $record = $DB->get_record(
             'local_stackmathgame_inventory',
-            ['profileid' => $profile->id, 'itemkey' => 'smg_slot_3']
+            ['profileid' => $profile->id, 'itemkey' => 'smg_q99999_slot_3']
         );
         $this->assertNotFalse($record);
     }
@@ -245,8 +243,9 @@ final class stash_bridge_test extends advanced_testcase {
             'timemodified' => time(),
         ]);
 
+        $quizid = (int)$this->getDataGenerator()->create_module('quiz', ['course' => $course->id])->id;
         $DB->insert_record('local_stackmathgame_stashmap', (object)[
-            'quizid' => 77,
+            'quizid' => $quizid,
             'slotnumber' => 3,
             'stashcourseid' => (int)$course->id,
             'stashitemid' => $itemid,
@@ -260,11 +259,11 @@ final class stash_bridge_test extends advanced_testcase {
         $profile = $this->make_profile((int)$user->id);
         $result = stash_bridge::dispatch(
             $profile,
-            77,
+            $quizid,
             1,
             3,
             [],
-            ['solved' => true, 'score' => 10, 'xp' => 5]
+            ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5]
         );
 
         $this->assertTrue($result['dispatched']);

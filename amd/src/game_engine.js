@@ -768,7 +768,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * @returns {Promise<void>}
      */
     function loadGameModule(modecomponent) {
-        return new Promise(function(resolve) {
+        return new Promise(function(resolve, reject) {
             var moduleName = resolveGameModuleName(modecomponent);
             require([moduleName], function(gameModule) {
                 if (gameModule && typeof gameModule.init === 'function') {
@@ -800,8 +800,31 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
                     });
                 }
                 resolve();
-            });
+            }, reject);
         });
+    }
+
+    /**
+     * Lift the early game frame the server rendered (issue #20).
+     *
+     * "ready" once the mode has built its stage, "failed" when the game cannot start - the
+     * native quiz is then shown in its standard view, and the status line says so.
+     *
+     * @param {string} outcome "ready" or "failed".
+     */
+    function setFrameState(outcome) {
+        var body = document.body;
+        if (!body || !body.classList) {
+            return;
+        }
+        body.classList.remove('smg-game-pending');
+        body.classList.add(outcome === 'ready' ? 'smg-game-ready' : 'smg-game-failed');
+        var status = document.getElementById('smg-early-status');
+        if (status) {
+            status.textContent = outcome === 'ready'
+                ? M.util.get_string('gamestatusready', 'local_stackmathgame')
+                : M.util.get_string('gamefailed', 'local_stackmathgame');
+        }
     }
 
     // ── Answer submission ──────────────────────────────────────────────────
@@ -990,8 +1013,10 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
                 currentslot: slot,
                 // The outcome and the attempt are what let the server resolve the branch and
                 // build a usable URL. Without them the endpoint fell back to "next unsolved
-                // slot in map order" and ignored the branching entirely.
-                outcome: response.cannext ? 'gradedright' : 'gradedwrong',
+                // slot in map order" and ignored the branching entirely. The outcome is the
+                // server's own, so prefetch and submit resolve the same rule - including
+                // "complete", which a client deriving it from cannext could never send (#2).
+                outcome: response.outcome || (response.cannext ? 'gradedright' : 'gradedwrong'),
                 attemptid: attemptid
             }),
             optionalCall('local_stackmathgame_get_profile_state', {
@@ -1146,6 +1171,8 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
 
             var modecomponent = (state.store.design && state.store.design.modecomponent) || '';
             return loadGameModule(modecomponent);
+        }).then(function() {
+            setFrameState('ready');
         });
     }
 
@@ -1163,6 +1190,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             state.config.quizid = state.config.instanceid;
         }
         if (!state.config.quizid) {
+            setFrameState('failed');
             return Promise.resolve();
         }
         markActiveQuestion(parseInt(state.config.activeslot || 0, 10) || 0);
@@ -1177,7 +1205,10 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         }
         // The page as the server rendered it is the saved state of every field on it.
         state.baseline = snapshotFields(pageRoots());
-        return bootstrapData().catch(Notification.exception);
+        return bootstrapData().catch(function(error) {
+            setFrameState('failed');
+            Notification.exception(error);
+        });
     }
 
     return {

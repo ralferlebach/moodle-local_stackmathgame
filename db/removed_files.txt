@@ -31,3 +31,34 @@ mode/exitgames/packages/exitgames_default/assets/ui/operators_panel.svg
 cli/install_design_package.php
 tests/playwright/e2e/rpg-full-ui.spec.js
 tests/playwright/e2e/support/auth.js
+
+# The legacy runtime bootstrap -> app -> UI branch (issue #28). No entry point loaded it since the
+# game engine took over: the output hook starts game_engine only. It carried a second, untested
+# copy of submit/progress/UI logic, including the client-side progress writes #21 closed.
+amd/src/bootstrap.js
+amd/build/bootstrap.min.js
+amd/build/bootstrap.min.js.map
+amd/src/app.js
+amd/build/app.min.js
+amd/build/app.min.js.map
+amd/src/api_client.js
+amd/build/api_client.min.js
+amd/build/api_client.min.js.map
+amd/src/navigation_controller.js
+amd/build/navigation_controller.min.js
+amd/build/navigation_controller.min.js.map
+amd/src/state_store.js
+amd/build/state_store.min.js
+amd/build/state_store.min.js.map
+amd/src/event_bus.js
+amd/build/event_bus.min.js
+amd/build/event_bus.min.js.map
+amd/src/ui_renderer.js
+amd/build/ui_renderer.min.js
+amd/build/ui_renderer.min.js.map
+amd/src/question_controller.js
+amd/build/question_controller.min.js
+amd/build/question_controller.min.js.map
+
+# Never called: a hard-coded English list of "mechanics" with no reader (issue #28).
+classes/game/mechanic_registry.php

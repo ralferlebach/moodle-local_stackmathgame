@@ -29,9 +29,9 @@ use local_stackmathgame\local\service\question_map_service;
  * which at the top of a test file counts as a change in global state, and inside setUp() runs too
  * late for PHP to resolve. classes/tests/ is where Moodle core puts shared test bases.
  *
- * Three test classes had built this fixture identically, which PHPCPD flagged and which drifts:
- * one copy gains a field and the others keep passing for a slightly different setup than the one
- * they describe.
+ * The fixture is shared rather than copied into each test class, because copies drift: one copy
+ * gains a field and the others keep passing for a slightly different setup than the one they
+ * describe.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
@@ -77,6 +77,10 @@ abstract class game_quiz_testcase extends advanced_testcase {
                 $quiz
             );
         }
+
+        // Counted, so an attempt can start: a quiz graded out of 100 whose questions total zero
+        // refuses to open one.
+        \mod_quiz\quiz_settings::create($quiz->id)->get_grade_calculator()->recompute_quiz_sumgrades();
 
         $this->fixturequizid = (int)$quiz->id;
         $this->fixturecmid = (int)get_coursemodule_from_instance(

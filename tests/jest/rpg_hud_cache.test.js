@@ -96,6 +96,9 @@ describe('RPG counter cache (re-audit N07)', () => {
     expect(a).toContain('u5');
     // Without a label the quiz is the campaign.
     expect(rpg.cacheKeyFor({ userid: 5, quizid: 9 })).not.toBe(rpg.cacheKeyFor({ userid: 5, quizid: 8 }));
+    // Two quizzes of one campaign keep their counters apart (issue #22).
+    expect(rpg.cacheKeyFor({ userid: 5, labelid: 2, quizid: 9 }))
+      .not.toBe(rpg.cacheKeyFor({ userid: 5, labelid: 2, quizid: 8 }));
   });
 
   test('the server state wins over a higher cached value', () => {

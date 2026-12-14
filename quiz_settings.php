@@ -25,8 +25,8 @@
 require('../../config.php');
 
 // The activity is addressed by cmid; a bare quizid is accepted for old links. Both together must
-// name the same activity: a mismatch used to fall back to the quizid and opened - and saved - the
-// settings of a different quiz than the one in the cmid (issue #14).
+// name the same activity: a mismatch is refused, since falling back to the quizid would open - and
+// save - the settings of a different quiz than the one in the cmid (issue #14).
 $cmid   = optional_param('cmid', 0, PARAM_INT);
 $quizid = optional_param('quizid', 0, PARAM_INT);
 
@@ -61,7 +61,15 @@ $PAGE->activityheader->disable();
 // Read only: opening or cancelling this page writes nothing. Defaults for an activity without a
 // configuration are computed, and the row is created by the first save.
 $config          = \local_stackmathgame\game\quiz_settings_service::current_values($cmid);
-[$designs]       = \local_stackmathgame\game\theme_manager::get_selectable((int)$config->designid);
+// The design list is bounded; a search by name reaches the rest. The design chosen in the
+// submitted form stays in the list while searching, so a search never drops a selection.
+$designsearch    = optional_param('designsearch', '', PARAM_TEXT);
+$chosendesign    = optional_param('designid', (int)$config->designid, PARAM_INT);
+[$designs, $moredesigns] = \local_stackmathgame\game\theme_manager::get_selectable(
+    $chosendesign > 0 ? $chosendesign : (int)$config->designid,
+    \local_stackmathgame\game\theme_manager::PICKER_LIMIT,
+    $designsearch
+);
 $canselectdesign = has_capability('local/stackmathgame:selectdesign', $context);
 $canmanagelabels = has_capability('local/stackmathgame:managelabels', $context);
 
@@ -88,6 +96,8 @@ $customdata = [
     'config'           => $config,
     'prerequisitehtml' => $prerequisitehtml,
     'designs'          => $designs,
+    'moredesigns'      => $moredesigns,
+    'designsearch'     => $designsearch,
     'labeloptions'     => $labeloptions,
     'currentlabelname' => $currentlabelname,
     'canselectdesign'  => $canselectdesign,

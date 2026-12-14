@@ -27,6 +27,7 @@ namespace local_stackmathgame\external;
 use context_module;
 use local_stackmathgame\game\quiz_configurator;
 use local_stackmathgame\game\theme_manager;
+use local_stackmathgame\local\service\client_state;
 use local_stackmathgame\local\service\profile_service;
 
 /**
@@ -237,26 +238,69 @@ class api {
         }
         require_capability('local/stackmathgame:play', $context);
 
-        $config = quiz_configurator::ensure_default((int)$activity['cmid'], $activity['modname']);
-        $profile = profile_service::get_or_create_for_activity(
-            self::current_userid(),
-            (int)$activity['cmid'],
-            (string)$activity['modname'],
-            (int)$activity['instanceid']
-        );
+        // Reading must not write (issue #21, AK04): a player opening an activity whose game was
+        // never configured, or is switched off, leaves no configuration row and no profile
+        // behind. The stored configuration is used when there is one, an unsaved default when
+        // not; a profile is created only once the game is running.
+        $config = quiz_configurator::get_plugin_config((int)$activity['cmid'])
+            ?? quiz_configurator::build_default((int)$activity['cmid'], $activity['modname']);
+        if (!empty($config->enabled)) {
+            $profile = profile_service::get_or_create_for_activity(
+                self::current_userid(),
+                (int)$activity['cmid'],
+                (string)$activity['modname'],
+                (int)$activity['instanceid']
+            );
+        } else {
+            $profile = profile_service::find_or_blank(self::current_userid(), (int)$config->labelid);
+        }
         $design = theme_manager::get_theme((int)$config->designid);
 
         return [$cm, $context, $config, $profile, $design, $activity];
     }
 
     /**
+     * Validate access for a call that changes the player's profile.
+     *
+     * Like validate_activity_access(), and additionally refuses when the game is not switched on
+     * for the activity: a game that is off pays nothing and stores nothing (issue #21, AK04).
+     *
+     * @param int $cmid The course-module ID.
+     * @param string $modname Optional module name hint.
+     * @param int $instanceid Optional activity instance ID.
+     * @return array Six-element array: [$cm, $context, $config, $profile, $design, $activity].
+     * @throws \moodle_exception When the game is off.
+     */
+    public static function validate_running_activity(
+        int $cmid = 0,
+        string $modname = 'quiz',
+        int $instanceid = 0
+    ): array {
+        $result = self::validate_activity_access($cmid, $modname, $instanceid);
+        if (empty($result[2]->enabled) || empty($result[3]->id)) {
+            throw new \moodle_exception('err_gamedisabled', 'local_stackmathgame');
+        }
+        return $result;
+    }
+
+    /**
      * Build a serialisable profile export array.
      *
+     * The exported progressjson is the activity's view of the profile (issue #22): "slots" holds
+     * the scenes of the activity asked about - the shape the browser has always read - and
+     * "client" the browser's own state. Other activities of the label are not sent.
+     *
      * @param \stdClass $profile The profile record.
+     * @param int $cmid The activity the export is for; 0 sends no scenes.
      * @return array The export array.
      */
-    public static function export_profile(\stdClass $profile): array {
+    public static function export_profile(\stdClass $profile, int $cmid = 0): array {
         $summary = profile_service::build_summary($profile);
+        $stored = profile_service::decode_json_field($profile->progressjson ?? '{}');
+        $view = [
+            'slots' => $cmid > 0 ? (object)profile_service::node_slots($stored, $cmid) : new \stdClass(),
+            client_state::CLIENT_KEY => (object)($stored[client_state::CLIENT_KEY] ?? []),
+        ];
         return [
             'id' => (int)$profile->id,
             'userid' => (int)$profile->userid,
@@ -267,7 +311,7 @@ class api {
             'softcurrency' => (int)$profile->softcurrency,
             'hardcurrency' => (int)$profile->hardcurrency,
             'avatarconfigjson' => (string)($profile->avatarconfigjson ?? '{}'),
-            'progressjson' => (string)($profile->progressjson ?? '{}'),
+            'progressjson' => json_encode($view, JSON_UNESCAPED_UNICODE),
             'statsjson' => (string)($profile->statsjson ?? '{}'),
             'flagsjson' => (string)($profile->flagsjson ?? '{}'),
             'lastquizid' => (int)($profile->lastquizid ?? 0),
@@ -393,6 +437,10 @@ class api {
         string $valuechar = ''
     ): void {
         global $DB;
+        if (empty($profile->id)) {
+            // An unsaved profile belongs to a game that is off: there is nothing to record.
+            return;
+        }
         $DB->insert_record('local_stackmathgame_eventlog', (object)[
             'userid' => (int)$profile->userid,
             'labelid' => (int)$profile->labelid,
@@ -423,7 +471,7 @@ class api {
         global $DB;
 
         if ($cmid > 0) {
-            \local_stackmathgame\local\service\question_map_service::ensure_for_cmid($cmid);
+            \local_stackmathgame\local\service\question_map_service::ensure_once($cmid);
         }
 
         [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);
@@ -462,7 +510,7 @@ class api {
         global $DB;
 
         if ($cmid > 0) {
-            \local_stackmathgame\local\service\question_map_service::ensure_for_cmid($cmid);
+            \local_stackmathgame\local\service\question_map_service::ensure_once($cmid);
         }
 
         [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);

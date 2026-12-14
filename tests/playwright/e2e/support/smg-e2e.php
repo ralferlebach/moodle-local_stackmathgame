@@ -17,7 +17,10 @@
 /**
  * CLI for the verified browser journeys: set a game quiz up, and read back what was stored.
  *
- *     php smg-e2e.php seed                   create a student, a course and a game quiz
+ *     php smg-e2e.php seed [complete|quest]  create a student, a course and a game quiz;
+ *                                            "complete" puts a hand-graded reflection first
+ *     php smg-e2e.php seed-settings          a quiz without game settings, three roles, many designs
+ *     php smg-e2e.php settings-state <cmid> [label]  the stored settings and matching labels
  *     php smg-e2e.php editor on|off          switch the STACK Math Editor on or off site-wide
  *     php smg-e2e.php state <username> <cmid> what the question engine stored for the latest attempt
  *
@@ -116,6 +119,19 @@ if ($command === 'seed') {
     $quiz = $DB->get_record('quiz', ['id' => $cm->instance], '*', MUST_EXIST);
     $context = \context_module::instance((int)$cm->coursemodule);
     $category = question_make_default_categories([$context]);
+    // With "seed complete", a reflection question in front of the STACK questions. A teacher grades it
+    // by hand, so once answered it is "complete" with no mark - the one outcome that reaches the
+    // "complete" branching rule (issue #2).
+    $withreflection = ($argv[2] ?? '') === 'complete';
+    if ($withreflection) {
+        smg_seed_import_questions(
+            $CFG->dirroot . '/local/stackmathgame/tests/fixtures/e2e_reflection_question.xml',
+            $category,
+            $course,
+            $quiz,
+            $context
+        );
+    }
     $added = smg_seed_import_questions(
         $CFG->dirroot . '/local/stackmathgame/tests/fixtures/e2e_verified_questions.xml',
         $category,
@@ -131,6 +147,30 @@ if ($command === 'seed') {
     $config->designid = (int)$DB->get_field('local_stackmathgame_design', 'id', ['slug' => 'rpg_default'], MUST_EXIST);
     $DB->update_record('local_stackmathgame', $config);
     \local_stackmathgame\local\service\question_map_service::ensure_for_cmid((int)$cm->coursemodule);
+    if ($withreflection) {
+        // An answered reflection ends the run; a correct answer would have jumped to slot 3.
+        // Two distinct targets, so the browser can tell which rule was carried out.
+        $flowconfig = \local_stackmathgame\local\service\flow_service::get_slot_config((int)$cm->coursemodule, 1);
+        $flowconfig['branching']['complete'] = ['mode' => 'end'];
+        $flowconfig['branching']['gradedright'] = ['mode' => 'slot', 'target' => 3];
+        \local_stackmathgame\local\service\flow_service::save_slot_config((int)$cm->coursemodule, 1, $flowconfig);
+    }
+    if (($argv[2] ?? '') === 'quest') {
+        // A three-stage quest on the first page (slots 1-3) and its follow-up scene on the next
+        // page (slot 4): the quest must be played through stage 3, then lead on (issue #9).
+        foreach ([1 => 1, 2 => 1, 3 => 1, 4 => 2] as $slotnumber => $page) {
+            $DB->set_field('quiz_slots', 'page', $page, ['quizid' => (int)$quiz->id, 'slot' => $slotnumber]);
+        }
+        \local_stackmathgame\local\service\question_map_service::ensure_for_cmid((int)$cm->coursemodule);
+        $cmid = (int)$cm->coursemodule;
+        $flowconfig = \local_stackmathgame\local\service\flow_service::get_slot_config($cmid, 1);
+        $flowconfig['group'] = ['mode' => 'quest', 'pick' => 1, 'strategy' => 'first'];
+        $errors = \local_stackmathgame\local\service\flow_service::save_slot_config($cmid, 1, $flowconfig);
+        if ($errors) {
+            fwrite(STDERR, implode(' ', $errors) . "\n");
+            exit(1);
+        }
+    }
     $blockers = \local_stackmathgame\local\service\prerequisite_checker::get_blockers((int)$cm->coursemodule);
 
     smg_e2e_out([
@@ -143,6 +183,112 @@ if ($command === 'seed') {
         'questions' => $added,
         'blockers' => array_column($blockers, 'message'),
     ]);
+}
+
+if ($command === 'seed-settings') {
+    // A course with one quiz that has no game configuration yet, a manager, an editing teacher
+    // and a student - and more active designs than the settings page lists at once, so a design
+    // beyond the first page has to be found by name (issue #14).
+    $stamp = (string)time() . random_int(100, 999);
+    set_config('passwordpolicy', 0);
+    $password = 'Smg-Settings-Pass!1';
+    $course = create_course((object)[
+        'fullname' => 'Settings ' . $stamp,
+        'shortname' => 'SMGS' . $stamp,
+        'category' => \core_course_category::get_default()->id,
+    ]);
+    $users = [];
+    foreach (['manager', 'editingteacher', 'student'] as $role) {
+        $username = 'smg' . $role . $stamp;
+        $userid = user_create_user((object)[
+            'username' => $username,
+            'password' => $password,
+            'firstname' => ucfirst($role),
+            'lastname' => 'Settings',
+            'email' => $username . '@example.invalid',
+            'confirmed' => 1,
+            'mnethostid' => $CFG->mnet_localhost_id,
+        ], true, false);
+        $roleid = (int)$DB->get_field('role', 'id', ['shortname' => $role], MUST_EXIST);
+        enrol_try_internal_enrol((int)$course->id, (int)$userid, $roleid);
+        $users[$role] = $username;
+    }
+    $cm = smg_seed_create_quiz($course, 'Settings quiz ' . $stamp);
+
+    \local_stackmathgame\game\theme_manager::seed_default_theme();
+    $template = $DB->get_record('local_stackmathgame_design', ['slug' => 'rpg_default'], '*', MUST_EXIST);
+    $limit = \local_stackmathgame\game\theme_manager::PICKER_LIMIT;
+    $existing = $DB->count_records_select('local_stackmathgame_design', $DB->sql_like('slug', ':s'), ['s' => 'bulk_%']);
+    for ($i = $existing; $i < $limit + 5; $i++) {
+        $copy = clone $template;
+        unset($copy->id);
+        $copy->name = sprintf('Bulk design %03d', $i);
+        $copy->slug = 'bulk_' . $i;
+        $copy->isbundled = 0;
+        $DB->insert_record('local_stackmathgame_design', $copy);
+    }
+    \local_stackmathgame\game\theme_manager::purge_cache();
+
+    smg_e2e_out([
+        'courseid' => (int)$course->id,
+        'cmid' => (int)$cm->coursemodule,
+        'quizname' => 'Settings quiz ' . $stamp,
+        'password' => $password,
+        'users' => $users,
+        // Sorts last by name, beyond the first page of the picker.
+        'fardesign' => sprintf('Bulk design %03d', $limit + 4),
+    ]);
+}
+
+if ($command === 'settings-state') {
+    // What the settings of a quiz and its labels look like in the database - read only.
+    $cmid = (int)($argv[2] ?? 0);
+    $config = $DB->get_records('local_stackmathgame', ['cmid' => $cmid]);
+    $name = (string)($argv[3] ?? '');
+    $labels = $name === '' ? [] : array_values($DB->get_records_select(
+        'local_stackmathgame_label',
+        $DB->sql_equal('name', ':name', false, false),
+        ['name' => $name],
+        'id',
+        'id, name, status'
+    ));
+    $row = $config ? reset($config) : null;
+    smg_e2e_out([
+        'configrows' => count($config),
+        'labelid' => $row ? (int)$row->labelid : 0,
+        'designid' => $row ? (int)$row->designid : 0,
+        'designname' => $row && $row->designid
+            ? (string)$DB->get_field('local_stackmathgame_design', 'name', ['id' => $row->designid])
+            : '',
+        'enabled' => $row ? (int)$row->enabled : 0,
+        'labels' => array_map(static fn($l) => ['id' => (int)$l->id, 'name' => $l->name], $labels),
+    ]);
+}
+
+if ($command === 'import-sparse-design') {
+    // An uploaded RPG design that brings only its background: every other asset key of the mode
+    // is missing, so the runtime must fall back for each of them (issue #4). Imported through the
+    // same importer the studio uses.
+    $stamp = (string)time() . random_int(100, 999);
+    $path = make_request_directory() . '/sparse.zip';
+    $zip = new ZipArchive();
+    $zip->open($path, ZipArchive::CREATE);
+    $zip->addFromString('manifest.json', json_encode([
+        'name' => 'Sparse RPG ' . $stamp,
+        'slug' => 'sparse_rpg_' . $stamp,
+        'modecomponent' => 'stackmathgamemode_rpg',
+        'version' => 1,
+        'assetslots' => ['bg_forest' => 'art/bg.svg'],
+    ]));
+    $zip->addFromString('art/bg.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 3">'
+        . '<rect width="4" height="3" fill="#2d6a4f"/></svg>');
+    $zip->close();
+    $result = \local_stackmathgame\studio\theme_importer::import_file($path, 'sparse.zip');
+    if (!$result['success']) {
+        fwrite(STDERR, $result['error'] . "\n");
+        exit(1);
+    }
+    smg_e2e_out(['designid' => (int)$result['designid'], 'name' => 'Sparse RPG ' . $stamp]);
 }
 
 if ($command === 'state') {
@@ -192,9 +338,15 @@ if ($command === 'state') {
         'profile' => $profile ? [
             'score' => (int)$profile->score,
             'progress' => json_decode((string)$profile->progressjson, true),
+            // This quiz's scenes (issue #22: stored per activity, not by bare slot number).
+            'nodes' => \local_stackmathgame\local\service\profile_service::node_slots(
+                json_decode((string)$profile->progressjson, true) ?: [],
+                (int)$cm->id
+            ),
         ] : null,
     ]);
 }
 
-fwrite(STDERR, "usage: php smg-e2e.php seed | editor on|off | state <username> <cmid>\n");
+fwrite(STDERR, "usage: php smg-e2e.php seed [complete] | seed-settings | settings-state <cmid> [label] | editor on|off | "
+    . "import-sparse-design | state <username> <cmid>\n");
 exit(1);

@@ -580,5 +580,32 @@ final class quiz_settings_service_test extends advanced_testcase {
         [$designs] = theme_manager::get_selectable($last);
         $this->assertContains($last, array_map(static fn($d) => (int)$d->id, $designs));
         $this->assertCount(theme_manager::PICKER_LIMIT + 1, $designs);
+
+        // Beyond the first page a design is reached by its name, within the same bound.
+        [$found, $more] = theme_manager::get_selectable(0, theme_manager::PICKER_LIMIT, 'zzz');
+        $this->assertSame([$last], array_map(static fn($d) => (int)$d->id, $found));
+        $this->assertFalse($more);
+    }
+
+    /**
+     * A design beyond the first page, found by search, is saved like any other.
+     */
+    public function test_a_design_beyond_the_first_page_can_be_saved(): void {
+        global $DB;
+
+        $template = $DB->get_record('local_stackmathgame_design', ['id' => theme_manager::ensure_default_design()]);
+        for ($i = 0; $i < theme_manager::PICKER_LIMIT + 5; $i++) {
+            $copy = clone $template;
+            unset($copy->id);
+            $copy->name = sprintf('Design %03d', $i);
+            $copy->slug = 'far_' . $i;
+            $last = (int)$DB->insert_record('local_stackmathgame_design', $copy);
+        }
+        [$found] = theme_manager::get_selectable(0, theme_manager::PICKER_LIMIT, sprintf('%03d', theme_manager::PICKER_LIMIT + 4));
+        $this->assertSame([$last], array_map(static fn($d) => (int)$d->id, $found));
+
+        $cmid = (int)$this->cm->id;
+        $record = quiz_settings_service::save($cmid, $this->data(['designid' => $last]), $this->context);
+        $this->assertSame($last, (int)$record->designid);
     }
 }

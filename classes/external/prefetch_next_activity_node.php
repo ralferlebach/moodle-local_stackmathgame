@@ -101,7 +101,7 @@ class prefetch_next_activity_node extends \core_external\external_api {
 
         $quizid = (int)$activity['quizid'];
         $progress = profile_service::decode_json_field($profile->progressjson ?? '{}');
-        $slotsprogress = (array)($progress['slots'] ?? []);
+        $slotsprogress = profile_service::node_slots($progress, (int)$activity['cmid']);
         $next = api::get_question_map_after_slot((int)$activity['cmid'], $quizid, $currentslot);
 
         $record = null;
@@ -132,7 +132,7 @@ class prefetch_next_activity_node extends \core_external\external_api {
             }
 
             if ($slot) {
-                $slotstate = profile_service::get_slot_state($profile, (int)$slot->slotnumber);
+                $slotstate = profile_service::get_slot_state($profile, (int)$slot->slotnumber, (int)$activity['cmid']);
                 $payload = [
                     'slotnumber' => (int)$slot->slotnumber,
                     'questionid' => (int)$slot->questionid,
@@ -164,10 +164,9 @@ class prefetch_next_activity_node extends \core_external\external_api {
             ['currentslot' => $currentslot] + $payload
         );
 
-        // The branch configuration is consulted here, not only in submit_answer. Before, this
-        // endpoint returned "the next unsolved slot in map order" and never called
-        // branch_resolver at all - so a prefetch and a submit could disagree about where the
-        // player was going, and the prefetch always won on page load.
+        // The branch configuration is consulted here, not only in submit_answer: "the next
+        // unsolved slot in map order" would let a prefetch and a submit disagree about where the
+        // player is going, and the prefetch wins on page load.
         $navigation = navigation_resolver::resolve(
             (int)$activity['cmid'],
             $quizid,

@@ -141,7 +141,30 @@ class quiz_settings_form extends \moodleform {
 
         $mform->addElement('header', 'designheader', get_string('designsettings', 'local_stackmathgame'));
 
-        if (empty($designs)) {
+        // A search by name reaches designs beyond the bounded list. A no-submit button: the page
+        // is shown again with the teacher's entries kept and the list narrowed, nothing is saved.
+        if ($canselectdesign) {
+            $search = [
+                $mform->createElement('text', 'designsearch', get_string('designsearch', 'local_stackmathgame'), [
+                    'size' => 30,
+                    'placeholder' => get_string('designsearch', 'local_stackmathgame'),
+                ]),
+                $mform->createElement('submit', 'designsearchbutton', get_string('search')),
+            ];
+            $mform->addGroup($search, 'designsearch_group', get_string('designsearch', 'local_stackmathgame'), ' ', false);
+            $mform->setType('designsearch', PARAM_TEXT);
+            $mform->registerNoSubmitButton('designsearchbutton');
+            if (!empty($customdata['moredesigns'])) {
+                $mform->addElement(
+                    'static',
+                    'moredesignsnotice',
+                    '',
+                    get_string('moredesigns', 'local_stackmathgame', \local_stackmathgame\game\theme_manager::PICKER_LIMIT)
+                );
+            }
+        }
+
+        if (empty($designs) && empty($customdata['designsearch'])) {
             $mform->addElement(
                 'static',
                 'nodesigns',
@@ -149,7 +172,17 @@ class quiz_settings_form extends \moodleform {
                 get_string('nodesignsavailable', 'local_stackmathgame')
             );
         } else {
-            $radios = [];
+            // A choice of its own, "no design": a draft may drop a design it had. Activation
+            // without a design is refused by the validation, not by hiding the option.
+            $radios = [
+                $mform->createElement(
+                    'radio',
+                    'designid',
+                    '',
+                    get_string('nodesign', 'local_stackmathgame'),
+                    0
+                ),
+            ];
             foreach ($designs as $design) {
                 $labelhtml = $this->render_design_tile($design);
                 $radios[]  = $mform->createElement('radio', 'designid', '', $labelhtml, (int)$design->id);
@@ -168,12 +201,9 @@ class quiz_settings_form extends \moodleform {
             }
         }
 
-        // Stash integration section (only shown when block_stash is installed).
-        // The stash reward used to be edited here, in a second per-slot list parallel to the
-        // direction cards. It never actually appeared: quiz_settings.php never supplied
-        // 'stashitems', so the whole block was dead, and stash_mapping_service::save_for_quiz()
-        // had no caller outside its own tests. A stash reward is per-slot game configuration and
-        // now lives where the other rewards live - in the direction card on flow.php.
+        // No stash section here: a stash reward is per-slot game configuration and lives where
+        // the other rewards live - in the direction card on flow.php - rather than in a second
+        // per-slot list parallel to the direction cards.
 
         $mform->addElement('hidden', 'quizid');
         $mform->setType('quizid', PARAM_INT);
@@ -223,10 +253,12 @@ class quiz_settings_form extends \moodleform {
                            'border-radius:8px;margin-bottom:8px;',
             ]);
         } else {
-            $thumb = \html_writer::div(get_string('nopreview', 'local_stackmathgame'), 'text-muted small', [
+            // Not text-muted: on the light placeholder its grey falls below the 4.5:1 contrast
+            // WCAG AA asks for small text (4.42:1, found by the accessibility suite).
+            $thumb = \html_writer::div(get_string('nopreview', 'local_stackmathgame'), 'small', [
                 'style' => 'display:flex;align-items:center;justify-content:center;' .
                            'width:160px;height:90px;border-radius:8px;margin-bottom:8px;' .
-                           'background:#f5f5f5;',
+                           'background:#f5f5f5;color:#495057;',
             ]);
         }
         $mode = '';

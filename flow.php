@@ -56,6 +56,12 @@ $PAGE->navbar->add(get_string('flow_heading', 'local_stackmathgame'), $listurl);
 // Explicit resynchronisation. ensure_for_cmid() also runs whenever the list is
 // rendered, but a teacher who has just reorganised the quiz wants to be told
 // what changed rather than left to infer it.
+// Changing actions are accepted as POST only (issue #27, AK06): a link with a session key - in a
+// mail, a chat, a browser history - must not rewrite the flow when followed.
+if (in_array($action, ['sync', 'bulk'], true) && ($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+    throw new moodle_exception('err_postonly', 'local_stackmathgame');
+}
+
 if ($action === 'sync') {
     require_sesskey();
     $summary = question_map_service::ensure_for_cmid($cmid);
@@ -203,14 +209,11 @@ echo html_writer::div(
         new moodle_url('/local/stackmathgame/quiz_settings.php', ['cmid' => $cmid]),
         get_string('gamesettings', 'local_stackmathgame'),
         ['class' => 'btn btn-secondary']
-    ) . ' ' . html_writer::link(
-        new moodle_url('/local/stackmathgame/flow.php', [
-            'cmid' => $cmid,
-            'action' => 'sync',
-            'sesskey' => sesskey(),
-        ]),
+    ) . ' ' . $OUTPUT->single_button(
+        new moodle_url('/local/stackmathgame/flow.php', ['cmid' => $cmid, 'action' => 'sync']),
         get_string('flow_sync', 'local_stackmathgame'),
-        ['class' => 'btn btn-secondary']
+        'post',
+        ['class' => 'd-inline-block']
     ),
     'mb-3'
 );

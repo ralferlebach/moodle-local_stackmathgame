@@ -174,7 +174,7 @@ function startEngine(options = {}) {
     fetch: fetchStub,
     DOMParser: window.DOMParser,
     URLSearchParams,
-    require: (names, callback) => callback(mode),
+    require: (names, callback, errback) => (options.requireFails ? errback(new Error('no such mode')) : callback(mode)),
   });
   if (typeof engine.check !== 'function') {
     // The release before the re-audit had no promise-returning check; drive it through the button.
@@ -759,3 +759,56 @@ describe('the session key (re-audit N01)', () => {
     expect(answers).toContainEqual({ name: 'q9:1_:sequencecheck', value: '1' });
   });
 });
+
+describe('the early game frame (issue #20)', () => {
+  const frame = () => {
+    document.body.className = 'jsenabled smg-game-pending smg-mode-rpg';
+    const statusline = document.createElement('div');
+    statusline.id = 'smg-early-status';
+    statusline.textContent = 'gameloading';
+    document.body.appendChild(statusline);
+  };
+
+  test('is lifted once the mode has built its stage', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const h = startEngine();
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    await settle();
+    expect(h.mode.init).toHaveBeenCalled();
+    expect(document.body.classList.contains('smg-game-pending')).toBe(false);
+    expect(document.body.classList.contains('smg-game-ready')).toBe(true);
+    expect(document.getElementById('smg-early-status').textContent).toBe('gamestatusready');
+  });
+
+  test('gives way to the standard view when the configuration cannot be read', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const h = startEngine({ handlers: { local_stackmathgame_get_quiz_config: () => Promise.reject(new Error('down')) } });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    await settle();
+    expect(document.body.classList.contains('smg-game-pending')).toBe(false);
+    expect(document.body.classList.contains('smg-game-failed')).toBe(true);
+    expect(document.getElementById('smg-early-status').textContent).toBe('gamefailed');
+    expect(h.Notification.exception).toHaveBeenCalled();
+  });
+
+  test('gives way to the standard view when the mode module cannot be loaded', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const h = startEngine({ requireFails: true });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    await settle();
+    expect(document.body.classList.contains('smg-game-failed')).toBe(true);
+    expect(document.body.classList.contains('smg-game-pending')).toBe(false);
+  });
+
+  test('gives way at once when the page has no quiz', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const h = startEngine();
+    await h.engine.init({});
+    expect(document.body.classList.contains('smg-game-failed')).toBe(true);
+  });
+});
+

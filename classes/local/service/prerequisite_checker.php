@@ -220,8 +220,8 @@ final class prerequisite_checker {
      *
      * The check is skipped when the stored configuration has requiresbehaviour = 0, which is
      * the only way an administrator can deliberately run the game on a quiz using a different
-     * behaviour. It is not exposed in the teacher form: turning it off silently was what made
-     * this bug invisible in the first place.
+     * behaviour. It is not exposed in the teacher form: turning it off silently would hide a
+     * behaviour mismatch the runtime cannot work with.
      *
      * @param \stdClass $cm The course-module record.
      * @param \stdClass|null $config The game configuration record.

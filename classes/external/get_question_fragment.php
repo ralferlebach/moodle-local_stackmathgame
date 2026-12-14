@@ -52,14 +52,14 @@ class get_question_fragment extends \core_external\external_api {
      * @return array The question fragment array.
      */
     public static function execute(int $attemptid, int $slot): array {
-        global $CFG, $PAGE, $USER;
+        global $CFG, $PAGE;
 
         require_once($CFG->dirroot . '/mod/quiz/locallib.php');
 
         // The session key protects browser-originated POSTs against cross-site request forgery.
         // A web-service call authenticates with a token and carries no cookie session, so there
         // is nothing to forge against - and requiring it there makes the endpoint unusable over
-        // REST, which is how the load plans found this.
+        // REST.
         if (!defined('WS_SERVER') || !WS_SERVER) {
             require_sesskey();
         }
@@ -68,45 +68,10 @@ class get_question_fragment extends \core_external\external_api {
         $cm         = $attemptobj->get_cm();
         $context    = \context_module::instance((int)$cm->id);
         self::validate_context($context);
-        require_capability('local/stackmathgame:play', $context);
-
-        // The same ownership checks the write endpoint makes. Reading is not harmless here: the
-        // fragment is the rendered question attempt, including the responses given and any
-        // feedback already earned. Without this, anyone who may play in the activity could read
-        // a classmate's attempt by guessing an id - and ids are sequential.
-        if ((int)$attemptobj->get_userid() !== (int)$USER->id || !$attemptobj->is_own_attempt()) {
-            throw new \moodle_exception('notyourattempt', 'quiz');
-        }
-        // The runtime endpoint serves the attempt being played, nothing else (re-audit N08). A
-        // finished attempt is reviewed through Moodle's own review page, which applies the quiz's
-        // review options - which feedback, marks and right answers a student may see, and when.
-        // Rendering a finished attempt here bypassed them: render_question() with $reviewing set
-        // to false shows the attempt as if it were still running. The write endpoint refused
-        // finished attempts already; the read endpoint now does the same.
-        if ($attemptobj->is_finished()) {
-            throw new \moodle_exception('attemptalreadyclosed', 'quiz');
-        }
-        if (!in_array((int)$slot, array_map('intval', $attemptobj->get_slots()), true)) {
-            throw new \moodle_exception('err_unknownslot', 'local_stackmathgame', '', $slot);
-        }
-        // A slot of the attempt is not necessarily one the player was given: a hidden alternative
-        // or a quest stage not yet reached is refused here exactly as submit_answer refuses it,
-        // or its question text could be read ahead by asking for its number.
-        $profile = \local_stackmathgame\local\service\profile_service::get_or_create_for_quiz(
-            (int)$USER->id,
-            (int)$attemptobj->get_quizid()
-        );
-        if (
-            !\local_stackmathgame\local\service\page_group_resolver::is_slot_playable(
-                (int)$cm->id,
-                \local_stackmathgame\local\service\navigation_resolver::page_for_slot((int)$cm->instance, (int)$slot),
-                (int)$slot,
-                (int)$attemptid,
-                \local_stackmathgame\local\service\profile_service::solved_slots($profile)
-            )
-        ) {
-            throw new \moodle_exception('err_slotnotoffered', 'local_stackmathgame', '', $slot);
-        }
+        // Reading is not harmless here: the fragment is the rendered question attempt, with the
+        // responses given and any feedback earned. Ownership, a running attempt and a slot on
+        // offer are checked by the same guard the write endpoint uses (issue #6).
+        \local_stackmathgame\local\service\attempt_guard::require_playable_slot($attemptobj, (int)$slot);
 
         $qa           = $attemptobj->get_question_attempt($slot);
         $url          = new \moodle_url('/mod/quiz/attempt.php', [
@@ -120,16 +85,15 @@ class get_question_fragment extends \core_external\external_api {
 
         try {
             // The renderer before the page URL - quiz_attempt::render_question($slot, $reviewing,
-            // $renderer, $thispageurl). The arguments used to be passed the other way round, which
-            // threw a TypeError on every call; a second path through get_question_usage(), which
-            // Moodle reserves for unit tests, then failed as well. The endpoint therefore never
-            // returned a fragment, and the engine quietly reloaded the whole page after every check.
+            // $renderer, $thispageurl). Swapped, they throw a TypeError on every call; and
+            // get_question_usage() is reserved by Moodle for unit tests, so it is no alternative.
+            // A failure here returns no fragment, and the engine quietly reloads the whole page.
             //
             // The JavaScript the question asks for while it renders is collected and returned with
             // it, as Moodle's own fragment and dynamic-form services do. STACK binds its instant
             // validation to the input elements when the page loads; a swapped-in question has new
-            // elements and, without this, no validation at all - every answer then needed a second
-            // check, which the browser journey found (re-audit N09).
+            // elements and, without this, no validation at all - every answer would then need a
+            // second check.
             $PAGE->start_collecting_javascript_requirements();
             $questionhtml = (string)$attemptobj->render_question($slot, false, $renderer, $url);
             $javascript = (string)$PAGE->requires->get_end_code();

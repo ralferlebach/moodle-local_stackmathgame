@@ -228,7 +228,7 @@ jobs:
       - name: Install Playwright
         working-directory: plugin/tests/playwright
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-fund
           npx playwright install --with-deps chromium
 
       - name: Build the games through the interface and play them

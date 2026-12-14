@@ -119,8 +119,22 @@ final class flow_service {
      * @return array|null The normalised config, or null when the slot does not exist.
      */
     public static function get_slot_config(int $cmid, int $slotnumber): ?array {
-        $slots = self::get_slots($cmid);
-        return $slots[$slotnumber]['config'] ?? null;
+        global $DB;
+
+        // One row, not the whole quiz (issue #27): this runs several times per answer. The map is
+        // synchronised once per request; the authoring list (get_slots()) still shows everything.
+        question_map_service::ensure_once($cmid);
+        $row = $DB->get_record(
+            'local_stackmathgame_questionmap',
+            ['cmid' => $cmid, 'slotnumber' => $slotnumber],
+            'id, configjson',
+            IGNORE_MULTIPLE
+        );
+        if (!$row) {
+            return null;
+        }
+        return (!empty($row->configjson) ? slot_config_schema::parse((string)$row->configjson) : null)
+            ?? slot_config_schema::defaults();
     }
 
     /**
@@ -150,6 +164,15 @@ final class flow_service {
         }
 
         $errors = slot_config_schema::validate($normalised, $validslots);
+        $itemid = (int)($normalised['rewards']['stash']['itemid'] ?? 0);
+        if ($itemid > 0) {
+            $courseid = (int)$DB->get_field('course_modules', 'course', ['id' => $cmid]);
+            if (!\local_stackmathgame\local\integration\stash_bridge::item_belongs_to_course($itemid, $courseid)) {
+                // The picker only lists the course's own items, but the server must not rely on
+                // the picker (issue #24, AK03).
+                $errors[] = get_string('flow_err_stashitem', 'local_stackmathgame', $itemid);
+            }
+        }
         if ($errors) {
             return $errors;
         }
@@ -225,7 +248,8 @@ final class flow_service {
         // The slot numbers straight from the quiz. get_slots() synchronises the question map
         // first, which writes - and this is read by the prerequisite panel, so merely opening the
         // game settings created a configuration and a map (issue #14).
-        $slotnumbers = array_keys(question_map_service::get_quiz_slot_records($quizid));
+        $pages = navigation_resolver::pages_for_quiz($quizid);
+        $slotnumbers = array_keys($pages);
 
         // Moodle always has a section starting at slot 1, usually without a heading. An unnamed
         // first section is the quiz itself, not a level, so it gets no title rather than an
@@ -249,7 +273,7 @@ final class flow_service {
                 unset($current);
                 $current = &$levels[count($levels) - 1];
             }
-            $page = navigation_resolver::page_for_slot($quizid, $slotnumber);
+            $page = $pages[$slotnumber];
             if (!isset($current['pages'][$page])) {
                 $current['pages'][$page] = [];
             }

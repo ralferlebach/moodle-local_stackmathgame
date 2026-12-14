@@ -70,7 +70,7 @@ final class branch_resolver {
             $outcome = slot_config_schema::OUTCOME_DEFAULT;
         }
 
-        question_map_service::ensure_for_cmid($cmid);
+        question_map_service::ensure_once($cmid);
 
         [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);
         $maprow = $DB->get_record(
@@ -96,7 +96,7 @@ final class branch_resolver {
      *
      * A wrong answer must not fall through to the linear default - that would walk the player past
      * a question they got wrong - but a rule the author configured for it, a jump to a help scene
-     * or an early end, is the author's decision and has to be carried out (re-audit N06). This
+     * or an early end, is the author's decision and has to be carried out. This
      * returns only what was configured for the outcome itself; "linear" counts as not configured.
      *
      * @param int $cmid The course-module ID.
@@ -144,7 +144,7 @@ final class branch_resolver {
     public static function get_quiz_slot_configs(int $cmid, int $quizid): array {
         global $DB;
 
-        question_map_service::ensure_for_cmid($cmid);
+        question_map_service::ensure_once($cmid);
 
         [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);
         $result = [];
