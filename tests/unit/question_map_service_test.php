@@ -111,11 +111,11 @@ final class question_map_service_test extends advanced_testcase {
     }
 
     /**
-     * get_question_map() self-heals by rebuilding rows when none exist yet.
+     * get_question_map() returns the full map before any row is stored, and stores none.
      *
      * @group local_stackmathgame_db
      */
-    public function test_api_get_question_map_self_heals_missing_rows(): void {
+    public function test_api_get_question_map_computes_missing_rows_without_writing(): void {
         global $DB;
 
         $this->resetAfterTest();
@@ -125,8 +125,9 @@ final class question_map_service_test extends advanced_testcase {
 
         $result = api::get_question_map($cmid, (int)$quiz->id);
 
+        // The map is complete for the reader, and nothing was stored (issue #27).
         $this->assertCount(2, $result);
-        $this->assertSame(2, $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $cmid]));
+        $this->assertSame(0, $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $cmid]));
         $this->assertSame('slot_1', (string)$result[0]['nodekey']);
         $this->assertSame(1, (int)$result[0]['slotnumber']);
     }

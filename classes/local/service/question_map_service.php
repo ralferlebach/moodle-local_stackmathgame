@@ -67,11 +67,86 @@ final class question_map_service {
      * @param int|null $cmid One course-module, or null for all.
      */
     public static function reset_request_cache(?int $cmid = null): void {
+        $entries = \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapentries');
         if ($cmid === null) {
             self::request_cache()->purge();
+            self::view_cache()->purge();
+            $entries->purge();
         } else {
             self::request_cache()->delete($cmid);
+            self::view_cache()->delete($cmid);
+            $entries->delete($cmid);
         }
+    }
+
+    /**
+     * The question bank entry of each slot of an activity, as the quiz now is (issue #22).
+     *
+     * A scene's stored progress remembers the entry it was earned for; a slot that now holds a
+     * different question - after a reorder or a replacement - does not inherit it.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @return int[] Slot number => question bank entry id; empty when not a supported activity.
+     */
+    public static function entries_by_slot(int $cmid): array {
+        $cache = \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapentries');
+        $entries = $cache->get($cmid);
+        if ($entries !== false) {
+            return $entries;
+        }
+        try {
+            $rows = self::view($cmid);
+        } catch (\moodle_exception $e) {
+            return [];
+        }
+        $byquestion = self::bank_entries(array_map(static fn($row) => (int)$row->questionid, $rows));
+        $entries = [];
+        foreach ($rows as $slot => $row) {
+            if (isset($byquestion[(int)$row->questionid])) {
+                $entries[(int)$slot] = (int)$byquestion[(int)$row->questionid];
+            }
+        }
+        $cache->set($cmid, $entries);
+        return $entries;
+    }
+
+    /**
+     * The request-scoped computed map views (see view()).
+     *
+     * @return \cache The cache.
+     */
+    private static function view_cache(): \cache {
+        return \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapview');
+    }
+
+    /**
+     * The map as a synchronisation would leave it, computed without writing anything (issue #27).
+     *
+     * Read paths - the attempt page, prefetch, navigation, the authoring list on GET - use this.
+     * It applies the same rules as ensure_for_cmid() (cards follow their question, duplicates
+     * resolved, removed slots dropped), so what a reader sees is exactly what the next write will
+     * store; only the explicit synchronisation, saving a card, a quiz structure change and the
+     * answer submission write. Rows not stored yet have id 0.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @return \stdClass[] Map rows by slot number, in slot order.
+     */
+    public static function view(int $cmid): array {
+        $cache = self::view_cache();
+        $rows = $cache->get($cmid);
+        if ($rows !== false) {
+            return $rows;
+        }
+        $config = quiz_configurator::get_plugin_config($cmid) ?? quiz_configurator::build_default($cmid);
+        $plan = self::plan($cmid, $config);
+        $rows = [];
+        foreach ($plan['records'] as $slotnumber => $record) {
+            $row = clone $record;
+            $row->id = $plan['existing'][$slotnumber] ? (int)$plan['existing'][$slotnumber]->id : 0;
+            $rows[$slotnumber] = $row;
+        }
+        $cache->set($cmid, $rows);
+        return $rows;
     }
 
     /**
@@ -93,97 +168,30 @@ final class question_map_service {
     public static function ensure_for_cmid(int $cmid): array {
         global $DB;
 
-        $cm = quiz_configurator::get_supported_cm($cmid);
-        $quizid = (int)$cm->instance;
         $config = quiz_configurator::ensure_default($cmid);
-        $slots = self::get_quiz_slot_records($quizid);
-        $existingrows = self::get_existing_rows($cmid, $quizid);
+        $plan = self::plan($cmid, $config);
         $now = time();
-        $hasquizid = self::questionmap_has_field('quizid');
 
         $summary = [
             'cmid' => $cmid,
-            'quizid' => $quizid,
+            'quizid' => $plan['quizid'],
             'created' => 0,
             'updated' => 0,
             'deleted' => 0,
             'backfilled' => 0,
-            'slots' => count($slots),
+            'slots' => count($plan['records']),
         ];
 
-        $byslot = [];
-        $deleteids = [];
-        $validslots = array_keys($slots);
-        foreach ($existingrows as $row) {
-            $slotnumber = (int)$row->slotnumber;
-            if (!in_array($slotnumber, $validslots, true)) {
-                $deleteids[] = (int)$row->id;
-                continue;
-            }
-            if (!array_key_exists($slotnumber, $byslot)) {
-                $byslot[$slotnumber] = $row;
-                continue;
-            }
-
-            if (self::is_better_row($row, $byslot[$slotnumber], $cmid)) {
-                $deleteids[] = (int)$byslot[$slotnumber]->id;
-                $byslot[$slotnumber] = $row;
-            } else {
-                $deleteids[] = (int)$row->id;
-            }
-        }
-
-        if ($deleteids) {
-            [$insql, $params] = $DB->get_in_or_equal($deleteids, SQL_PARAMS_NAMED);
+        if ($plan['deleteids']) {
+            [$insql, $params] = $DB->get_in_or_equal($plan['deleteids'], SQL_PARAMS_NAMED);
             $DB->delete_records_select('local_stackmathgame_questionmap', 'id ' . $insql, $params);
-            $summary['deleted'] += count($deleteids);
+            $summary['deleted'] += count($plan['deleteids']);
         }
 
-        // Every old row counts, also those of slots the quiz no longer has: when a question is
-        // removed, the ones behind it move up and their cards sit on slot numbers now gone.
-        $oldrows = $byslot;
-        foreach ($existingrows as $row) {
-            if (!isset($oldrows[(int)$row->slotnumber])) {
-                $oldrows[(int)$row->slotnumber] = $row;
-            }
-        }
-        $cards = self::cards_following_questions($oldrows, $slots);
-
-        foreach ($slots as $slotnumber => $slot) {
-            $existing = $byslot[$slotnumber] ?? null;
-            $configjson = $cards[$slotnumber];
-            $nodekey = $existing && !empty($existing->nodekey)
-                ? (string)$existing->nodekey
-                : 'slot_' . $slotnumber;
-            $nodetype = $existing && !empty($existing->nodetype)
-                ? (string)$existing->nodetype
-                : 'question';
-            $sortorder = $existing ? (int)$existing->sortorder : $slotnumber;
-            if ($sortorder <= 0) {
-                $sortorder = $slotnumber;
-            }
-            $designid = $existing && isset($existing->designid)
-                ? (int)$existing->designid
-                : (int)($config->designid ?? 0);
-            if ($designid <= 0) {
-                $designid = null;
-            }
-
-            $record = (object)[
-                'cmid' => $cmid,
-                'questionid' => (int)$slot->questionid,
-                'slotnumber' => $slotnumber,
-                'designid' => $designid,
-                'nodekey' => $nodekey,
-                'nodetype' => $nodetype,
-                'sortorder' => $sortorder,
-                'configjson' => $configjson,
-                'timemodified' => $now,
-            ];
-            if ($hasquizid) {
-                $record->quizid = $quizid;
-            }
-
+        foreach ($plan['records'] as $slotnumber => $planned) {
+            $existing = $plan['existing'][$slotnumber];
+            $record = clone $planned;
+            $record->timemodified = $now;
             if ($existing) {
                 $needsupdate = false;
                 foreach ((array)$record as $field => $value) {
@@ -212,7 +220,98 @@ final class question_map_service {
             $summary['created']++;
         }
 
+        // What this request computed or cached before the write is stale now.
+        self::view_cache()->delete($cmid);
+        \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapentries')->delete($cmid);
         return $summary;
+    }
+
+    /**
+     * Work out what the map of an activity should be, without writing.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @param \stdClass $config The activity's game configuration (stored or default).
+     * @return array quizid, deleteids, records (slot => row without id/timestamps), existing
+     *     (slot => stored row or null).
+     */
+    private static function plan(int $cmid, \stdClass $config): array {
+        $cm = quiz_configurator::get_supported_cm($cmid);
+        $quizid = (int)$cm->instance;
+        $slots = self::get_quiz_slot_records($quizid);
+        $existingrows = self::get_existing_rows($cmid, $quizid);
+        $hasquizid = self::questionmap_has_field('quizid');
+
+        $byslot = [];
+        $deleteids = [];
+        $validslots = array_keys($slots);
+        foreach ($existingrows as $row) {
+            $slotnumber = (int)$row->slotnumber;
+            if (!in_array($slotnumber, $validslots, true)) {
+                $deleteids[] = (int)$row->id;
+                continue;
+            }
+            if (!array_key_exists($slotnumber, $byslot)) {
+                $byslot[$slotnumber] = $row;
+                continue;
+            }
+
+            if (self::is_better_row($row, $byslot[$slotnumber], $cmid)) {
+                $deleteids[] = (int)$byslot[$slotnumber]->id;
+                $byslot[$slotnumber] = $row;
+            } else {
+                $deleteids[] = (int)$row->id;
+            }
+        }
+
+        // Every old row counts, also those of slots the quiz no longer has: when a question is
+        // removed, the ones behind it move up and their cards sit on slot numbers now gone.
+        $oldrows = $byslot;
+        foreach ($existingrows as $row) {
+            if (!isset($oldrows[(int)$row->slotnumber])) {
+                $oldrows[(int)$row->slotnumber] = $row;
+            }
+        }
+        $cards = self::cards_following_questions($oldrows, $slots);
+
+        $records = [];
+        $existing = [];
+        foreach ($slots as $slotnumber => $slot) {
+            $current = $byslot[$slotnumber] ?? null;
+            $nodekey = $current && !empty($current->nodekey)
+                ? (string)$current->nodekey
+                : 'slot_' . $slotnumber;
+            $nodetype = $current && !empty($current->nodetype)
+                ? (string)$current->nodetype
+                : 'question';
+            $sortorder = $current ? (int)$current->sortorder : $slotnumber;
+            if ($sortorder <= 0) {
+                $sortorder = $slotnumber;
+            }
+            $designid = $current && isset($current->designid)
+                ? (int)$current->designid
+                : (int)($config->designid ?? 0);
+            if ($designid <= 0) {
+                $designid = null;
+            }
+
+            $record = (object)[
+                'cmid' => $cmid,
+                'questionid' => (int)$slot->questionid,
+                'slotnumber' => $slotnumber,
+                'designid' => $designid,
+                'nodekey' => $nodekey,
+                'nodetype' => $nodetype,
+                'sortorder' => $sortorder,
+                'configjson' => $cards[$slotnumber],
+            ];
+            if ($hasquizid) {
+                $record->quizid = $quizid;
+            }
+            $records[$slotnumber] = $record;
+            $existing[$slotnumber] = $current;
+        }
+
+        return ['quizid' => $quizid, 'deleteids' => $deleteids, 'records' => $records, 'existing' => $existing];
     }
 
     /**

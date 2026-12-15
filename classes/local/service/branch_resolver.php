@@ -59,8 +59,6 @@ final class branch_resolver {
         string $outcome,
         \stdClass $profile
     ): int {
-        global $DB;
-
         $validoutcomes = [
             slot_config_schema::OUTCOME_GRADEDRIGHT,
             slot_config_schema::OUTCOME_GRADEDWRONG,
@@ -70,13 +68,7 @@ final class branch_resolver {
             $outcome = slot_config_schema::OUTCOME_DEFAULT;
         }
 
-        question_map_service::ensure_once($cmid);
-
-        [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);
-        $maprow = $DB->get_record(
-            'local_stackmathgame_questionmap',
-            [$keyfield => $keyvalue, 'slotnumber' => $currentslot]
-        );
+        $maprow = $cmid > 0 ? (question_map_service::view($cmid)[$currentslot] ?? null) : null;
 
         if ($maprow && !empty($maprow->configjson)) {
             $config = slot_config_schema::parse((string)$maprow->configjson);
@@ -142,13 +134,8 @@ final class branch_resolver {
      * @return array<int, array> Map of slotnumber to normalised config.
      */
     public static function get_quiz_slot_configs(int $cmid, int $quizid): array {
-        global $DB;
-
-        question_map_service::ensure_once($cmid);
-
-        [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);
         $result = [];
-        foreach ($DB->get_records('local_stackmathgame_questionmap', [$keyfield => $keyvalue]) as $row) {
+        foreach (($cmid > 0 ? question_map_service::view($cmid) : []) as $row) {
             $config = !empty($row->configjson)
                 ? slot_config_schema::parse((string)$row->configjson)
                 : null;
@@ -210,28 +197,5 @@ final class branch_resolver {
         }
         sort($slots);
         return $slots[0];
-    }
-
-    /**
-     * Return the lookup condition for local_stackmathgame_questionmap.
-     *
-     * @param int $cmid The course-module ID.
-     * @param int $quizid The quiz instance ID.
-     * @return array Two-element array: [fieldname, value].
-     */
-    private static function questionmap_lookup(int $cmid, int $quizid): array {
-        global $DB;
-
-        static $usescmid = null;
-        if ($usescmid === null) {
-            $table = new \xmldb_table('local_stackmathgame_questionmap');
-            $field = new \xmldb_field('cmid');
-            $usescmid = $DB->get_manager()->field_exists($table, $field);
-        }
-
-        if ($usescmid) {
-            return ['cmid', $cmid];
-        }
-        return ['quizid', $quizid];
     }
 }

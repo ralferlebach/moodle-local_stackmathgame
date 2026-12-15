@@ -231,6 +231,17 @@ function local_stackmathgame_upgrade_withdraw_teacher_managelabels(): array {
             $report['withdrawn'][] = $role->shortname;
         }
     }
+    // The old default and a site's deliberate ALLOW on such a role look the same in the database,
+    // so the upgrade cannot tell them apart and withdraws both (issue #8). What it withdrew is
+    // kept, and the plugin's settings page lists it, so a site that had meant it grants it again
+    // knowingly rather than finding out from a teacher.
+    if ($report['withdrawn']) {
+        $previous = json_decode((string)get_config('local_stackmathgame', 'managelabelswithdrawn'), true) ?: [];
+        set_config('managelabelswithdrawn', json_encode([
+            'roles' => array_values(array_unique(array_merge((array)($previous['roles'] ?? []), $report['withdrawn']))),
+            'time' => time(),
+        ]), 'local_stackmathgame');
+    }
 
     $remaining = $DB->get_records_select(
         'role_capabilities',
@@ -256,18 +267,20 @@ function local_stackmathgame_upgrade_withdraw_teacher_managelabels(): array {
  * and a profile belongs to a label that several quizzes can share, so slot 3 of one quiz and
  * slot 3 of another were the same entry. They now live in progressjson.activities.<cmid>.slots.
  *
- * Old entries carry no quiz, so they are attributed by evidence:
+ * Old entries carry no quiz, so they are attributed only on evidence (issue #22, AK04):
  *  - exactly one quiz of the label holds attempts by the player: the entries are that quiz's;
- *  - several do: the entries go to the quiz the player last played (lastquizid) - the one the
- *    newest entries most likely came from - and the other quizzes start without them;
- *  - none can be told: the entries are not attributed.
- * Whatever was not attributed with certainty is kept, unread, under legacyslots, and every
- * profile touched gets a line in progressjson.migrations saying what was done, so a teacher or
- * administrator can trace a missing or doubtful scene back to this step.
+ *  - several do, or none does: the entries cannot be told apart and are not attributed. The
+ *    quiz last played (lastquizid) is not evidence enough - an active scene is a solve the
+ *    navigation and the rewards rely on, and a wrong guess hands out solves for questions the
+ *    player never answered there.
+ * Whatever was not attributed is kept, unread, under legacyslots, and every profile touched gets
+ * a line in progressjson.migrations saying what was done, so a teacher or administrator can trace
+ * a missing or doubtful scene back to this step. Players replay such scenes; nothing is paid twice
+ * because the totals already earned are left as they are.
  *
  * Idempotent: a profile without progressjson.slots is left alone.
  *
- * @return array Counts: moved (one quiz), guessed (several, lastquizid used), kept (unattributed).
+ * @return array Counts: moved (one quiz), guessed (always 0 since 2026090258), kept (unattributed).
  */
 function local_stackmathgame_upgrade_scope_progress_by_activity(): array {
     global $DB;
@@ -299,20 +312,12 @@ function local_stackmathgame_upgrade_scope_progress_by_activity(): array {
            ORDER BY c.cmid",
             ['modname' => 'quiz', 'userid' => $profile->userid, 'labelid' => $profile->labelid]
         ));
-        $lastcmid = 0;
-        if (!empty($profile->lastquizid)) {
-            $cm = get_coursemodule_from_instance('quiz', (int)$profile->lastquizid, 0, false, IGNORE_MISSING);
-            $lastcmid = $cm ? (int)$cm->id : 0;
-        }
 
         $target = 0;
         $how = 'kept';
         if (count($candidates) === 1) {
             $target = $candidates[0];
             $how = 'moved';
-        } else if ($lastcmid && (in_array($lastcmid, $candidates, true) || !$candidates)) {
-            $target = $lastcmid;
-            $how = count($candidates) > 1 ? 'guessed' : 'moved';
         }
 
         if ($legacy && $target) {
@@ -341,6 +346,124 @@ function local_stackmathgame_upgrade_scope_progress_by_activity(): array {
         );
         if ($legacy) {
             $report[$how]++;
+        }
+    }
+    $rs->close();
+    return $report;
+}
+
+/**
+ * Withdraw scene entries the 2026090254 migration attributed without evidence (issue #22, AK04).
+ *
+ * That step gave a profile's old, quiz-less entries to the quiz last played when several quizzes
+ * of the label held attempts ("guessed"), and also when none did (recorded as "moved" with no
+ * candidates). Both are now refused by the migration itself; this repairs profiles it already
+ * changed. Nothing is reconstructed:
+ *  - "guessed": the original entries were kept under legacyslots. An active entry still equal to
+ *    its legacy copy came from the guess and is withdrawn; one that differs was written by play
+ *    since and stays.
+ *  - "moved" without candidates: no copy was kept. The player had no attempt on any quiz of the
+ *    label, so an entry can only be genuine if the player has attempted the target quiz since.
+ *    Without such an attempt the entries are moved to legacyslots; with one they stay and the
+ *    profile is marked "unverifiable".
+ * Scores, XP and currencies already earned are not changed. Each profile touched gets a line in
+ * progressjson.migrations. Idempotent: a profile that has the line is left alone.
+ *
+ * @return array Counts: withdrawn (entries), profiles (changed), unverifiable (profiles left as they were).
+ */
+function local_stackmathgame_upgrade_withdraw_guessed_progress(): array {
+    global $DB;
+
+    $report = ['withdrawn' => 0, 'profiles' => 0, 'unverifiable' => 0];
+    $like = $DB->sql_like('progressjson', ':needle');
+    $rs = $DB->get_recordset_select(
+        'local_stackmathgame_profile',
+        $like,
+        ['needle' => '%scope_progress_by_activity%'],
+        'id',
+        'id, userid, progressjson'
+    );
+    foreach ($rs as $profile) {
+        $progress = json_decode((string)$profile->progressjson, true);
+        if (!is_array($progress) || empty($progress['migrations']) || !is_array($progress['migrations'])) {
+            continue;
+        }
+        $steps = array_column($progress['migrations'], 'step');
+        if (in_array('withdraw_guessed_progress', $steps, true)) {
+            continue;
+        }
+        $origin = null;
+        foreach ($progress['migrations'] as $line) {
+            if (($line['step'] ?? '') === 'scope_progress_by_activity') {
+                $origin = $line;
+            }
+        }
+        $result = (string)($origin['result'] ?? '');
+        $target = (int)($origin['target'] ?? 0);
+        $unproven = $result === 'guessed' || ($result === 'moved' && empty($origin['candidates']));
+        if (!$origin || !$unproven || $target <= 0) {
+            continue;
+        }
+        $key = (string)$target;
+        $active = (array)($progress['activities'][$key]['slots'] ?? []);
+        $legacy = (array)($progress['legacyslots'] ?? []);
+        $withdrawn = [];
+        $outcome = 'withdrawn';
+        if ($result === 'guessed') {
+            foreach ($legacy as $slot => $entry) {
+                if (array_key_exists($slot, $active) && $active[$slot] == $entry) {
+                    unset($active[$slot]);
+                    $withdrawn[] = (string)$slot;
+                }
+            }
+        } else {
+            $attempted = $DB->record_exists_sql(
+                "SELECT 1
+                   FROM {course_modules} cm
+                   JOIN {quiz_attempts} qa ON qa.quiz = cm.instance AND qa.userid = :userid
+                  WHERE cm.id = :cmid",
+                ['userid' => $profile->userid, 'cmid' => $target]
+            );
+            if ($attempted) {
+                $outcome = 'unverifiable';
+            } else {
+                foreach ($active as $slot => $entry) {
+                    $legacy[$slot] = $legacy[$slot] ?? $entry;
+                    $withdrawn[] = (string)$slot;
+                }
+                $active = [];
+            }
+        }
+        if ($withdrawn) {
+            if ($active) {
+                $progress['activities'][$key]['slots'] = $active;
+            } else {
+                unset($progress['activities'][$key]['slots']);
+                if (empty($progress['activities'][$key])) {
+                    unset($progress['activities'][$key]);
+                }
+            }
+            $progress['legacyslots'] = $legacy;
+        }
+        $progress['migrations'][] = [
+            'step' => 'withdraw_guessed_progress',
+            'version' => 2026090258,
+            'time' => time(),
+            'from' => $result,
+            'target' => $target,
+            'withdrawn' => $withdrawn,
+            'result' => $outcome,
+        ];
+        $DB->set_field(
+            'local_stackmathgame_profile',
+            'progressjson',
+            json_encode($progress, JSON_UNESCAPED_UNICODE),
+            ['id' => $profile->id]
+        );
+        $report['withdrawn'] += count($withdrawn);
+        $report['profiles']++;
+        if ($outcome === 'unverifiable') {
+            $report['unverifiable']++;
         }
     }
     $rs->close();

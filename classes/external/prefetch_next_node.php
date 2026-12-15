@@ -28,8 +28,6 @@ use local_stackmathgame\local\service\navigation_resolver;
 use xmldb_field;
 use xmldb_table;
 
-
-
 /**
  * Return the next mapped node or next quiz slot as prefetch data.
  *

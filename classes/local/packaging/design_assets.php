@@ -77,10 +77,12 @@ class design_assets {
     /**
      * Read one entry of a package, never more than its limit (issue #25, AK04/AK05).
      *
-     * The declared size in the ZIP directory is checked before anything is inflated. The read
-     * that follows is a whole-entry read: libzip reads exactly the declared size, so an entry
-     * that inflates beyond what it declares fails rather than grows. The checksum is compared
-     * as well: a damaged entry is refused instead of being stored damaged.
+     * The declared size in the ZIP directory is checked before anything is inflated, and the
+     * entry is then read as a stream that stops one byte past what it declared: an entry whose
+     * directory understates its size (a crafted or damaged package) is refused after at most
+     * limit + 1 bytes, not after inflating whatever it really holds. The checksum is compared as
+     * well, so a damaged entry is refused instead of being stored damaged. libzip's own complaints
+     * about a damaged entry are taken as that refusal, not passed on as PHP warnings.
      *
      * @param \ZipArchive $zip The open package.
      * @param string $name The entry.
@@ -92,10 +94,40 @@ class design_assets {
         if ($stat === false || (int)$stat['size'] > $limit) {
             return null;
         }
-        $content = $zip->getFromName($name);
-        // The checksum is compared here: getFromName() does not verify it.
+        $declared = (int)$stat['size'];
+        $failed = false;
+        set_error_handler(static function () use (&$failed): bool {
+            $failed = true;
+            return true;
+        });
+        try {
+            $stream = $zip->getStream($name);
+            if ($stream === false) {
+                return null;
+            }
+            $content = '';
+            while (!$failed && !feof($stream)) {
+                // Never ask for more than one byte past the declared size.
+                $chunk = fread($stream, min(65536, $declared + 1 - strlen($content)));
+                if ($chunk === false) {
+                    $failed = true;
+                    break;
+                }
+                $content .= $chunk;
+                if (strlen($content) > $declared) {
+                    $failed = true;
+                    break;
+                }
+                if ($chunk === '') {
+                    break;
+                }
+            }
+            fclose($stream);
+        } finally {
+            restore_error_handler();
+        }
         if (
-            $content === false || strlen($content) !== (int)$stat['size']
+            $failed || strlen($content) !== $declared
                 || (crc32($content) & 0xFFFFFFFF) !== ((int)$stat['crc'] & 0xFFFFFFFF)
         ) {
             return null;

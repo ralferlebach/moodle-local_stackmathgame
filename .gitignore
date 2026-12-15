@@ -57,3 +57,5 @@ tests/playwright/test-results/
 tests/playwright/playwright-report/
 tests/jest/node_modules/
 
+tests/playwright/e2e-report/
+tests/playwright/e2e-results/

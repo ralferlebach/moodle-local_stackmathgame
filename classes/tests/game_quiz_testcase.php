@@ -47,6 +47,12 @@ abstract class game_quiz_testcase extends advanced_testcase {
     /** @var \stdClass The course the quiz lives in. */
     protected \stdClass $fixturecourse;
 
+    /** @var bool Whether create_game_quiz() appends the STACK question that makes the game playable. */
+    protected bool $fixturestack = true;
+
+    /** @var int The slot of that STACK question, or 0. */
+    protected int $fixturestackslot = 0;
+
     /**
      * Create a course, a game-enabled quiz with $slots questions, and map it.
      *
@@ -77,6 +83,19 @@ abstract class game_quiz_testcase extends advanced_testcase {
                 $quiz
             );
         }
+        // One STACK question as well, on a page of its own after the others: a game quiz without
+        // any is not playable (prerequisite_checker), and the server refuses to store or pay for
+        // a game that cannot run (issue #21). The shortanswer questions keep these tests free of
+        // the CAS - this question is only rendered or answered by the tests that ask for it.
+        if ($this->fixturestack) {
+            if (!self::configure_cas()) {
+                $this->markTestSkipped('No working Maxima connection: the fixture\'s STACK question cannot be '
+                    . 'instantiated. Run .github/stack-phpunit-init.php, or install maxima.');
+            }
+            $stack = $questiongenerator->create_question('stack', 'test3', ['category' => $category->id]);
+            quiz_add_quiz_question($stack->id, $quiz, 0);
+            $this->fixturestackslot = $slots + 1;
+        }
 
         // Counted, so an attempt can start: a quiz graded out of 100 whose questions total zero
         // refuses to open one.
@@ -98,6 +117,67 @@ abstract class game_quiz_testcase extends advanced_testcase {
             $DB->update_record('local_stackmathgame', $config);
         }
         question_map_service::ensure_for_cmid($this->fixturecmid);
+    }
+
+    /**
+     * Start attempt 1 of a quiz for a user, with the quiz's own behaviour.
+     *
+     * @param int $quizid The quiz.
+     * @param int $userid The user.
+     * @return \mod_quiz\quiz_attempt The attempt.
+     */
+    public static function start_attempt_for(int $quizid, int $userid): \mod_quiz\quiz_attempt {
+        $quizobj = \mod_quiz\quiz_settings::create($quizid, $userid);
+        $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
+        $quba->set_preferred_behaviour($quizobj->get_quiz()->preferredbehaviour);
+        $attempt = quiz_create_attempt($quizobj, 1, false, time(), false, $userid);
+        quiz_start_new_attempt($quizobj, $quba, $attempt, 1, time());
+        quiz_attempt_save_started($quizobj, $quba, $attempt);
+        return \mod_quiz\quiz_attempt::create($attempt->id);
+    }
+
+    /**
+     * Point STACK at the local Maxima and confirm a genuine connection.
+     *
+     * The test dataroot never receives the maximalocal.mac STACK's installer writes, so it is
+     * created here. STACK keeps its settings in a static copy from the first CAS use in the
+     * process; that copy is dropped, or a test running after one that used other settings
+     * would keep talking to the CAS with those.
+     *
+     * @return bool True when STACK can reach Maxima.
+     */
+    public static function configure_cas(): bool {
+        global $CFG;
+
+        if (!\core_component::get_component_directory('qtype_stack')) {
+            return false;
+        }
+        $maxima = trim((string)shell_exec('command -v maxima'));
+        if ($maxima === '') {
+            return false;
+        }
+        require_once($CFG->dirroot . '/question/type/stack/stack/cas/installhelper.class.php');
+        require_once($CFG->dirroot . '/question/type/stack/stack/cas/connectorhelper.class.php');
+
+        set_config('platform', 'linux', 'qtype_stack');
+        set_config('maximacommand', $maxima, 'qtype_stack');
+        set_config('maximaversion', 'default', 'qtype_stack');
+        set_config('casresultscache', 'db', 'qtype_stack');
+        set_config('casdebugging', '0', 'qtype_stack');
+        // The first call compiles STACK's library and is by far the slowest.
+        set_config('castimeout', '300', 'qtype_stack');
+        set_config('maximalibraries', '', 'qtype_stack');
+        $cached = new \ReflectionProperty(\stack_connection_helper::class, 'config');
+        $cached->setAccessible(true);
+        $cached->setValue(null, null);
+
+        try {
+            \stack_cas_configuration::create_maximalocal();
+            [, , $ok] = \stack_connection_helper::stackmaxima_genuine_connect();
+            return (bool)$ok;
+        } catch (\Throwable $e) {
+            return false;
+        }
     }
 
     /**

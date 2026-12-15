@@ -268,6 +268,15 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
         if ((type === 'instruction' || solvedBefore) && gameState.navigation) {
             updateNav({navigation: gameState.navigation});
         }
+        // The stage counter of a quest or a set of alternatives, as the page opens (issue #9).
+        var groupAtLoad = GameCore.groupAtLoad(gameState.config);
+        if (groupAtLoad) {
+            GameCore.applyGroupProgress(
+                stageElement(document.querySelector('.smg-runtime-shell')),
+                groupAtLoad,
+                M.util.get_string('stageprogress', 'local_stackmathgame')
+            );
+        }
 
         return {
             /**

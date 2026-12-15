@@ -118,6 +118,26 @@ If you want to check rather than take this on trust: look at which file the scan
 file through VirusTotal. A single heuristic engine objecting to a minified bundle is a false
 positive; several engines naming a specific family is not, and then it is worth telling me.
 
+### The focused specs and their switches
+
+Beside the journey, `e2e/` holds focused specs that each seed their own course through
+`e2e/support/smg-e2e.php seed [<variant>] [<designslug>]` (variants: none for the plain quiz,
+`complete`, `quest`, `alternatives`, `levels`, `industry`, `flow<n>`). They follow the same rule: what is under test
+is done in the page; login and the first navigation to the course are system steps.
+
+| Spec | Covers | Switches |
+|---|---|---|
+| `companions.spec.js` | encounters (#30): machines tamed only by right answers, at most `limit` companions follow the hero, world and stage by progress | - |
+| `runtime-matrix.spec.js` | the first frame (#5/#15/#16/#20): flashes, layout shifts, settle time, editor states, zoom, several input fields, failing requests; a filmstrip per case | `SMG_MATRIX=full` runs all 18 cases (default: 7); `SMG_BROWSER=firefox` |
+| `flicker-filmstrip.spec.js` | one before/after filmstrip of a level change (#20), one-off | `SMG_ONEOFF=1`, `SMG_SEED_FILE` (reuse one seed for both code states), `SMG_FILM_LABEL`, `SMG_FILM_EXPECT=record` (record only, no verdict) |
+| `flow-overview.spec.js` | the flow overview with 10 and 30 questions at desktop and narrow width (#1), one-off | `SMG_ONEOFF=1` |
+| `menu-check.spec.js` | More → Game settings per role, desktop and 390 px, mouse and keyboard, on the site under test (#13/#14), one-off per Moodle version | `SMG_ONEOFF=1` |
+| all others | answer matrix, alternatives, quests, outcome, HUD, design switch, settings | `SMG_BROWSER=firefox` |
+
+`SMG_BROWSER` selects the Playwright browser (`chromium` default, `firefox`). The one-off specs
+are left out of a normal run (`testIgnore`) so that CI time is spent on regressions, not on
+recordings.
+
 ### The game profiles
 
 Everything mode-specific lives in `e2e/support/games/<mode>.js` - `rpg.js`, `exitgames.js`,

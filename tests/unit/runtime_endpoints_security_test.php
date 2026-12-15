@@ -67,6 +67,22 @@ final class runtime_endpoints_security_test extends game_quiz_testcase {
     }
 
     /**
+     * Finish an attempt the way the running Moodle version does.
+     *
+     * @param \mod_quiz\quiz_attempt $attemptobj The attempt.
+     */
+    private function finish(\mod_quiz\quiz_attempt $attemptobj): void {
+        // Moodle 5.0 split finishing into submitting and grading and deprecated the old call;
+        // 4.5 has only the old one.
+        if (method_exists($attemptobj, 'process_submit')) {
+            $attemptobj->process_submit(time(), false);
+            $attemptobj->process_grade_submission(time());
+        } else {
+            $attemptobj->process_finish(time(), false);
+        }
+    }
+
+    /**
      * Start an attempt for the current user.
      *
      * @return \mod_quiz\quiz_attempt The attempt.
@@ -92,7 +108,16 @@ final class runtime_endpoints_security_test extends game_quiz_testcase {
     private function group_page(string $mode, int $pick = 1): void {
         global $DB;
 
-        $DB->set_field('quiz_slots', 'page', 1, ['quizid' => $this->fixturequizid]);
+        // The three shortanswer questions share page 1; the fixture's STACK question keeps a page
+        // of its own after them.
+        $DB->set_field_select(
+            'quiz_slots',
+            'page',
+            1,
+            'quizid = :quiz AND slot <> :stack',
+            ['quiz' => $this->fixturequizid, 'stack' => $this->fixturestackslot]
+        );
+        $DB->set_field('quiz_slots', 'page', 2, ['quizid' => $this->fixturequizid, 'slot' => $this->fixturestackslot]);
         $config = flow_service::get_slot_config($this->fixturecmid, 1);
         $config['group'] = ['mode' => $mode, 'pick' => $pick, 'strategy' => slot_config_schema::PICK_FIRST];
         $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 1, $config));
@@ -133,7 +158,7 @@ final class runtime_endpoints_security_test extends game_quiz_testcase {
      */
     public function test_fragment_of_an_own_finished_attempt_is_refused(): void {
         $attemptobj = $this->start_attempt();
-        $attemptobj->process_finish(time(), false);
+        $this->finish($attemptobj);
         $attemptobj = \mod_quiz\quiz_attempt::create((int)$attemptobj->get_attemptid());
         $this->assertTrue($attemptobj->is_finished());
 
@@ -270,7 +295,7 @@ final class runtime_endpoints_security_test extends game_quiz_testcase {
         );
 
         // A finished attempt.
-        $mine->process_finish(time(), false);
+        $this->finish($mine);
         $finished = $this->both_endpoints((int)$mine->get_attemptid(), 1, $mine);
         $this->assertSame($finished['fragment'], $finished['submit']);
         $this->assertStringContainsString(get_string('attemptalreadyclosed', 'quiz'), $finished['submit']);
@@ -350,11 +375,12 @@ final class runtime_endpoints_security_test extends game_quiz_testcase {
         $this->assertTrue($second['processed']);
         $this->assertSame(3, $second['navigation']['nextslot']);
 
-        // After the last stage the quest is left by the ordinary branch: nothing follows the page,
-        // so the run finishes rather than offering another stage.
+        // After the last stage the quest is left by the ordinary branch: on to the next page, not
+        // to another stage.
         $attemptobj = \mod_quiz\quiz_attempt::create((int)$attemptobj->get_attemptid());
         $third = submit_answer::execute((int)$attemptobj->get_attemptid(), 3, $this->answers($attemptobj, 3, 'frog'));
-        $this->assertSame('finish', $third['navigation']['action']);
+        $this->assertSame('continue', $third['navigation']['action']);
+        $this->assertSame($this->fixturestackslot, $third['navigation']['nextslot']);
     }
 
     // Session keys in the event log (re-audit N01).

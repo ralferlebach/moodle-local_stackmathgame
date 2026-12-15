@@ -230,6 +230,19 @@ class restore_local_stackmathgame_plugin extends restore_local_plugin {
         if (!$cm) {
             return;
         }
+        // A restore reproduces the quiz's layout, so the card of backed-up slot N belongs to restored
+        // slot N. The question each card was saved with cannot be trusted to say so: from Moodle 5.0
+        // the question mapping of a restore may point at copies the restored slots do not use
+        // (question banks are activities of their own there), and the map sync - which matches
+        // cards to questions - then gave every slot the default card. Binding the cards to the
+        // restored slots' questions first lets the sync keep them.
+        $slots = \local_stackmathgame\local\service\question_map_service::get_quiz_slot_records((int)$cm->instance);
+        foreach ($DB->get_records('local_stackmathgame_questionmap', ['cmid' => $cmid], '', 'id, slotnumber, questionid') as $row) {
+            $slot = $slots[(int)$row->slotnumber] ?? null;
+            if ($slot && (int)$slot->questionid > 0 && (int)$slot->questionid !== (int)$row->questionid) {
+                $DB->set_field('local_stackmathgame_questionmap', 'questionid', (int)$slot->questionid, ['id' => $row->id]);
+            }
+        }
         \local_stackmathgame\local\service\question_map_service::ensure_for_cmid($cmid);
 
         foreach ($DB->get_records('local_stackmathgame_questionmap', ['cmid' => $cmid]) as $row) {

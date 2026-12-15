@@ -43,6 +43,9 @@ use local_stackmathgame\local\service\question_map_service;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class activity_endpoints_test extends game_quiz_testcase {
+    /** @var bool These tests count and number the slots: no extra STACK slot. */
+    protected bool $fixturestack = false;
+
     /** @var int The course-module ID. */
     private int $cmid;
     /** @var int The quiz instance ID. */

@@ -1,0 +1,431 @@
+{
+  "mode": "rpg",
+  "version": 2,
+  "encounters": {
+    "machines": [
+      {
+        "id": "excavator",
+        "role": "enemy",
+        "name": {
+          "en": "Excavator",
+          "de": "Bagger"
+        },
+        "sequences": {
+          "idle": {
+            "asset": "excavator_idle",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "action": {
+            "asset": "excavator_action",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "reaction": {
+            "asset": "excavator_reaction",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": false
+          },
+          "tamed": {
+            "asset": "excavator_tamed",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          },
+          "companion": {
+            "asset": "excavator_companion",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          }
+        }
+      },
+      {
+        "id": "plate",
+        "role": "enemy",
+        "name": {
+          "en": "Vibratory plate",
+          "de": "Rüttelplatte"
+        },
+        "sequences": {
+          "idle": {
+            "asset": "plate_idle",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "action": {
+            "asset": "plate_action",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "reaction": {
+            "asset": "plate_reaction",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": false
+          },
+          "tamed": {
+            "asset": "plate_tamed",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          },
+          "companion": {
+            "asset": "plate_companion",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          }
+        }
+      },
+      {
+        "id": "forklift",
+        "role": "enemy",
+        "name": {
+          "en": "Mini forklift",
+          "de": "Mini-Stapler"
+        },
+        "sequences": {
+          "idle": {
+            "asset": "forklift_idle",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "action": {
+            "asset": "forklift_action",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "reaction": {
+            "asset": "forklift_reaction",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": false
+          },
+          "tamed": {
+            "asset": "forklift_tamed",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          },
+          "companion": {
+            "asset": "forklift_companion",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          }
+        }
+      },
+      {
+        "id": "press",
+        "role": "boss",
+        "name": {
+          "en": "Deep-drawing press",
+          "de": "Tiefziehpresse"
+        },
+        "sequences": {
+          "idle": {
+            "asset": "press_idle",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "action": {
+            "asset": "press_action",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "reaction": {
+            "asset": "press_reaction",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": false
+          },
+          "tamed": {
+            "asset": "press_tamed",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          },
+          "companion": {
+            "asset": "press_companion",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          }
+        }
+      },
+      {
+        "id": "switchbox",
+        "role": "enemy",
+        "name": {
+          "en": "Switch box",
+          "de": "Elektroschaltkasten"
+        },
+        "sequences": {
+          "idle": {
+            "asset": "switchbox_idle",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "action": {
+            "asset": "switchbox_action",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": true
+          },
+          "reaction": {
+            "asset": "switchbox_reaction",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "left",
+            "loop": false
+          },
+          "tamed": {
+            "asset": "switchbox_tamed",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          },
+          "companion": {
+            "asset": "switchbox_companion",
+            "frames": 4,
+            "fps": 8,
+            "frameWidth": 160,
+            "frameHeight": 120,
+            "anchorY": 1.0,
+            "facing": "right",
+            "loop": true
+          }
+        }
+      }
+    ],
+    "order": [
+      "excavator",
+      "plate",
+      "forklift",
+      "press",
+      "switchbox"
+    ]
+  },
+  "companions": {
+    "limit": 5
+  },
+  "hero": {
+    "sequences": {
+      "idle": {
+        "asset": "hero_idle",
+        "frames": 4,
+        "fps": 10,
+        "frameWidth": 96,
+        "frameHeight": 128,
+        "anchorY": 1.0,
+        "facing": "right",
+        "loop": true
+      },
+      "run": {
+        "asset": "hero_run",
+        "frames": 4,
+        "fps": 10,
+        "frameWidth": 96,
+        "frameHeight": 128,
+        "anchorY": 1.0,
+        "facing": "right",
+        "loop": true
+      },
+      "windup": {
+        "asset": "hero_windup",
+        "frames": 4,
+        "fps": 10,
+        "frameWidth": 96,
+        "frameHeight": 128,
+        "anchorY": 1.0,
+        "facing": "right",
+        "loop": false
+      },
+      "throw": {
+        "asset": "hero_throw",
+        "frames": 4,
+        "fps": 10,
+        "frameWidth": 96,
+        "frameHeight": 128,
+        "anchorY": 1.0,
+        "facing": "right",
+        "loop": false
+      },
+      "recovery": {
+        "asset": "hero_recovery",
+        "frames": 4,
+        "fps": 10,
+        "frameWidth": 96,
+        "frameHeight": 128,
+        "anchorY": 1.0,
+        "facing": "right",
+        "loop": false
+      },
+      "celebrate": {
+        "asset": "hero_celebrate",
+        "frames": 4,
+        "fps": 10,
+        "frameWidth": 96,
+        "frameHeight": 128,
+        "anchorY": 1.0,
+        "facing": "right",
+        "loop": false
+      }
+    }
+  },
+  "stages": [
+    {
+      "id": "beginner",
+      "minsolved": 0,
+      "asset": "gear_beginner"
+    },
+    {
+      "id": "advanced",
+      "minsolved": 3,
+      "asset": "gear_advanced"
+    },
+    {
+      "id": "expert",
+      "minsolved": 6,
+      "asset": "gear_expert"
+    }
+  ],
+  "worlds": [
+    {
+      "id": "village",
+      "asset": "world_village",
+      "tileWidth": 2172,
+      "tileHeight": 724
+    },
+    {
+      "id": "site",
+      "asset": "world_site",
+      "tileWidth": 2172,
+      "tileHeight": 724
+    },
+    {
+      "id": "city",
+      "asset": "world_city",
+      "tileWidth": 2172,
+      "tileHeight": 724
+    },
+    {
+      "id": "steelworks",
+      "asset": "world_steelworks",
+      "tileWidth": 2172,
+      "tileHeight": 724
+    },
+    {
+      "id": "motorway",
+      "asset": "world_motorway",
+      "tileWidth": 2172,
+      "tileHeight": 724
+    }
+  ]
+}

@@ -103,8 +103,16 @@ final class design_validator {
             $errors[] = design_assets::error('manifestmode');
         }
 
+        $decoded = [];
         foreach (self::OPTIONAL_JSON_FILES as $filename) {
-            design_assets::read_json($zip, $filename, $errors);
+            $decoded[$filename] = design_assets::read_json($zip, $filename, $errors);
+        }
+        // Declarative encounters (issue #30): checked here like the artwork, so a design that
+        // names an asset it does not ship or an impossible sprite geometry never reaches a player.
+        $assetkeys = array_map('strval', array_keys((array)($manifest['assetslots'] ?? [])));
+        $mechanics = (array)($decoded['mechanics.json'] ?? []);
+        foreach (\local_stackmathgame\local\service\encounter_schema::validate($mechanics, $assetkeys) as $problem) {
+            $errors[] = design_assets::error('mechanics', $problem);
         }
 
         // The artwork: every declared file present, of an allowed type, within size, and - for

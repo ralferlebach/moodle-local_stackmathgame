@@ -55,6 +55,10 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         submitting: false,
         // True once the page is being left; a pending re-initialisation must not reload it then.
         leaving: false,
+        // "ready" or "failed" once the early frame is settled (issue #20); set once only.
+        frameOutcome: null,
+        // The engine's own limit for building the stage, while it holds the frame.
+        bootTimer: null,
         // What the server holds for every answer field on the page, by field key. Fields whose
         // value differs from this are unsaved; the form is clean only when none does.
         baseline: {}
@@ -771,6 +775,11 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         return new Promise(function(resolve, reject) {
             var moduleName = resolveGameModuleName(modecomponent);
             require([moduleName], function(gameModule) {
+                if (state.frameOutcome === 'failed') {
+                    // The engine gave way while the mode was on its way: the standard view stays.
+                    resolve();
+                    return;
+                }
                 if (gameModule && typeof gameModule.init === 'function') {
                     state.activeGame = gameModule.init({
                         config: state.config,
@@ -805,6 +814,63 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
     }
 
     /**
+     * Announce the level a scene opens (issue #9).
+     *
+     * The level is the quiz's section heading, resolved by the server. Shown once, on the scene
+     * that opens it, above the game - for every mode alike, so none has to know about sections.
+     *
+     * @param {Object|null} level heading and isfirst, from the server.
+     */
+    function showLevelBanner(level) {
+        if (!level || !level.isfirst || !level.heading) {
+            return;
+        }
+        var shell = document.querySelector('.smg-runtime-shell');
+        if (!shell || shell.querySelector('.smg-level-banner')) {
+            return;
+        }
+        var banner = document.createElement('div');
+        banner.className = 'smg-level-banner alert alert-info';
+        banner.setAttribute('role', 'status');
+        banner.textContent = M.util.get_string('levelentered', 'local_stackmathgame', level.heading);
+        shell.insertBefore(banner, shell.firstChild);
+    }
+
+    /** When styles.css shows the native page by itself if no engine has answered (ms). */
+    var CSS_REVEAL_MS = 8000;
+
+    /** How long a running engine keeps the frame up before it gives way itself (ms). */
+    var BOOT_LIMIT_MS = 30000;
+
+    /**
+     * Take the early frame over from the CSS fallback (issue #20).
+     *
+     * The stylesheet shows the native page after 8 seconds in case no engine ever runs. An engine
+     * that does run but builds slowly (a slow network, a busy server) would then flash the native
+     * question and replace it again when the stage arrives. So once the engine is running it marks
+     * the body "smg-game-booting", which stops the timed reveal, and keeps its own limit instead:
+     * the stage within BOOT_LIMIT_MS, or the standard view, once and for good. Too late to take
+     * over (the reveal has already happened) the engine leaves the page as it is.
+     *
+     * @param {number} limit The limit in ms.
+     */
+    function holdFrame(limit) {
+        var body = document.body;
+        if (!body || !body.classList || !body.classList.contains('smg-game-pending')) {
+            return;
+        }
+        var now = (window.performance && typeof window.performance.now === 'function') ? window.performance.now() : 0;
+        if (now >= CSS_REVEAL_MS - 250) {
+            return;
+        }
+        body.classList.add('smg-game-booting');
+        state.bootTimer = window.setTimeout(function() {
+            state.bootTimer = null;
+            setFrameState('failed');
+        }, Math.max(0, limit - now));
+    }
+
+    /**
      * Lift the early game frame the server rendered (issue #20).
      *
      * "ready" once the mode has built its stage, "failed" when the game cannot start - the
@@ -814,11 +880,20 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      */
     function setFrameState(outcome) {
         var body = document.body;
-        if (!body || !body.classList) {
+        if (!body || !body.classList || state.frameOutcome) {
+            // Settled once: a stage finished after the fallback was shown does not flip the page.
             return;
         }
-        body.classList.remove('smg-game-pending');
+        state.frameOutcome = outcome;
+        if (state.bootTimer) {
+            window.clearTimeout(state.bootTimer);
+            state.bootTimer = null;
+        }
+        body.classList.remove('smg-game-pending', 'smg-game-booting');
         body.classList.add(outcome === 'ready' ? 'smg-game-ready' : 'smg-game-failed');
+        if (outcome === 'ready') {
+            showLevelBanner(state.config.level);
+        }
         var status = document.getElementById('smg-early-status');
         if (status) {
             status.textContent = outcome === 'ready'
@@ -1127,7 +1202,8 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * each make the game richer, and each used to be able to stop it from starting at all: one
      * failing request rejected the whole bootstrap (re-audit N03).
      *
-     * @returns {Promise<void>}
+     * @returns {Promise<string>} Resolves to "ready" once the mode has started, or "failed" when
+     *     the engine had already given way to the standard view.
      */
     function bootstrapData() {
         return Promise.all([
@@ -1173,6 +1249,9 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             return loadGameModule(modecomponent);
         }).then(function() {
             setFrameState('ready');
+            // The promise resolves to the frame state so callers and tests can tell a started
+            // game from a fallback without reading the body classes.
+            return state.frameOutcome;
         });
     }
 
@@ -1182,7 +1261,9 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * Called by PHP via js_call_amd('local_stackmathgame/game_engine', 'init', [config]).
      *
      * @param {Object} config Configuration object from PHP (quizid, cmid, activeslot, etc.).
-     * @returns {Promise<void>} Resolves once the mode is loaded; rejections are already reported.
+     * @returns {Promise<string|undefined>} Resolves to "ready" once the mode is loaded, to
+     *     "failed" when the engine gave way to the standard view before, or to undefined when the
+     *     game could not start; rejections are already reported.
      */
     function init(config) {
         state.config = config || {};
@@ -1193,6 +1274,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             setFrameState('failed');
             return Promise.resolve();
         }
+        holdFrame(parseInt(state.config.bootlimit || 0, 10) || BOOT_LIMIT_MS);
         markActiveQuestion(parseInt(state.config.activeslot || 0, 10) || 0);
         // Once the page is being left, nothing may reload it any more.
         if (typeof window.addEventListener === 'function') {

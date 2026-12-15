@@ -59,5 +59,19 @@ if ($hassiteconfig) {
         ]
     ));
 
+    // Label-creation rights an upgrade withdrew from editing-teacher roles (issue #8): the
+    // upgrade cannot tell the old default from a deliberate grant, so the decision is shown here.
+    $withdrawn = json_decode((string)get_config('local_stackmathgame', 'managelabelswithdrawn'), true);
+    if (!empty($withdrawn['roles'])) {
+        $settings->add(new admin_setting_heading(
+            'local_stackmathgame/managelabelswithdrawn',
+            get_string('managelabelswithdrawn', 'local_stackmathgame'),
+            get_string('managelabelswithdrawn_desc', 'local_stackmathgame', (object)[
+                'roles' => s(implode(', ', $withdrawn['roles'])),
+                'date' => userdate((int)($withdrawn['time'] ?? 0)),
+            ])
+        ));
+    }
+
     $ADMIN->add('localplugins', $settings);
 }

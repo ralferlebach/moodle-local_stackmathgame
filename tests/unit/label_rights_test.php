@@ -155,6 +155,30 @@ final class label_rights_test extends advanced_testcase {
         // In the course that decided so, an editing teacher still creates labels.
         $this->as('editingteacher');
         $this->assertTrue(has_capability('local/stackmathgame:managelabels', $this->context));
+
+        // What was withdrawn is recorded for the settings page, where a deliberate grant can be
+        // recognised and given again.
+        $recorded = json_decode((string)get_config('local_stackmathgame', 'managelabelswithdrawn'), true);
+        $this->assertSame(['editingteacher'], $recorded['roles']);
+    }
+
+    /**
+     * A grant given again after the upgrade is a decision and is kept by later runs.
+     */
+    public function test_a_grant_given_again_is_kept(): void {
+        global $DB;
+
+        $systemid = \context_system::instance()->id;
+        $teacherrole = (int)$DB->get_field('role', 'id', ['shortname' => 'editingteacher']);
+        assign_capability('local/stackmathgame:managelabels', CAP_ALLOW, $teacherrole, $systemid, true);
+        local_stackmathgame_upgrade_withdraw_teacher_managelabels();
+        // The administrator reads the settings page and grants it again, deliberately.
+        assign_capability('local/stackmathgame:managelabels', CAP_ALLOW, $teacherrole, $systemid, true);
+        accesslib_clear_all_caches_for_unit_testing();
+
+        // The upgrade step is not run again on this site (savepoint), so the grant stands.
+        $this->as('editingteacher');
+        $this->assertTrue(has_capability('local/stackmathgame:managelabels', $this->context));
     }
 
     /**

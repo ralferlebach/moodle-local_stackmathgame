@@ -99,14 +99,43 @@ test('first load and reload show no native question before the stage', async ({ 
 test('a slow mode script keeps the frame up, without a native flash', async ({ page }) => {
   const seed = helper('seed');
   await page.addInitScript(watchFirstPaint);
+  let delayed = 0;
   await page.route(/stackmathgamemode_[a-z]+\/game/, async (route) => {
+    delayed++;
     await new Promise((resolve) => setTimeout(resolve, 3000));
     await route.continue();
   });
   await startAttempt(page, seed);
+  // With Moodle's JavaScript cache on, the mode's module comes in the same bundle as the engine,
+  // so it cannot arrive late; the case exists only where modules are fetched one by one.
+  await expect.poll(async () => delayed > 0
+    || /smg-game-(ready|failed)/.test(await page.locator('body').getAttribute('class')), { timeout: 30000 }).toBe(true);
+  test.skip(delayed === 0, 'The mode script is bundled with the engine on this site (cachejs): it cannot arrive late.');
   // While the mode is still on its way, the frame is up and the status says so.
   await expect(page.locator('body')).toHaveClass(/smg-game-pending/);
   await expect(page.locator('#smg-early-status')).toHaveText(/./);
+  await waitForGame(page);
+  await expect(page.locator('body')).toHaveClass(/smg-game-ready/);
+  expect((await observed(page)).flashes).toEqual([]);
+});
+
+test('a start slower than the CSS fallback still shows no native flash', async ({ page }) => {
+  // 10 s: past the stylesheet's 8 s reveal, within the running engine's own limit (issue #20,
+  // "a slower regular start must not show the native view uncontrolled"). The slow part is the
+  // server's answer to the engine's first request - a busy server, the usual cause - so the case is
+  // the same whether the site bundles its JavaScript or not.
+  const seed = helper('seed');
+  await page.addInitScript(watchFirstPaint);
+  await page.route('**/lib/ajax/service.php**', async (route) => {
+    if ((route.request().postData() || '').includes('local_stackmathgame_get_quiz_config')) {
+      await new Promise((resolve) => setTimeout(resolve, 10000));
+    }
+    await route.continue();
+  });
+  await startAttempt(page, seed);
+  await expect(page.locator('body')).toHaveClass(/smg-game-booting/);
+  await page.waitForTimeout(9000);
+  await expect(page.locator('body')).toHaveClass(/smg-game-pending/);
   await waitForGame(page);
   await expect(page.locator('body')).toHaveClass(/smg-game-ready/);
   expect((await observed(page)).flashes).toEqual([]);

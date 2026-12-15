@@ -49,9 +49,10 @@ use core_privacy\local\request\writer;
  *    label, design or configuration itself is shared course material and stays.
  *  - block_stash_user_items written by the stash bridge belong to block_stash, whose own provider
  *    covers them. Moodle's standard log holds the plugin's events; core covers it.
- *  - The browser keeps a copy of the HUD values (score, XP, level) in localStorage, keyed by
- *    user and label; it holds nothing the profile export does not, and is replaced from the
- *    server on every page.
+ *  - Browser storage: the RPG keeps its derived HUD counters (mana, fairies) in sessionStorage,
+ *    keyed by user, label and quiz. sessionStorage ends with the browser tab; entries of another
+ *    user are dropped when a page of the game opens, and the server's values replace the copy on
+ *    every page. It holds nothing the profile export does not. No localStorage, no cookies.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach

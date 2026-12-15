@@ -18,6 +18,7 @@ namespace local_stackmathgame\unit;
 
 use local_stackmathgame\external\get_activity_profile_state;
 use local_stackmathgame\external\get_question_fragment;
+use local_stackmathgame\external\prefetch_next_activity_node;
 use local_stackmathgame\external\save_activity_progress;
 use local_stackmathgame\external\save_progress;
 use local_stackmathgame\external\submit_answer;
@@ -37,6 +38,7 @@ use local_stackmathgame\tests\game_quiz_testcase;
  * @covers     \local_stackmathgame\external\save_progress
  * @covers     \local_stackmathgame\local\service\client_state
  * @covers     \local_stackmathgame\local\service\attempt_guard
+ * @covers     \local_stackmathgame\external\prefetch_next_activity_node
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
@@ -50,6 +52,9 @@ final class progress_endpoint_security_test extends game_quiz_testcase {
     protected function setUp(): void {
         parent::setUp();
         $this->resetAfterTest();
+        // Refused saves roll their transaction back for real; inside the test's own wrapping
+        // transaction that rollback would poison every later write of the test.
+        $this->preventResetByRollback();
         $this->setAdminUser();
         $this->create_game_quiz(3);
         $this->student = $this->create_enrolled_student();
@@ -286,6 +291,131 @@ final class progress_endpoint_security_test extends game_quiz_testcase {
                 $this->fail("{$name} served a game that is off.");
             } catch (\moodle_exception $e) {
                 $this->assertSame('err_gamedisabled', $e->errorcode, $name);
+            }
+        }
+        $this->assertNull($this->profile());
+    }
+
+    /**
+     * Nothing and an empty list are refused, in every field; "{}" is "no change".
+     */
+    public function test_empty_string_and_list_are_refused(): void {
+        $this->save();
+        foreach (['progressjson', 'flagsjson', 'statsjson'] as $field) {
+            $this->assert_refused([$field => ''], "an empty string in {$field}");
+            $this->assert_refused([$field => '[]'], "an empty list in {$field}");
+            $this->assert_refused([$field => '  '], "white space in {$field}");
+        }
+        $this->assertSame(0, (int)$this->save(['progressjson' => '{}'])['profile']['score']);
+    }
+
+    /**
+     * Patches add up, and the stored namespace is capped across them, by entries and by size.
+     */
+    public function test_stored_client_state_is_capped_across_patches(): void {
+        // Within the cap: patches of at most MAX_KEYS new keys each, up to MAX_STORED_KEYS.
+        $sent = 0;
+        while ($sent < client_state::MAX_STORED_KEYS) {
+            $patch = [];
+            for ($i = 0; $i < client_state::MAX_KEYS && $sent < client_state::MAX_STORED_KEYS; $i++, $sent++) {
+                $patch['k' . $sent] = 1;
+            }
+            $this->save(['progressjson' => json_encode($patch)]);
+        }
+        $stored = json_decode($this->profile()->progressjson, true)[client_state::CLIENT_KEY];
+        $this->assertCount(client_state::MAX_STORED_KEYS, $stored);
+
+        // One more key, in a patch that alone is fine, is refused and stores nothing.
+        $this->assert_refused(['progressjson' => '{"onemore":1}'], 'a key past the stored cap');
+        // Overwriting a stored key is not growth and is accepted.
+        $this->save(['progressjson' => '{"k0":2}']);
+        $this->assertSame(2, json_decode($this->profile()->progressjson, true)[client_state::CLIENT_KEY]['k0']);
+
+        // By size: a few long values, each patch within its own limit, outgrow the stored cap.
+        $long = str_repeat('x', client_state::MAX_STRING);
+        $this->save(['flagsjson' => json_encode(['a1' => $long, 'a2' => $long, 'a3' => $long, 'a4' => $long])]);
+        $this->save(['flagsjson' => json_encode(['b1' => $long, 'b2' => $long, 'b3' => $long, 'b4' => $long])]);
+        $this->save(['flagsjson' => json_encode(['c1' => $long, 'c2' => $long, 'c3' => $long, 'c4' => $long])]);
+        $this->assert_refused(
+            ['flagsjson' => json_encode(['d1' => $long, 'd2' => $long, 'd3' => $long, 'd4' => $long])],
+            'a patch that takes the stored size past its cap'
+        );
+    }
+
+    /**
+     * Make the game switched on but blocked: the quiz loses the game's question behaviour.
+     */
+    private function block_the_game(): void {
+        global $DB;
+        $DB->set_field('quiz', 'preferredbehaviour', 'deferredfeedback', ['id' => $this->fixturequizid]);
+        $this->assertFalse(\local_stackmathgame\game\quiz_configurator::is_running($this->fixturecmid));
+        $this->assertSame(1, (int)$DB->get_field('local_stackmathgame', 'enabled', ['cmid' => $this->fixturecmid]));
+    }
+
+    /**
+     * Switched on but not playable: refused like a game that is off, and nothing created (AK04).
+     */
+    public function test_enabled_but_unplayable_changes_and_creates_nothing(): void {
+        global $DB;
+
+        $this->block_the_game();
+        try {
+            $this->save(['progressjson' => '{"lastslot":1}']);
+            $this->fail('A blocked game stored progress.');
+        } catch (\moodle_exception $e) {
+            $this->assertSame('err_gamenotplayable', $e->errorcode);
+        }
+        $state = get_activity_profile_state::execute($this->fixturecmid, 'quiz', $this->fixturequizid);
+        $this->assertSame(0, (int)$state['profile']['id']);
+        $prefetch = prefetch_next_activity_node::execute($this->fixturecmid, 'quiz', $this->fixturequizid, 1);
+        $this->assertSame(2, (int)$prefetch['nextnode']['slotnumber']);
+        $this->assertNull($this->profile(), 'A profile was created for a blocked game.');
+        $this->assertSame(0, $DB->count_records('local_stackmathgame_eventlog', ['userid' => $this->student->id]));
+        $this->assertSame(0, $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $this->fixturecmid + 100000]));
+    }
+
+    /**
+     * A player who already has a profile: a blocked game leaves it and the log exactly as they are.
+     */
+    public function test_enabled_but_unplayable_leaves_an_existing_profile_alone(): void {
+        global $DB;
+
+        $this->save(['progressjson' => '{"lastslot":1}']);
+        $before = $this->profile();
+        $events = $DB->count_records('local_stackmathgame_eventlog', ['userid' => $this->student->id]);
+        $this->block_the_game();
+
+        $this->assert_refused(['progressjson' => '{"lastslot":2}'], 'a save to a blocked game');
+        prefetch_next_activity_node::execute($this->fixturecmid, 'quiz', $this->fixturequizid, 1);
+        get_activity_profile_state::execute($this->fixturecmid, 'quiz', $this->fixturequizid);
+
+        $this->assertEquals($before, $this->profile());
+        $this->assertSame($events, $DB->count_records('local_stackmathgame_eventlog', ['userid' => $this->student->id]));
+    }
+
+    /**
+     * Answers and fragments of a blocked game are refused by the shared guard (AK04).
+     */
+    public function test_runtime_endpoints_refuse_when_blocked(): void {
+        $quizobj = \mod_quiz\quiz_settings::create($this->fixturequizid, (int)$this->student->id);
+        $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
+        $quba->set_preferred_behaviour('immediatefeedback');
+        $attempt = quiz_create_attempt($quizobj, 1, false, time(), false, (int)$this->student->id);
+        quiz_start_new_attempt($quizobj, $quba, $attempt, 1, time());
+        quiz_attempt_save_started($quizobj, $quba, $attempt);
+
+        $this->block_the_game();
+        foreach (
+            [
+            'submit' => fn() => submit_answer::execute((int)$attempt->id, 1, []),
+            'fragment' => fn() => get_question_fragment::execute((int)$attempt->id, 1),
+            ] as $name => $call
+        ) {
+            try {
+                $call();
+                $this->fail("{$name} served a blocked game.");
+            } catch (\moodle_exception $e) {
+                $this->assertSame('err_gamenotplayable', $e->errorcode, $name);
             }
         }
         $this->assertNull($this->profile());

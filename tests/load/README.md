@@ -157,3 +157,43 @@ der Sperre sind alle sechs Lösungen und die volle Summe da.
 NODES=6 php tests/load/seed_capacity.php > race.env && . race.env
 k6 run -e NODES=$NODES -e FIELDPREFIX=$FIELDPREFIX -e ANSWER='x^3' ... tests/load/stackmathgame-capacity-race.js
 ```
+
+
+### Race-Plan, 15. Dezember 2026 (lokal, PHP-Builtin-Server mit 8 Workern, PostgreSQL 16)
+
+Orakel (Issue #19): nur endliche ganze Zahlen, `null`/leer gilt als unlesbar, frische Fixture
+(Setup bricht ab, wenn eine Szene schon beantwortet ist), und jede Szene muss laut Moodles eigener
+Quiz-API (`mod_quiz_get_attempt_data`, eigener Token `VERIFYTOKEN`) beantwortet **und** mit voller
+Punktzahl bewertet sein. `seed_capacity.php` zeigt dafür Korrektheit und Punkte während des
+Versuchs an und gibt `VERIFYTOKEN` aus. Die Antwort umfasst alle vier Teile der Fixture-Frage
+(`ANSWERS`, JSON).
+
+```
+Gleiche Szene:   30 VUs -> XP 0 -> 10, Szene "complete" 5.00/5            -> ok, Exit 0
+Sechs Szenen:    NODES=6, 30 VUs -> XP 0 -> 60, alle 6 "complete" 5.00/5  -> ok, Exit 0
+Gegenproben (jede Exit 107):
+  falsche Antwort                -> no-award
+  nur ein Teil von vier richtig   -> no-award (5 XP Teilpunkte statt 10)
+  falsches Feldpräfix (kein Submit kommt an) -> no-award
+  EXPECTED_XP zu niedrig (5)     -> over-award
+  EXPECTED_XP = 0 / "abc"        -> Setup bricht ab
+  bereits gelöste Fixture        -> Setup "Fixture nicht frisch"
+  ungültiger Token               -> Setup "Profilstand nicht lesbar"
+```
+
+Der Lauf deckte einen echten Fehler auf: Bei mehrteiligen Fragen zählte der Teil, der zuletzt
+bewertet wurde, als ganze Frage - ein richtiger Teil von vier zahlte die volle Belohnung. Behoben in
+2026090258 (`submit_answer::raw_fraction()`).
+
+### Profil-Wettläufe (`profile_race.php`, Issue #22)
+
+Echte parallele PHP-Prozesse auf einem Profil:
+
+```bash
+php tests/load/profile_race.php create   # 12 erste Anfragen gleichzeitig -> genau 1 Profil
+php tests/load/profile_race.php reset    # Szenen von Quiz B schreiben, während Quiz A zurückgesetzt wird
+php tests/load/profile_race.php nodes    # 6 Prozesse, verschiedene Szenen eines Profils
+```
+
+Gegenprobe mit dem Code von `d909bd54`: `create` scheitert (Schreibfehler am eindeutigen Index),
+`reset` mit `SCENES=500` verliert 196 von 500 Szenen; mit 2026090258 alle Läufe ok.

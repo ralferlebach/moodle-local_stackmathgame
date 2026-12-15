@@ -47,6 +47,12 @@ final class client_state {
     /** @var int Most entries a patch may carry. */
     public const MAX_KEYS = 16;
 
+    /** @var int Most entries the stored client namespace of one field may hold, across patches. */
+    public const MAX_STORED_KEYS = 32;
+
+    /** @var int Largest the stored client namespace of one field may grow, in bytes of JSON. */
+    public const MAX_STORED_BYTES = 4096;
+
     /** @var int Longest accepted string value. */
     public const MAX_STRING = 255;
 
@@ -70,19 +76,29 @@ final class client_state {
      */
     public static function parse(string $json, string $field): array {
         $json = trim($json);
-        if ($json === '' || $json === '{}' || $json === '[]') {
+        if ($json === '{}') {
             return [];
+        }
+        // Nothing and an empty list are not "no change": a client that sends them is not the
+        // client this endpoint was written for, and saying so beats guessing what it meant.
+        if ($json === '') {
+            throw self::refuse($field, 'empty - send {} for no change');
         }
         if (strlen($json) > self::MAX_BYTES) {
             throw self::refuse($field, 'too large');
         }
-        $decoded = json_decode($json, true);
-        if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) {
+        // Decoded once as objects first: only that tells "{}" from "[]" - as arrays both are [].
+        $object = json_decode($json);
+        if (json_last_error() !== JSON_ERROR_NONE) {
             throw self::refuse($field, 'not a JSON object');
         }
-        if ($decoded !== [] && array_is_list($decoded)) {
+        if (is_array($object)) {
             throw self::refuse($field, 'a list, not an object');
         }
+        if (!$object instanceof \stdClass) {
+            throw self::refuse($field, 'not a JSON object');
+        }
+        $decoded = json_decode($json, true);
         if (count($decoded) > self::MAX_KEYS) {
             throw self::refuse($field, 'too many entries');
         }
@@ -110,6 +126,27 @@ final class client_state {
             }
         }
         return $clean;
+    }
+
+    /**
+     * Check the client namespace of one field as it would be stored after a patch.
+     *
+     * One patch is small, but patches add up: without a cap on the stored total, a client could
+     * grow its namespace - and the profile row every request reads - by sending new keys over
+     * and over. Checked under the profile lock, against the merged result, so two requests
+     * cannot both pass on the same remaining room.
+     *
+     * @param array $stored The merged client namespace.
+     * @param string $field The parameter name, for the error message.
+     * @throws \invalid_parameter_exception When the total breaks a limit.
+     */
+    public static function require_stored_within_limits(array $stored, string $field): void {
+        if (count($stored) > self::MAX_STORED_KEYS) {
+            throw self::refuse($field, 'too many entries stored');
+        }
+        if (strlen(json_encode($stored, JSON_UNESCAPED_UNICODE)) > self::MAX_STORED_BYTES) {
+            throw self::refuse($field, 'too much stored');
+        }
     }
 
     /**

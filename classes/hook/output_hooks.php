@@ -219,6 +219,7 @@ class output_hooks {
             // key rather than failing, so an omission is easy to ship unnoticed.
             [
                 'nextquestion', 'finishpractice', 'checkanswerhidden', 'gamestatusready', 'gamefailed', 'stageprogress',
+                'nextlevel', 'levelentered',
                 'checkanswer', 'standardview', 'nextscene', 'previousscene', 'fairies', 'mana', 'tutorname',
                 'navstart', 'navfinish', 'navboss', 'navlocked', 'assetmissing',
                 'status_saving', 'status_saved', 'status_notsaved', 'status_refreshfailed',
@@ -227,11 +228,26 @@ class output_hooks {
             'local_stackmathgame'
         );
         $attemptid = optional_param('attempt', 0, PARAM_INT);
+        $activeslot = self::presented_slot($cmid, $quizid, $attemptid, (int)$USER->id);
+        // The level the scene belongs to, from the quiz's section headings (issue #9). The engine
+        // announces it when the scene opens the level; a mode does not read quiz sections.
+        $level = $activeslot > 0
+            ? \local_stackmathgame\local\service\flow_service::level_for_slot($cmid, $activeslot)
+            : null;
         $PAGE->requires->js_call_amd('local_stackmathgame/game_engine', 'init', [[
             // The question the server says this page presents (re-audit N06). Without it the
             // runtime took the first question of the page, which on a quest or a page of
             // alternatives is not the stage or the alternative the player is on.
-            'activeslot' => self::presented_slot($cmid, $quizid, $attemptid, (int)$USER->id),
+            'activeslot' => $activeslot,
+            'level' => $level ? [
+                'heading' => format_string($level['heading']),
+                'isfirst' => $level['isfirst'],
+                // Which level, from 0: a design with several worlds shows one per level (issue #30).
+                'index' => (int)$level['index'],
+            ] : null,
+            // Where the player stands in a quest or set of alternatives as the page opens
+            // (issue #9): "Stage 2 of 3" is shown before any answer, not only after one.
+            'group' => self::presented_group($cmid, $attemptid, (int)$USER->id),
             'cmid' => $cmid,
             'quizid' => $quizid,
             'instanceid' => $quizid,
@@ -281,6 +297,47 @@ class output_hooks {
             \local_stackmathgame\local\service\profile_service::solved_slots($profile, $cmid),
             optional_param('smgslot', 0, PARAM_INT)
         );
+    }
+
+    /**
+     * The group of the page an attempt presents, as mode, total and done - or null.
+     *
+     * Counted from the player's solved scenes only: the scene on screen is not done yet.
+     *
+     * @param int $cmid The course-module ID.
+     * @param int $attemptid The attempt ID, 0 when unknown.
+     * @param int $userid The player.
+     * @return array|null ['mode' => ..., 'total' => int, 'done' => int], null without a group.
+     */
+    public static function presented_group(int $cmid, int $attemptid, int $userid): ?array {
+        global $DB;
+
+        if ($attemptid <= 0) {
+            return null;
+        }
+        $attempt = $DB->get_record('quiz_attempts', ['id' => $attemptid], 'id, quiz, userid, currentpage');
+        if (!$attempt || (int)$attempt->userid !== $userid) {
+            return null;
+        }
+        $page = optional_param('page', -1, PARAM_INT);
+        if ($page < 0) {
+            $page = (int)$attempt->currentpage;
+        }
+        $profile = \local_stackmathgame\local\service\profile_service::find_or_blank(
+            $userid,
+            (int)(\local_stackmathgame\game\quiz_configurator::get_plugin_config($cmid)->labelid ?? 0)
+        );
+        $group = \local_stackmathgame\local\service\page_group_resolver::resolve(
+            $cmid,
+            $page,
+            $attemptid,
+            \local_stackmathgame\local\service\profile_service::solved_slots($profile, $cmid)
+        );
+        $scenes = \local_stackmathgame\local\service\slot_config_schema::GROUP_MODE_SCENES;
+        if ($group === null || $group['mode'] === $scenes) {
+            return null;
+        }
+        return ['mode' => (string)$group['mode'], 'total' => (int)$group['total'], 'done' => (int)$group['done']];
     }
 
     /**

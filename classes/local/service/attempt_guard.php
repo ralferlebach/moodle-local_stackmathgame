@@ -61,6 +61,11 @@ final class attempt_guard {
         if (!$config || empty($config->enabled)) {
             throw new \moodle_exception('err_gamedisabled', 'local_stackmathgame');
         }
+        // Switched on is not enough: a game whose prerequisites fail is not shown to anyone, so
+        // it must not take answers or pay for them either.
+        if (!\local_stackmathgame\game\quiz_configurator::is_running((int)$cm->id, $config)) {
+            throw new \moodle_exception('err_gamenotplayable', 'local_stackmathgame');
+        }
 
         // The capability says the user may play here; it does not say this attempt is theirs.
         // Without the owner check any player could post answers into - or read - a classmate's

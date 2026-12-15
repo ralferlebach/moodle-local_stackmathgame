@@ -113,6 +113,36 @@ class profile_service {
     }
 
     /**
+     * The scenes of one activity that belong to the questions the quiz now has (issue #22).
+     *
+     * Stored progress is kept by slot. An entry that records the question bank entry it was
+     * earned for ("qbe") counts only while that slot still holds a version of that question:
+     * after a reorder or a replaced question, the slot starts afresh instead of inheriting a
+     * solve - or a reward, or an opened quest stage - for a question the player never answered.
+     * Entries from before this rule carry no qbe and are read as they are.
+     *
+     * @param array $progress The decoded progressjson.
+     * @param int $cmid The activity's course-module ID.
+     * @return array Slot => entry.
+     */
+    public static function scene_slots(array $progress, int $cmid): array {
+        $slots = self::node_slots($progress, $cmid);
+        if (!$slots) {
+            return $slots;
+        }
+        $current = question_map_service::entries_by_slot($cmid);
+        foreach ($slots as $slot => $entry) {
+            if (
+                is_array($entry) && !empty($entry['qbe']) && isset($current[(int)$slot])
+                    && (int)$entry['qbe'] !== $current[(int)$slot]
+            ) {
+                unset($slots[$slot]);
+            }
+        }
+        return $slots;
+    }
+
+    /**
      * A progress patch that writes one scene's entry, for apply_progress().
      *
      * @param int $cmid The activity's course-module ID.
@@ -133,7 +163,7 @@ class profile_service {
      * @return array|string|null The entry (an array; a bare state string in very old data), or null.
      */
     private static function node_entry(\stdClass $profile, int $cmid, int $slot) {
-        $slots = self::node_slots(self::decode_json_field($profile->progressjson ?? '{}'), $cmid);
+        $slots = self::scene_slots(self::decode_json_field($profile->progressjson ?? '{}'), $cmid);
         return $slots[(string)$slot] ?? ($slots[$slot] ?? null);
     }
 
@@ -162,7 +192,7 @@ class profile_service {
      */
     public static function solved_slots(\stdClass $profile, int $cmid): array {
         $solved = [];
-        foreach (self::node_slots(self::decode_json_field($profile->progressjson ?? '{}'), $cmid) as $slot => $data) {
+        foreach (self::scene_slots(self::decode_json_field($profile->progressjson ?? '{}'), $cmid) as $slot => $data) {
             if (is_array($data) && !empty($data['solved'])) {
                 $solved[(int)$slot] = true;
             }
@@ -252,6 +282,16 @@ class profile_service {
         $ispartial  = $fraction > 0.0 && !$isright;
 
         if ($isright && !$wasright) {
+            // A scene pays its configured reward once in total. Partial credit already paid for
+            // it is part of that total, so solving it afterwards pays the remainder - otherwise
+            // answering one part first and the rest later earned one and a half rewards.
+            if ($waspartial) {
+                return [
+                    'score' => $score - (int)floor($score * self::PARTIAL_FACTOR),
+                    'xp' => $xp - (int)floor($xp * self::PARTIAL_FACTOR),
+                    'solved' => true,
+                ];
+            }
             return ['score' => $score, 'xp' => $xp, 'solved' => true];
         }
         if ($ispartial && !$wasright && !$waspartial) {
@@ -371,7 +411,7 @@ class profile_service {
         }
 
         $now = time();
-        $id  = $DB->insert_record('local_stackmathgame_profile', (object)[
+        $row = (object)[
             'userid'           => $userid,
             'labelid'          => $labelid,
             'score'            => 0,
@@ -388,7 +428,20 @@ class profile_service {
             'lastaccess'       => $now,
             'timecreated'      => $now,
             'timemodified'     => $now,
-        ]);
+        ];
+        try {
+            $id = $DB->insert_record('local_stackmathgame_profile', $row);
+        } catch (\dml_write_exception $e) {
+            // Two first requests of a player raced (two tabs, or a submit and a prefetch): the
+            // unique index on (userid, labelid) let exactly one insert through. The other one
+            // takes that row - there is one profile per player and label, never two, and never
+            // an error for the player (issue #22).
+            $record = $DB->get_record('local_stackmathgame_profile', ['userid' => $userid, 'labelid' => $labelid]);
+            if ($record) {
+                return $record;
+            }
+            throw $e;
+        }
         return $DB->get_record('local_stackmathgame_profile', ['id' => $id], '*', MUST_EXIST);
     }
 
@@ -463,14 +516,18 @@ class profile_service {
     }
 
     /**
-     * Replace a profile's progress field, under the same lock as apply_progress().
+     * Change a profile's progress field with a read-modify-write under the profile's lock.
      *
-     * For removals, which a merge cannot express (lifecycle::clear_progress()).
+     * For removals, which a merge cannot express (lifecycle::clear_progress()). The progress is
+     * read after the lock is taken: reading it first and writing it back under the lock would
+     * overwrite whatever a submit on another quiz of the same label wrote in between (issue #22).
      *
      * @param int $profileid The profile.
-     * @param array $progress The complete new progress.
+     * @param callable $change Gets the current progress array and returns the new one, or null
+     *     to leave it unchanged.
+     * @return bool True when the progress was written.
      */
-    public static function replace_progress(int $profileid, array $progress): void {
+    public static function modify_progress(int $profileid, callable $change): bool {
         global $DB;
 
         $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_profile')
@@ -479,11 +536,21 @@ class profile_service {
             throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
         }
         try {
+            $current = $DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $profileid]);
+            if ($current === false) {
+                return false;
+            }
+            $progress = json_decode((string)$current, true);
+            $new = $change(is_array($progress) ? $progress : []);
+            if ($new === null) {
+                return false;
+            }
             $DB->update_record('local_stackmathgame_profile', (object)[
                 'id' => $profileid,
-                'progressjson' => json_encode((object)$progress, JSON_UNESCAPED_UNICODE),
+                'progressjson' => json_encode((object)$new, JSON_UNESCAPED_UNICODE),
                 'timemodified' => time(),
             ]);
+            return true;
         } finally {
             $lock->release();
         }
@@ -542,6 +609,15 @@ class profile_service {
             }
             if (array_key_exists('stats', $changes)) {
                 $stats = array_replace_recursive($stats, (array)$changes['stats']);
+            }
+            // The browser's namespace is capped as stored, not only per patch (issue #21).
+            foreach (['progress' => $progress, 'flags' => $flags, 'stats' => $stats] as $field => $merged) {
+                if (isset($changes[$field][client_state::CLIENT_KEY])) {
+                    client_state::require_stored_within_limits(
+                        (array)($merged[client_state::CLIENT_KEY] ?? []),
+                        $field . 'json'
+                    );
+                }
             }
 
             $profile->progressjson = json_encode($progress, JSON_UNESCAPED_UNICODE);

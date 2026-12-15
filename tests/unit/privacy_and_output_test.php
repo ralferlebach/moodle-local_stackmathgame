@@ -43,6 +43,9 @@ use local_stackmathgame\privacy\provider;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class privacy_and_output_test extends game_quiz_testcase {
+    /** @var bool These tests count and number the slots: no extra STACK slot. */
+    protected bool $fixturestack = false;
+
     /** @var \stdClass The student who has played. */
     private \stdClass $student;
 
@@ -139,7 +142,7 @@ final class privacy_and_output_test extends game_quiz_testcase {
      * The flow list exports one row per slot with everything the template needs.
      */
     public function test_flow_list_exports_one_row_per_slot(): void {
-        global $PAGE;
+        global $DB, $PAGE;
 
         $data = (new flow_list($this->cmid))->export_for_template($PAGE->get_renderer('core'));
 
@@ -149,6 +152,11 @@ final class privacy_and_output_test extends game_quiz_testcase {
             $this->assertArrayHasKey('slotnumber', $row);
             $this->assertNotEmpty($row['editurl']);
             $this->assertNotEmpty($row['scenetype']);
+            // Pages as the quiz editor numbers them, from 1.
+            $this->assertSame(
+                (int)$DB->get_field('quiz_slots', 'page', ['quizid' => $this->quizid, 'slot' => $row['slotnumber']]),
+                $row['page']
+            );
         }
     }
 

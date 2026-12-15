@@ -33,6 +33,7 @@ use local_stackmathgame\tests\game_quiz_testcase;
  * @covers     \local_stackmathgame\local\service\flow_service::get_slot_config
  * @covers     \local_stackmathgame\local\service\question_map_service::ensure_once
  * @covers     \local_stackmathgame\external\submit_answer
+ * @covers     \local_stackmathgame\local\service\question_map_service::view
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
@@ -160,5 +161,50 @@ final class query_budget_test extends game_quiz_testcase {
         $this->assertCount($perpage, $first);
         $this->assertCount(min($perpage, $total - $perpage), $second);
         $this->assertSame([], array_intersect(array_column($first, 'id'), array_column($second, 'id')));
+    }
+
+    /**
+     * Read paths write no game data, also when the stored map is behind the quiz (issue #27).
+     *
+     * A slot removed without the quiz's own event leaves the stored map stale. The attempt page's
+     * reads - the question map, the flow list, a card, the prefetch - see the quiz as it is now
+     * and change nothing: no map row, no configuration, no profile. (The prefetch of a running
+     * game writes one diagnostic log entry; that is its only write.)
+     */
+    public function test_read_paths_write_no_game_data(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+        $this->create_game_quiz(5);
+        $DB->delete_records('quiz_slots', ['quizid' => $this->fixturequizid, 'slot' => 2]);
+        question_map_service::reset_request_cache();
+        $student = $this->create_enrolled_student();
+
+        $tables = ['local_stackmathgame_questionmap', 'local_stackmathgame', 'local_stackmathgame_profile',
+            'local_stackmathgame_label', 'local_stackmathgame_design'];
+        $snapshot = fn() => array_map(
+            fn($table) => json_encode($DB->get_records($table, null, 'id')),
+            array_combine($tables, $tables)
+        );
+        $before = $snapshot();
+
+        $map = \local_stackmathgame\external\api::get_question_map($this->fixturecmid, $this->fixturequizid);
+        $list = flow_service::get_slots($this->fixturecmid);
+        flow_service::get_slot_config($this->fixturecmid, 3);
+        \local_stackmathgame\external\get_activity_config::execute($this->fixturecmid, 'quiz', $this->fixturequizid);
+        \local_stackmathgame\external\prefetch_next_activity_node::execute($this->fixturecmid, 'quiz', $this->fixturequizid, 1);
+        $this->setUser($student);
+        \local_stackmathgame\external\get_activity_profile_state::execute($this->fixturecmid, 'quiz', $this->fixturequizid);
+
+        $this->assertNotContains(2, array_column($map, 'slotnumber'), 'The reader saw the removed slot.');
+        $this->assertCount(count($map), $list);
+        $after = $snapshot();
+        foreach ($tables as $table) {
+            if ($table === 'local_stackmathgame_profile') {
+                continue;
+            }
+            $this->assertSame($before[$table], $after[$table], "A read path wrote to {$table}.");
+        }
     }
 }

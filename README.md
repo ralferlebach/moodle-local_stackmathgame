@@ -173,7 +173,10 @@ teachers by default, and Moodle keeps such grants when only the default changes.
 2026090253 withdraws that old default - an ALLOW in the system context on roles of the
 editingteacher archetype - and lists every other grant it leaves in place (other roles, or
 overrides in a category, course or activity) in the upgrade log for review. A site that wants its
-editing teachers to create labels grants it again, deliberately.
+editing teachers to create labels grants it again, deliberately. The upgrade cannot tell the old
+default from a grant a site had made on purpose on the same role, so what it withdrew is also
+listed on the plugin's settings page (Site administration > Plugins > Local plugins > STACK Math
+Game) until then.
 
 Progress, rewards and what the browser may store
 ------------------------------------------------
@@ -241,7 +244,10 @@ The game page from the first paint
 On an attempt page of a running game the server marks the body `smg-game-pending`, and
 `styles.css` hides the native question area behind the mode's frame until the engine has built
 the stage (`smg-game-ready`) or given up (`smg-game-failed`, standard view). Without JavaScript the
-rules do not apply; if the engine never answers, the native page is revealed after 8 seconds.
+rules do not apply; if no engine runs at all, the native page is revealed after 8 seconds. A running
+engine takes the frame over before that (`smg-game-booting`), so a slow but successful start does not
+flash the native question: it keeps its own limit of 30 seconds, then shows the standard view once
+and for good.
 
 Subplugins
 ----------
@@ -256,11 +262,27 @@ A mode owns its rendering and nothing else. It receives the resolved game state 
 engine and returns an `onAnswer` handler; it does not talk to the server, and it does not decide
 where the player goes next. That separation is what keeps a fourth mode a small piece of work.
 
+### Machine friends (RPG encounters)
+
+An RPG design can declare encounters in its `mechanics.json` (`"version": 2`): machines with an id,
+a role (`enemy`, `boss`) and sprite sequences `idle`, `action`, `reaction`, `tamed`, `companion`
+(each: asset key, frames 1-64, fps 1-60, frame size, `anchorY`, `facing`, `loop`); the order in which
+scenes meet them (or pinned slots); `companions.limit` (3, 5 or 7); hero sequences (`idle`, `run`,
+`windup`, `throw`, `recovery`, `celebrate`); gear `stages` by number of tamed machines; and `worlds`
+(one horizontally seamless tile per level). The Studio validates all of it on import
+(`encounter_schema`); a design without encounters keeps the classic RPG. A machine is tamed only by
+the server-confirmed first solve of its scene - nothing on the client pays or tames - and the last n
+tamed encounters follow the hero. `tests/fixtures/designs/rpg_industry` is a synthetic placeholder
+design with the full structure; it is not the commissioned artwork.
+
 
 Scheduled Tasks
 ---------------
 
-This plugin does not add any additional scheduled tasks.
+* **Remove old game log entries** (`task\purge_eventlog`, daily): deletes game log rows older than
+  `eventlogretentiondays`.
+* Ad-hoc **`task\retry_stash_grant`**: a stash reward that could not be granted when the scene was
+  solved is owed and retried up to five times, five minutes apart; it is never paid twice.
 
 
 How this plugin works / Pitfalls

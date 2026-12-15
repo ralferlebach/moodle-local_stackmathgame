@@ -41,14 +41,11 @@ final class stash_bridge_test extends advanced_testcase {
      * @return \stdClass
      */
     private function make_profile(int $userid): \stdClass {
-        return (object)[
-            'id' => 1,
-            'userid' => $userid,
-            'labelid' => 1,
-            'score' => 0,
-            'xp' => 0,
-            'progressjson' => '{}',
-        ];
+        // A stored profile: a grant is recorded in the profile it pays into (the once-only ledger),
+        // so a profile that exists only in memory cannot receive one.
+        $this->resetAfterTest();
+        $labelid = \local_stackmathgame\game\quiz_configurator::ensure_default_label();
+        return \local_stackmathgame\local\service\profile_service::get_or_create($userid, $labelid);
     }
 
     /**
@@ -296,5 +293,77 @@ final class stash_bridge_test extends advanced_testcase {
             $content,
             'stash_bridge must use award_user_item_direct for direct DB writes'
         );
+    }
+
+    /**
+     * Two requests that both believe they solved the scene first pay one item (issue #24).
+     */
+    public function test_a_grant_is_recorded_and_paid_once(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user();
+        $profile = $this->make_profile((int)$user->id);
+        $deltas = ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5];
+
+        $first = stash_bridge::dispatch($profile, 99999, 1, 4, [], $deltas);
+        $second = stash_bridge::dispatch($profile, 99999, 1, 4, [], $deltas);
+
+        $this->assertTrue($first['dispatched']);
+        $this->assertFalse($second['dispatched']);
+        $this->assertTrue($second['already']);
+        $this->assertSame(1, (int)$DB->get_field(
+            'local_stackmathgame_inventory',
+            'quantity',
+            ['profileid' => $profile->id, 'itemkey' => 'smg_q99999_slot_4']
+        ));
+    }
+
+    /**
+     * A grant that fails is owed, not lost: recorded, retried by the task, and paid exactly once.
+     */
+    public function test_a_failed_grant_is_owed_and_retried_once(): void {
+        global $DB;
+
+        $this->preventResetByRollback();
+        $user = $this->getDataGenerator()->create_user();
+        $profile = $this->make_profile((int)$user->id);
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $this->getDataGenerator()->create_course()->id]);
+        $deltas = ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5];
+
+        // A real database fault: an item key longer than its column.
+        $broken = ['config' => ['stashitemkey' => str_repeat('k', 400)]];
+        $result = stash_bridge::dispatch($profile, (int)$quiz->id, 1, 2, $broken, $deltas);
+        $this->assertDebuggingCalled();
+
+        $this->assertFalse($result['dispatched']);
+        $this->assertTrue($result['pending']);
+        $this->assertSame(0, $DB->count_records('local_stackmathgame_inventory', ['profileid' => $profile->id]));
+        $node = \local_stackmathgame\local\service\profile_service::node_slots(
+            json_decode($DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $profile->id]), true),
+            (int)$quiz->cmid
+        )['2'];
+        $this->assertSame('stash', $node['pendinggrant']['bridge']);
+        $this->assertArrayNotHasKey('grants', $node);
+        $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']));
+
+        // The task grants it (with the default key), and a second copy of the task pays nothing.
+        $DB->set_field('task_adhoc', 'nextruntime', 0, ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);
+        \local_stackmathgame\task\retry_stash_grant::queue((int)$profile->id, (int)$quiz->cmid, (int)$quiz->id, 2);
+        $DB->set_field('task_adhoc', 'nextruntime', 0, ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);
+        ob_start();
+        $this->runAdhocTasks(\local_stackmathgame\task\retry_stash_grant::class);
+        ob_end_clean();
+
+        $this->assertSame(1, (int)$DB->get_field(
+            'local_stackmathgame_inventory',
+            'quantity',
+            ['profileid' => $profile->id, 'itemkey' => 'smg_q' . (int)$quiz->id . '_slot_2']
+        ));
+        $node = \local_stackmathgame\local\service\profile_service::node_slots(
+            json_decode($DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $profile->id]), true),
+            (int)$quiz->cmid
+        )['2'];
+        $this->assertNotEmpty($node['grants']['stash']);
+        $this->assertNull($node['pendinggrant']);
     }
 }

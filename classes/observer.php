@@ -36,4 +36,28 @@ class observer {
         }
         \local_stackmathgame\local\service\lifecycle::reset_course((int)$event->courseid);
     }
+
+    /**
+     * After a teacher changed a quiz's structure, bring the stored map in step (issue #27).
+     *
+     * Read paths compute the map instead of writing it, so the stored rows would otherwise stay
+     * as they were until the next save - and backups, the privacy export and the flow page's
+     * stored ids read the stored rows. The teacher's change is the authorised mutation the write
+     * belongs to. Quizzes without a game configuration are left alone: nothing is created for them.
+     *
+     * @param \core\event\base $event A mod_quiz slot or page event.
+     */
+    public static function quiz_structure_changed(\core\event\base $event): void {
+        $cmid = (int)$event->contextinstanceid;
+        if ($cmid <= 0 || !\local_stackmathgame\game\quiz_configurator::get_plugin_config($cmid)) {
+            return;
+        }
+        try {
+            \local_stackmathgame\local\service\question_map_service::ensure_for_cmid($cmid);
+        } catch (\moodle_exception $e) {
+            // The quiz is being deleted or is not a supported activity any more; the next read
+            // computes the map anyway, so a failed write here loses nothing.
+            debugging('local_stackmathgame: map not synchronised after a quiz change: ' . $e->getMessage(), DEBUG_DEVELOPER);
+        }
+    }
 }

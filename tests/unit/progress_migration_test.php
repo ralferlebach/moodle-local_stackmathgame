@@ -24,6 +24,7 @@ use local_stackmathgame\tests\game_quiz_testcase;
  *
  * @package    local_stackmathgame
  * @covers     ::local_stackmathgame_upgrade_scope_progress_by_activity
+ * @covers     ::local_stackmathgame_upgrade_withdraw_guessed_progress
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
@@ -110,21 +111,145 @@ final class progress_migration_test extends game_quiz_testcase {
     }
 
     /**
-     * With attempts on two quizzes, the last one played gets them, and the original is kept.
+     * With attempts on two quizzes, the entries cannot be told apart: nothing becomes active.
+     *
+     * The quiz last played is not evidence (issue #22, AK04): giving it the entries would hand out
+     * solves for questions the player may never have answered there.
      */
-    public function test_two_quizzes_use_the_last_played_and_keep_a_trace(): void {
+    public function test_two_quizzes_attribute_nothing_and_keep_a_trace(): void {
         $id = $this->legacy_profile([$this->a, $this->b], $this->b['quizid']);
 
         $report = local_stackmathgame_upgrade_scope_progress_by_activity();
 
-        $this->assertSame(1, $report['guessed']);
+        $this->assertSame(['moved' => 0, 'guessed' => 0, 'kept' => 1], $report);
         $progress = $this->progress($id);
         $this->assertSame([], profile_service::node_slots($progress, $this->a['cmid']));
-        $this->assertSame(1, profile_service::node_slots($progress, $this->b['cmid'])[1]['solved']);
+        $this->assertSame([], profile_service::node_slots($progress, $this->b['cmid']));
         $this->assertSame(1, $progress['legacyslots'][1]['solved']);
         $migration = end($progress['migrations']);
-        $this->assertSame('guessed', $migration['result']);
+        $this->assertSame('kept', $migration['result']);
+        $this->assertSame(0, $migration['target']);
         $this->assertEqualsCanonicalizing([$this->a['cmid'], $this->b['cmid']], $migration['candidates']);
+    }
+
+    /**
+     * Without attempts, the quiz last played gets nothing either.
+     */
+    public function test_last_quiz_without_attempts_is_not_evidence(): void {
+        $id = $this->legacy_profile([], $this->a['quizid']);
+
+        $report = local_stackmathgame_upgrade_scope_progress_by_activity();
+
+        $this->assertSame(1, $report['kept']);
+        $progress = $this->progress($id);
+        $this->assertSame([], profile_service::node_slots($progress, $this->a['cmid']));
+        $this->assertSame(1, $progress['legacyslots'][1]['solved']);
+    }
+
+    /**
+     * Write a profile as the 2026090254 step left it.
+     *
+     * @param string $result The recorded result: guessed or moved.
+     * @param array $candidates The recorded candidates.
+     * @param array $active The entries active on quiz B.
+     * @param array $legacy The entries kept under legacyslots.
+     * @param bool $attempted Whether the player has an attempt on quiz B.
+     * @return int The profile id.
+     */
+    private function migrated_profile(string $result, array $candidates, array $active, array $legacy, bool $attempted): int {
+        global $DB;
+
+        $id = $this->legacy_profile($attempted ? [$this->b] : [], $this->b['quizid']);
+        $progress = [
+            'activities' => [(string)$this->b['cmid'] => ['slots' => $active]],
+            'migrations' => [[
+                'step' => 'scope_progress_by_activity', 'version' => 2026090254, 'time' => 1,
+                'entries' => count($legacy) ?: count($active), 'result' => $result,
+                'target' => $this->b['cmid'], 'candidates' => $candidates,
+            ]],
+        ];
+        if ($legacy) {
+            $progress['legacyslots'] = $legacy;
+        }
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $id]);
+        return $id;
+    }
+
+    /**
+     * A guess is withdrawn where the entry is still the guessed copy; later play is kept.
+     */
+    public function test_guessed_entries_are_withdrawn_but_later_play_stays(): void {
+        $guess = ['state' => 'gradedright', 'solved' => 1, 'fraction' => 1.0];
+        $played = ['state' => 'gradedright', 'solved' => 1, 'fraction' => 0.5, 'time' => 99];
+        $id = $this->migrated_profile(
+            'guessed',
+            [$this->a['cmid'], $this->b['cmid']],
+            ['1' => $guess, '2' => $played],
+            ['1' => $guess, '2' => $guess],
+            true
+        );
+
+        $report = local_stackmathgame_upgrade_withdraw_guessed_progress();
+
+        $this->assertSame(['withdrawn' => 1, 'profiles' => 1, 'unverifiable' => 0], $report);
+        $progress = $this->progress($id);
+        $slots = profile_service::node_slots($progress, $this->b['cmid']);
+        $this->assertArrayNotHasKey(1, $slots, 'The guessed solve is still active.');
+        $this->assertSame(0.5, $slots[2]['fraction'], 'Genuine later play was withdrawn.');
+        $this->assertSame(1, $progress['legacyslots'][1]['solved'], 'The original entry was lost.');
+        $line = end($progress['migrations']);
+        $this->assertSame('withdraw_guessed_progress', $line['step']);
+        $this->assertSame(['1'], $line['withdrawn']);
+    }
+
+    /**
+     * Attributed without any candidate and never played since: withdrawn into legacyslots.
+     */
+    public function test_unproven_move_without_play_is_withdrawn(): void {
+        $entry = ['state' => 'gradedright', 'solved' => 1, 'fraction' => 1.0];
+        $id = $this->migrated_profile('moved', [], ['1' => $entry], [], false);
+
+        $report = local_stackmathgame_upgrade_withdraw_guessed_progress();
+
+        $this->assertSame(['withdrawn' => 1, 'profiles' => 1, 'unverifiable' => 0], $report);
+        $progress = $this->progress($id);
+        $this->assertSame([], profile_service::node_slots($progress, $this->b['cmid']));
+        $this->assertSame(1, $progress['legacyslots'][1]['solved']);
+    }
+
+    /**
+     * Played since: the entries cannot be told apart and are left, with a trace.
+     */
+    public function test_unproven_move_with_later_play_is_left_and_marked(): void {
+        $entry = ['state' => 'gradedright', 'solved' => 1, 'fraction' => 1.0];
+        $id = $this->migrated_profile('moved', [], ['1' => $entry], [], true);
+
+        $report = local_stackmathgame_upgrade_withdraw_guessed_progress();
+
+        $this->assertSame(['withdrawn' => 0, 'profiles' => 1, 'unverifiable' => 1], $report);
+        $progress = $this->progress($id);
+        $this->assertSame(1, profile_service::node_slots($progress, $this->b['cmid'])[1]['solved']);
+        $this->assertSame('unverifiable', end($progress['migrations'])['result']);
+
+        // And a second run leaves everything as it is.
+        $once = $this->progress($id);
+        $this->assertSame(
+            ['withdrawn' => 0, 'profiles' => 0, 'unverifiable' => 0],
+            local_stackmathgame_upgrade_withdraw_guessed_progress()
+        );
+        $this->assertSame($once, $this->progress($id));
+    }
+
+    /**
+     * A certain move is not touched by the withdrawal.
+     */
+    public function test_a_certain_move_is_not_withdrawn(): void {
+        $id = $this->legacy_profile([$this->a], $this->a['quizid']);
+        local_stackmathgame_upgrade_scope_progress_by_activity();
+        $once = $this->progress($id);
+
+        $this->assertSame(0, local_stackmathgame_upgrade_withdraw_guessed_progress()['profiles']);
+        $this->assertSame($once, $this->progress($id));
     }
 
     /**

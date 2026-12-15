@@ -33,6 +33,9 @@ use local_stackmathgame\tests\game_quiz_testcase;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class page_group_resolver_test extends game_quiz_testcase {
+    /** @var bool These tests count and number the slots: no extra STACK slot. */
+    protected bool $fixturestack = false;
+
     /**
      * Build a quiz whose three questions share one page.
      */
@@ -517,5 +520,100 @@ final class page_group_resolver_test extends game_quiz_testcase {
 
         $this->assertFalse($decision['enterslevel']);
         $this->assertSame('', $decision['levelheading']);
+    }
+    /**
+     * An unknown group mode or strategy and a nonsensical pick are normalised, not stored.
+     *
+     * A hand-edited or imported config must not leave a page in a state the resolver has no
+     * branch for (issue #9, invalid groups).
+     */
+    public function test_invalid_group_settings_are_normalised(): void {
+        $config = flow_service::get_slot_config($this->fixturecmid, 1);
+        $config['group'] = ['mode' => 'labyrinth', 'pick' => -4, 'strategy' => 'dice'];
+        $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 1, $config));
+
+        $stored = flow_service::get_slot_config($this->fixturecmid, 1);
+        $this->assertSame(slot_config_schema::GROUP_MODE_SCENES, $stored['group']['mode']);
+        $this->assertSame(slot_config_schema::PICK_RANDOM, $stored['group']['strategy']);
+        $this->assertSame(1, $stored['group']['pick']);
+        $this->assertSame([1, 2, 3], page_group_resolver::resolve($this->fixturecmid, 0, 1)['playable']);
+    }
+
+    /**
+     * A group configured on a later member is ignored: the page's first slot speaks for it.
+     */
+    public function test_a_group_on_a_later_member_is_ignored(): void {
+        $config = flow_service::get_slot_config($this->fixturecmid, 2);
+        $config['group'] = ['mode' => slot_config_schema::GROUP_MODE_QUEST, 'pick' => 1, 'strategy' => 'first'];
+        $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 2, $config));
+
+        $result = page_group_resolver::resolve($this->fixturecmid, 0, 1);
+        $this->assertSame(slot_config_schema::GROUP_MODE_SCENES, $result['mode']);
+    }
+
+    /**
+     * A branch target outside the quiz is refused for every outcome, including "complete".
+     */
+    public function test_invalid_branch_targets_are_refused_for_every_outcome(): void {
+        $outcomes = [
+            slot_config_schema::OUTCOME_GRADEDRIGHT,
+            slot_config_schema::OUTCOME_GRADEDWRONG,
+            slot_config_schema::OUTCOME_COMPLETE,
+        ];
+        foreach ($outcomes as $outcome) {
+            $config = flow_service::get_slot_config($this->fixturecmid, 1);
+            $config['branching'][$outcome] = ['mode' => slot_config_schema::BRANCH_MODE_SLOT, 'target' => 99];
+            $errors = flow_service::save_slot_config($this->fixturecmid, 1, $config);
+            $this->assertNotEmpty($errors, "A target outside the quiz was accepted for $outcome");
+        }
+    }
+
+    /**
+     * Ungrouping - moving the questions onto pages of their own - ends the group at once.
+     *
+     * The group setting stays on the first slot, but a page with one question has no group, so
+     * nothing of the old quest survives the repagination.
+     */
+    public function test_ungrouping_ends_the_group(): void {
+        global $DB;
+
+        $this->set_group(slot_config_schema::GROUP_MODE_QUEST);
+        $this->assertSame(3, page_group_resolver::resolve($this->fixturecmid, 0, 1)['total']);
+
+        foreach ([1, 2, 3] as $slot) {
+            $DB->set_field('quiz_slots', 'page', $slot, ['quizid' => $this->fixturequizid, 'slot' => $slot]);
+        }
+
+        foreach ([0, 1, 2] as $page) {
+            $result = page_group_resolver::resolve($this->fixturecmid, $page, 1);
+            $this->assertSame(slot_config_schema::GROUP_MODE_SCENES, $result['mode']);
+            $this->assertSame([$page + 1], $result['playable']);
+            $this->assertSame(1, $result['total']);
+        }
+    }
+
+    /**
+     * Renaming or removing a section heading rebuilds the levels on the next read.
+     */
+    public function test_headings_rebuild_the_levels(): void {
+        global $DB;
+
+        foreach ([1, 2, 3] as $slot) {
+            $DB->set_field('quiz_slots', 'page', $slot, ['quizid' => $this->fixturequizid, 'slot' => $slot]);
+        }
+        $id = $DB->insert_record('quiz_sections', (object)[
+            'quizid' => $this->fixturequizid,
+            'firstslot' => 3,
+            'heading' => 'The cave',
+            'shufflequestions' => 0,
+        ]);
+        $this->assertSame('The cave', flow_service::level_for_slot($this->fixturecmid, 3)['heading']);
+
+        $DB->set_field('quiz_sections', 'heading', 'The deep cave', ['id' => $id]);
+        $this->assertSame('The deep cave', flow_service::level_for_slot($this->fixturecmid, 3)['heading']);
+
+        $DB->delete_records('quiz_sections', ['id' => $id]);
+        $this->assertCount(1, flow_service::get_structure($this->fixturecmid));
+        $this->assertFalse(flow_service::level_for_slot($this->fixturecmid, 3)['isfirst']);
     }
 }

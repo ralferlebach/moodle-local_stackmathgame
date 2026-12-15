@@ -244,7 +244,8 @@ class api {
         // not; a profile is created only once the game is running.
         $config = quiz_configurator::get_plugin_config((int)$activity['cmid'])
             ?? quiz_configurator::build_default((int)$activity['cmid'], $activity['modname']);
-        if (!empty($config->enabled)) {
+        $running = !empty($config->id) && quiz_configurator::is_running((int)$activity['cmid'], $config);
+        if ($running) {
             $profile = profile_service::get_or_create_for_activity(
                 self::current_userid(),
                 (int)$activity['cmid'],
@@ -256,7 +257,7 @@ class api {
         }
         $design = theme_manager::get_theme((int)$config->designid);
 
-        return [$cm, $context, $config, $profile, $design, $activity];
+        return [$cm, $context, $config, $profile, $design, $activity, $running];
     }
 
     /**
@@ -277,8 +278,11 @@ class api {
         int $instanceid = 0
     ): array {
         $result = self::validate_activity_access($cmid, $modname, $instanceid);
-        if (empty($result[2]->enabled) || empty($result[3]->id)) {
+        if (empty($result[2]->enabled)) {
             throw new \moodle_exception('err_gamedisabled', 'local_stackmathgame');
+        }
+        if (empty($result[6]) || empty($result[3]->id)) {
+            throw new \moodle_exception('err_gamenotplayable', 'local_stackmathgame');
         }
         return $result;
     }
@@ -298,7 +302,7 @@ class api {
         $summary = profile_service::build_summary($profile);
         $stored = profile_service::decode_json_field($profile->progressjson ?? '{}');
         $view = [
-            'slots' => $cmid > 0 ? (object)profile_service::node_slots($stored, $cmid) : new \stdClass(),
+            'slots' => $cmid > 0 ? (object)profile_service::scene_slots($stored, $cmid) : new \stdClass(),
             client_state::CLIENT_KEY => (object)($stored[client_state::CLIENT_KEY] ?? []),
         ];
         return [
@@ -460,30 +464,14 @@ class api {
     /**
      * Build the question map array for a quiz attempt context.
      *
-     * Uses cmid when the migrated schema is present, and falls back to quizid
-     * for installations where the additive migration has not yet completed.
+     * Read from the computed map view, so building the attempt page writes nothing (issue #27).
      *
      * @param int $cmid The course-module ID.
      * @param int $quizid The quiz instance ID.
      * @return array Array of node arrays ordered by sortorder, slotnumber.
      */
     public static function get_question_map(int $cmid, int $quizid): array {
-        global $DB;
-
-        if ($cmid > 0) {
-            \local_stackmathgame\local\service\question_map_service::ensure_once($cmid);
-        }
-
-        [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);
-        if ($keyvalue <= 0) {
-            return [];
-        }
-
-        $records = $DB->get_records(
-            'local_stackmathgame_questionmap',
-            [$keyfield => $keyvalue],
-            'sortorder ASC, slotnumber ASC'
-        );
+        $records = self::question_map_view($cmid);
         $result = [];
         foreach ($records as $record) {
             $result[] = [
@@ -504,59 +492,29 @@ class api {
      * @param int $cmid The course-module ID.
      * @param int $quizid The quiz instance ID.
      * @param int $currentslot The current slot number.
-     * @return array Array of record objects keyed by id.
+     * @return \stdClass[] Map rows after the slot, in node order.
      */
     public static function get_question_map_after_slot(int $cmid, int $quizid, int $currentslot): array {
-        global $DB;
+        return array_values(array_filter(
+            self::question_map_view($cmid),
+            static fn(\stdClass $row): bool => (int)$row->slotnumber > $currentslot
+        ));
+    }
 
-        if ($cmid > 0) {
-            \local_stackmathgame\local\service\question_map_service::ensure_once($cmid);
-        }
-
-        [$keyfield, $keyvalue] = self::questionmap_lookup($cmid, $quizid);
-        if ($keyvalue <= 0) {
+    /**
+     * The computed map of an activity in node order (sortorder, then slot), without writing.
+     *
+     * @param int $cmid The course-module ID; 0 gives an empty map.
+     * @return \stdClass[] Map rows.
+     */
+    private static function question_map_view(int $cmid): array {
+        if ($cmid <= 0) {
             return [];
         }
-
-        return $DB->get_records_select(
-            'local_stackmathgame_questionmap',
-            $keyfield . ' = ? AND slotnumber > ?',
-            [$keyvalue, $currentslot],
-            'sortorder ASC, slotnumber ASC'
-        );
-    }
-
-    /**
-     * Return the lookup condition for local_stackmathgame_questionmap.
-     *
-     * @param int $cmid The course-module ID.
-     * @param int $quizid The quiz instance ID.
-     * @return array Two-element array: [fieldname, value].
-     */
-    public static function questionmap_lookup(int $cmid, int $quizid): array {
-        if (self::questionmap_uses_cmid()) {
-            return ['cmid', $cmid];
-        }
-        return ['quizid', $quizid];
-    }
-
-    /**
-     * Return whether the migrated question map schema is available.
-     *
-     * @return bool True when local_stackmathgame_questionmap.cmid exists.
-     */
-    public static function questionmap_uses_cmid(): bool {
-        global $DB;
-
-        static $usescmid = null;
-        if ($usescmid !== null) {
-            return $usescmid;
-        }
-
-        $table = new \xmldb_table('local_stackmathgame_questionmap');
-        $field = new \xmldb_field('cmid');
-        $usescmid = $DB->get_manager()->field_exists($table, $field);
-        return $usescmid;
+        $rows = array_values(\local_stackmathgame\local\service\question_map_service::view($cmid));
+        usort($rows, static fn($a, $b): int =>
+            [(int)$a->sortorder, (int)$a->slotnumber] <=> [(int)$b->sortorder, (int)$b->slotnumber]);
+        return $rows;
     }
 
     /**

@@ -94,7 +94,9 @@ class flow_list implements \renderable, \templatable {
                 'slotnumber' => $slotnumber,
                 'startslevel' => $startslevel && !empty($level['heading']),
                 'levelheading' => $level['heading'] ?? '',
-                'page' => $pageofslot[$slotnumber]['page'] ?? 0,
+                // The structure counts pages from 0, as attempt.php does; the author reads them as
+                // the quiz editor numbers them, from 1 (found by the 10/30-scene overview check, #1).
+                'page' => ($pageofslot[$slotnumber]['page'] ?? 0) + 1,
                 'sharespage' => ($pageofslot[$slotnumber]['shared'] ?? 1) > 1,
                 'questionname' => $slot['questionname'],
                 'questionid' => $slot['questionid'],

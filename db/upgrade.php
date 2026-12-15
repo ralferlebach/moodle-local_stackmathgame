@@ -260,5 +260,19 @@ function xmldb_local_stackmathgame_upgrade(int $oldversion): bool {
         upgrade_plugin_savepoint(true, 2026090254, 'local', 'stackmathgame');
     }
 
+    if ($oldversion < 2026090258) {
+        // Scenes the 2026090254 step attributed to the last quiz played without evidence are
+        // withdrawn from the active progress (issue #22, AK04); see the helper for the rules.
+        $report = local_stackmathgame_upgrade_withdraw_guessed_progress();
+        mtrace(sprintf(
+            'local_stackmathgame: unproven progress attribution - %d entries withdrawn from %d profiles, '
+                . '%d profiles left as they were (played since, cannot be told apart)',
+            $report['withdrawn'],
+            $report['profiles'] - $report['unverifiable'],
+            $report['unverifiable']
+        ));
+        upgrade_plugin_savepoint(true, 2026090258, 'local', 'stackmathgame');
+    }
+
     return true;
 }

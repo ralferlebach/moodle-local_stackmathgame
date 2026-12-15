@@ -51,16 +51,11 @@ final class flow_service {
         $cm = quiz_configurator::get_supported_cm($cmid);
         $quizid = (int)$cm->instance;
 
-        // Sync first. A teacher who has just edited the quiz expects the flow page to show what
-        // the quiz now contains, not what it contained when the map was last touched.
-        question_map_service::ensure_for_cmid($cmid);
-
+        // The map as the quiz now is. A teacher who has just edited the quiz expects the flow page
+        // to show what the quiz contains, not what it contained when the map was last written -
+        // and opening the page must not write (issue #27): the view is computed, not stored.
         $slots = question_map_service::get_quiz_slot_records($quizid);
-        $maprows = $DB->get_records('local_stackmathgame_questionmap', ['cmid' => $cmid], 'slotnumber ASC');
-        $byslot = [];
-        foreach ($maprows as $row) {
-            $byslot[(int)$row->slotnumber] = $row;
-        }
+        $byslot = question_map_service::view($cmid);
 
         $questionids = array_values(array_filter(array_map(
             static fn($slot): int => (int)$slot->questionid,
@@ -119,17 +114,9 @@ final class flow_service {
      * @return array|null The normalised config, or null when the slot does not exist.
      */
     public static function get_slot_config(int $cmid, int $slotnumber): ?array {
-        global $DB;
-
-        // One row, not the whole quiz (issue #27): this runs several times per answer. The map is
-        // synchronised once per request; the authoring list (get_slots()) still shows everything.
-        question_map_service::ensure_once($cmid);
-        $row = $DB->get_record(
-            'local_stackmathgame_questionmap',
-            ['cmid' => $cmid, 'slotnumber' => $slotnumber],
-            'id, configjson',
-            IGNORE_MULTIPLE
-        );
+        // Read from the computed view (issue #27): it is built once per request and writes
+        // nothing, so the many reads of one answer cost one map computation and no writes.
+        $row = question_map_service::view($cmid)[$slotnumber] ?? null;
         if (!$row) {
             return null;
         }
@@ -177,6 +164,9 @@ final class flow_service {
             return $errors;
         }
 
+        // Saving is a write path: the stored map is brought in step first, so the card lands on
+        // the row of the question it was edited for.
+        question_map_service::ensure_once($cmid);
         $row = $DB->get_record(
             'local_stackmathgame_questionmap',
             ['cmid' => $cmid, 'slotnumber' => $slotnumber],
@@ -188,6 +178,7 @@ final class flow_service {
             'configjson' => json_encode($normalised, JSON_UNESCAPED_UNICODE),
             'timemodified' => time(),
         ]);
+        question_map_service::reset_request_cache($cmid);
 
         return [];
     }
@@ -259,27 +250,22 @@ final class flow_service {
             $boundaries[(int)$section->firstslot] = trim((string)$section->heading);
         }
 
+        // Build the levels by index rather than by reference: re-assigning a variable that is
+        // still a reference into the array overwrote the previous level, so a quiz with two
+        // sections reported the second one twice and its first slots vanished (issue #9).
         $levels = [];
-        $current = null;
+        $index = -1;
         foreach ($slotnumbers as $slotnumber) {
-            if (isset($boundaries[$slotnumber]) || $current === null) {
-                $heading = $boundaries[$slotnumber] ?? '';
-                $current = [
-                    'heading' => $heading,
+            if ($index < 0 || isset($boundaries[$slotnumber])) {
+                $levels[] = [
+                    'heading' => $boundaries[$slotnumber] ?? '',
                     'firstslot' => $slotnumber,
                     'pages' => [],
                 ];
-                $levels[] = &$current;
-                unset($current);
-                $current = &$levels[count($levels) - 1];
+                $index = count($levels) - 1;
             }
-            $page = $pages[$slotnumber];
-            if (!isset($current['pages'][$page])) {
-                $current['pages'][$page] = [];
-            }
-            $current['pages'][$page][] = $slotnumber;
+            $levels[$index]['pages'][$pages[$slotnumber]][] = $slotnumber;
         }
-        unset($current);
 
         return $levels;
     }

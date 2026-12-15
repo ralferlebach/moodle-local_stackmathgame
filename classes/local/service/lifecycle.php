@@ -108,16 +108,16 @@ final class lifecycle {
         }
         $rs->close();
         foreach ($ids as $profileid) {
-            $profile = $DB->get_record('local_stackmathgame_profile', ['id' => $profileid], 'id, progressjson');
-            $progress = json_decode((string)$profile->progressjson, true) ?: [];
-            $before = count((array)($progress[profile_service::ACTIVITIES] ?? []));
-            foreach ($cmids as $cmid) {
-                unset($progress[profile_service::ACTIVITIES][(string)$cmid], $progress[profile_service::ACTIVITIES][$cmid]);
-            }
-            if (count((array)($progress[profile_service::ACTIVITIES] ?? [])) !== $before) {
-                // A merge through apply_progress() cannot remove entries; this replaces the field under
-                // the same profile lock.
-                profile_service::replace_progress($profileid, $progress);
+            // Read, change and write under one lock, so a submit on another quiz of the same label
+            // that lands meanwhile is not overwritten (issue #22).
+            $wrote = profile_service::modify_progress($profileid, static function (array $progress) use ($cmids): ?array {
+                $before = count((array)($progress[profile_service::ACTIVITIES] ?? []));
+                foreach ($cmids as $cmid) {
+                    unset($progress[profile_service::ACTIVITIES][(string)$cmid], $progress[profile_service::ACTIVITIES][$cmid]);
+                }
+                return count((array)($progress[profile_service::ACTIVITIES] ?? [])) !== $before ? $progress : null;
+            });
+            if ($wrote) {
                 $changed++;
             }
         }

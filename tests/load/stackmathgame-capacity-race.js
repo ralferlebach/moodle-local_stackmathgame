@@ -33,7 +33,13 @@
  * configjson carries a non-zero rewards.xp (the load seed leaves the schema default of 0, so
  * set one first - see tests/load/README.md).
  *
- * Environment: BASE_URL, TOKEN, QUIZID, ATTEMPTID, SLOT, ANSWER, EXPECTED_XP, optional VUS.
+ * Environment: BASE_URL, TOKEN, VERIFYTOKEN, QUIZID, ATTEMPTID, SLOT, ANSWERS, EXPECTED_XP,
+ * optional VUS and NODES (all printed by tests/load/seed_capacity.php).
+ *
+ * The run fails (exit code != 0) unless all of these hold: the fixture is fresh (no scene of the
+ * race answered yet), XP grew by exactly EXPECTED_XP per scene, and the quiz's own question
+ * states show every scene graded right - read through mod_quiz_get_attempt_data with a separate
+ * token, so the evidence does not come from the plugin under test.
  *
  * Run: k6 run -e BASE_URL=... -e TOKEN=... -e ATTEMPTID=... tests/load/stackmathgame-capacity-race.js
  */
@@ -45,27 +51,36 @@ import exec from 'k6/execution';
 
 // The decision itself lives in race_oracle.js so that it can be tested without k6
 // (tests/jest/race_oracle.test.js).
-const { verdict } = require('./race_oracle.js');
+const { verdict, readable, gradedVerdict, unanswered } = require('./race_oracle.js');
 
 const BASE_URL = __ENV.BASE_URL;
 const TOKEN = __ENV.TOKEN;
+const VERIFYTOKEN = __ENV.VERIFYTOKEN;
 const QUIZID = __ENV.QUIZID;
 const ATTEMPTID = __ENV.ATTEMPTID;
 const SLOT = Number(__ENV.SLOT || 1);
-const ANSWER = __ENV.ANSWER || 'x^3';
-const EXPECTED_XP = Number(__ENV.EXPECTED_XP || 10);
+// Every part of the question, input name => value: a race on one part of a four-part question
+// only ever earns partial credit (the scene is solved by the whole mark). The default answers the
+// fixture of seed_capacity.php completely.
+const ANSWERS = (() => {
+  try {
+    return JSON.parse(__ENV.ANSWERS || '{"ans1":"x^3","ans2":"x^4","ans3":"0","ans4":"true"}');
+  } catch (e) {
+    return null;
+  }
+})();
+const EXPECTED_XP = Number(__ENV.EXPECTED_XP);
 const VUS = Number(__ENV.VUS || 30);
 // NODES > 1: the requests are spread over that many different scenes of the same profile, and
 // every scene must pay exactly once (issue #22: parallel writes to different scenes must not
 // drop each other's progress or rewards).
-const NODES = Math.max(1, Number(__ENV.NODES || 1));
+const NODES = Number(__ENV.NODES || 1);
 const FIELDPREFIX = __ENV.FIELDPREFIX || '';
 
-// The exact field names of this attempt, from seed_capacity.php. Rebuilding them here would mean
-// guessing the question usage id, and a wrong name is accepted silently: the request succeeds,
-// nothing is graded, and the race then "passes" without ever having raced.
-const ANSWERFIELD = __ENV.ANSWERFIELD;
-const VALFIELD = __ENV.VALFIELD;
+// The field names of this attempt, from seed_capacity.php (FIELDPREFIX is the usage's "q<id>:").
+// Rebuilding them without it would mean guessing the question usage id, and a wrong name is
+// accepted silently: the request succeeds and nothing is graded - which the question-engine
+// oracle in teardown() now catches.
 const SUBMITFIELD = __ENV.SUBMITFIELD;
 const SEQFIELD = __ENV.SEQFIELD;
 
@@ -122,10 +137,54 @@ function ws(fn, params) {
 function readXp() {
   const response = ws('get_profile_state', { quizid: QUIZID });
   try {
-    return Number(JSON.parse(response.body).profile.xp);
+    return readable(JSON.parse(response.body).profile.xp);
   } catch (e) {
-    return -1;
+    return NaN;
   }
+}
+
+/**
+ * The slots the race answers.
+ *
+ * @returns {number[]} Slot numbers.
+ */
+function raceSlots() {
+  return NODES > 1 ? Array.from({ length: NODES }, (_, i) => i + 1) : [SLOT];
+}
+
+/**
+ * Read the question engine's state of every slot of the attempt, through Moodle's own quiz API.
+ *
+ * @returns {Object<number, Object>|null} State, mark and maximum by slot, or null when unreadable.
+ */
+function questionStates() {
+  const states = {};
+  for (let page = 0; page < 1000; page++) {
+    const response = http.post(WS, {
+      wstoken: VERIFYTOKEN,
+      wsfunction: 'mod_quiz_get_attempt_data',
+      moodlewsrestformat: 'json',
+      attemptid: ATTEMPTID,
+      page: page,
+    }, { tags: { endpoint: 'verify' } });
+    let body = null;
+    try {
+      body = JSON.parse(response.body);
+    } catch (e) {
+      return null;
+    }
+    if (!body || body.exception) {
+      return page === 0 ? null : states;
+    }
+    (body.questions || []).forEach((q) => {
+      // Reported during the attempt because seed_capacity.php shows correctness and marks then.
+      states[q.slot] = { state: q.state || q.stateclass, mark: q.mark, maxmark: q.maxmark };
+    });
+    if (!body.questions || body.questions.length === 0 || body.nextpage === -1) {
+      return states;
+    }
+  }
+  return states;
 }
 
 /**
@@ -134,40 +193,67 @@ function readXp() {
  * @returns {Object} The baseline XP, handed to the default function and teardown.
  */
 export function setup() {
-  if (!BASE_URL || !TOKEN || !QUIZID || !ATTEMPTID || !ANSWERFIELD || !SUBMITFIELD) {
+  if (!BASE_URL || !TOKEN || !VERIFYTOKEN || !QUIZID || !ATTEMPTID || !FIELDPREFIX || !SUBMITFIELD) {
     throw new Error(
-      'BASE_URL, TOKEN, QUIZID, ATTEMPTID und die Feldnamen muessen gesetzt sein ' +
+      'BASE_URL, TOKEN, VERIFYTOKEN, QUIZID, ATTEMPTID und die Feldnamen muessen gesetzt sein ' +
         '(siehe tests/load/seed_capacity.php).'
     );
   }
-  // The oracle must be able to fail (issue #19): an expected reward of zero or less would let a
-  // race that granted nothing - or broke - pass as "no over-grant".
-  if (!(EXPECTED_XP > 0)) {
-    throw new Error(`EXPECTED_XP muss positiv sein (gesetzt: ${__ENV.EXPECTED_XP}).`);
+  // The oracle must be able to fail (issue #19): every number it works with is checked here,
+  // so a missing or mistyped value stops the run instead of turning into 0 or NaN.
+  const whole = { EXPECTED_XP: EXPECTED_XP, VUS: VUS, NODES: NODES, SLOT: SLOT,
+    QUIZID: Number(QUIZID), ATTEMPTID: Number(ATTEMPTID) };
+  Object.keys(whole).forEach((name) => {
+    if (!Number.isInteger(whole[name]) || whole[name] <= 0) {
+      throw new Error(`${name} muss eine positive ganze Zahl sein (gesetzt: ${__ENV[name]}).`);
+    }
+  });
+  if (!ANSWERS || typeof ANSWERS !== 'object' || Array.isArray(ANSWERS) || Object.keys(ANSWERS).length === 0) {
+    throw new Error(`ANSWERS muss ein JSON-Objekt Eingabename -> Wert sein (gesetzt: ${__ENV.ANSWERS}).`);
+  }
+  if (VUS < NODES) {
+    throw new Error(`VUS (${VUS}) muss mindestens NODES (${NODES}) sein: jede Szene braucht einen Submit.`);
   }
   const baseline = readXp();
-  if (baseline < 0) {
+  if (Number.isNaN(baseline)) {
     throw new Error('Profilstand nicht lesbar - Token oder Quiz pruefen.');
   }
+  // A fresh fixture: no scene of the race may be answered already, or a race that granted
+  // nothing could "pass" on an earlier grant.
+  const states = questionStates();
+  if (!states) {
+    throw new Error('Fragezustaende nicht lesbar - VERIFYTOKEN pruefen.');
+  }
+  raceSlots().forEach((slot) => {
+    if (!(slot in states)) {
+      throw new Error(`Slot ${slot} gehoert nicht zum Versuch.`);
+    }
+    if (!unanswered(states[slot].state)) {
+      throw new Error(`Fixture nicht frisch: Slot ${slot} ist bereits "${states[slot].state}".`);
+    }
+  });
   return { baseline: baseline };
 }
 
 export default function () {
   const slot = NODES > 1 ? 1 + (exec.scenario.iterationInTest % NODES) : SLOT;
   const field = (suffix, single) => (NODES > 1 ? `${FIELDPREFIX}${slot}_${suffix}` : single);
-  const response = ws('submit_answer', {
-    attemptid: ATTEMPTID,
-    slot: slot,
-    'answers[0][name]': field('ans1', ANSWERFIELD),
-    'answers[0][value]': ANSWER,
-    // STACK grades only once the input has been confirmed, so the validation field goes with it.
-    'answers[1][name]': field('ans1_val', VALFIELD),
-    'answers[1][value]': ANSWER,
-    'answers[2][name]': field('-submit', SUBMITFIELD),
-    'answers[2][value]': '1',
-    'answers[3][name]': field(':sequencecheck', SEQFIELD),
-    'answers[3][value]': '1',
+  const named = (suffix) => (NODES > 1 ? `${FIELDPREFIX}${slot}_${suffix}` : `${FIELDPREFIX}${SLOT}_${suffix}`);
+  const body = { attemptid: ATTEMPTID, slot: slot };
+  let i = 0;
+  Object.keys(ANSWERS).forEach((input) => {
+    body[`answers[${i}][name]`] = named(input);
+    body[`answers[${i++}][value]`] = String(ANSWERS[input]);
+    // STACK grades an input only once it has been confirmed, so its validation field goes too
+    // (inputs without validation ignore it).
+    body[`answers[${i}][name]`] = named(`${input}_val`);
+    body[`answers[${i++}][value]`] = String(ANSWERS[input]);
   });
+  body[`answers[${i}][name]`] = field('-submit', SUBMITFIELD);
+  body[`answers[${i++}][value]`] = '1';
+  body[`answers[${i}][name]`] = field(':sequencecheck', SEQFIELD);
+  body[`answers[${i++}][value]`] = '1';
+  const response = ws('submit_answer', body);
 
   check(response, { 'Submit wurde beantwortet': (r) => r.status === 200 }, { kind: 'answered' });
 
@@ -203,5 +289,13 @@ export function teardown(data) {
   if (result !== 'ok') {
     throw new Error(`Race-Orakel: ${result} (Zuwachs ${gained} XP, erwartet genau ${EXPECTED_XP * NODES}, `
       + `${VUS} Submits auf ${NODES} Szene(n)).`);
+  }
+  // And the question engine must say the same: every scene graded right. XP alone could come
+  // from somewhere else; the attempt's question states cannot.
+  const states = questionStates();
+  const graded = gradedVerdict(states, raceSlots());
+  console.log(`Fragezustaende: ${JSON.stringify(states)}`);
+  if (graded !== 'ok') {
+    throw new Error(`Race-Orakel (Question Engine): ${graded}.`);
   }
 }

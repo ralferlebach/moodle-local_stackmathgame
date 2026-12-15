@@ -29,4 +29,28 @@ $observers = [
         'eventname' => '\core\event\course_reset_ended',
         'callback' => '\local_stackmathgame\observer::course_reset_ended',
     ],
+    [
+        'eventname' => '\mod_quiz\event\slot_created',
+        'callback' => '\local_stackmathgame\observer::quiz_structure_changed',
+    ],
+    [
+        'eventname' => '\mod_quiz\event\slot_deleted',
+        'callback' => '\local_stackmathgame\observer::quiz_structure_changed',
+    ],
+    [
+        'eventname' => '\mod_quiz\event\slot_moved',
+        'callback' => '\local_stackmathgame\observer::quiz_structure_changed',
+    ],
+    [
+        'eventname' => '\mod_quiz\event\slot_version_updated',
+        'callback' => '\local_stackmathgame\observer::quiz_structure_changed',
+    ],
+    [
+        'eventname' => '\mod_quiz\event\page_break_created',
+        'callback' => '\local_stackmathgame\observer::quiz_structure_changed',
+    ],
+    [
+        'eventname' => '\mod_quiz\event\page_break_deleted',
+        'callback' => '\local_stackmathgame\observer::quiz_structure_changed',
+    ],
 ];

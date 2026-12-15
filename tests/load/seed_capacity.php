@@ -86,6 +86,20 @@ if ($added === 0) {
     cli_error('No questions could be imported - check tests/fixtures/.');
 }
 \mod_quiz\quiz_settings::create($quizid)->get_grade_calculator()->recompute_quiz_sumgrades();
+// The race's question-engine oracle reads each question's state and mark through Moodle's quiz
+// API. During an attempt it reports them only when the quiz shows correctness and marks during
+// the attempt; otherwise every answered question reads "answersaved", right or wrong.
+// The mark is shown during the attempt for the same reason: under the game's behaviour a right
+// answer during an attempt is in state "complete", like any answered question, and only the mark
+// tells a full solve from a partial one.
+foreach (['reviewcorrectness', 'reviewmaxmarks', 'reviewmarks'] as $reviewfield) {
+    $DB->set_field(
+        'quiz',
+        $reviewfield,
+        (int)$quizrecord->{$reviewfield} | \mod_quiz\question\display_options::DURING,
+        ['id' => $quizid]
+    );
+}
 
 \local_stackmathgame\game\theme_manager::seed_default_theme();
 $config = \local_stackmathgame\game\quiz_configurator::ensure_default($cmid);
@@ -106,7 +120,7 @@ for ($s = 1; $s <= $nodes; $s++) {
     }
 }
 
-$username = 'smgrace' . $now;
+$username = 'smgrace' . $now . strtolower(random_string(4)); // Unique also for seeds in the same second.
 $password = 'Smg-Race-Pass!1';
 $student = \core_user::get_user(user_create_user((object) [
     'username'   => $username,
@@ -156,6 +170,32 @@ $token = external_generate_token(
     \context_system::instance()
 );
 
+// A second, separate service for the race's evidence: the question engine's own record of the
+// attempt, read through Moodle's quiz API rather than through the plugin under test (issue #19).
+$verifyservice = $DB->get_record('external_services', ['shortname' => 'smg_race_verify']);
+if (!$verifyservice) {
+    $verifyid = $DB->insert_record('external_services', (object)[
+        'name' => 'STACK Math Game race verification',
+        'shortname' => 'smg_race_verify',
+        'enabled' => 1,
+        'restrictedusers' => 0,
+        'downloadfiles' => 0,
+        'uploadfiles' => 0,
+        'timecreated' => $now,
+    ]);
+    $DB->insert_record('external_services_functions', (object)[
+        'externalserviceid' => $verifyid,
+        'functionname' => 'mod_quiz_get_attempt_data',
+    ]);
+    $verifyservice = $DB->get_record('external_services', ['id' => $verifyid], '*', MUST_EXIST);
+}
+$verifytoken = external_generate_token(
+    EXTERNAL_TOKEN_PERMANENT,
+    $verifyservice,
+    $student->id,
+    \context_system::instance()
+);
+
 echo "export BASE_URL='" . $CFG->wwwroot . "'\n";
 echo "export COURSEID='" . $course->id . "'\n";
 echo "export CMID='" . $cmid . "'\n";
@@ -172,3 +212,4 @@ echo "export NODES='" . $nodes . "'\n";
 // The field prefix of the attempt's usage; slot n's fields are <prefix><n>_ans1 and so on.
 echo "export FIELDPREFIX='" . substr($qa->get_qt_field_name('ans1'), 0, strpos($qa->get_qt_field_name('ans1'), ':') + 1) . "'\n";
 echo "export TOKEN='" . $token . "'\n";
+echo "export VERIFYTOKEN='" . $verifytoken . "'\n";

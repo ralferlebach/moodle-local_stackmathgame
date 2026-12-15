@@ -38,8 +38,16 @@ use local_stackmathgame\local\service\slot_config_schema;
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class stack_submit_test extends advanced_testcase {
-    /** The model answer of the test-3 fixture ("give an example of an odd function"). */
+    /** The model answer to the first part of the test-3 fixture ("give an example of an odd function"). */
     const CORRECT_ANSWER = 'x^3';
+
+    /**
+     * The model answers to all four parts of the test-3 fixture: only these solve the question.
+     *
+     * One right part of four is a quarter of the mark, not a solved scene (issue #19/#24: the
+     * question engine's own mark decides, weighted over every part).
+     */
+    const CORRECT_ALL = ['ans1' => 'x^3', 'ans2' => 'x^4', 'ans3' => '0', 'ans4' => 'true'];
 
     /** Syntactically valid but even, so it is graded wrong rather than rejected as unparseable. */
     const WRONG_ANSWER = 'x^2';
@@ -81,7 +89,7 @@ final class stack_submit_test extends advanced_testcase {
         // them out looks like a different problem: the CAS settings, maximalocal.mac (which
         // STACK's installer writes into $CFG->dataroot and the test dataroot never receives),
         // and a genuine connect to confirm the result.
-        if (!self::configure_cas()) {
+        if (!\local_stackmathgame\tests\game_quiz_testcase::configure_cas()) {
             $this->markTestSkipped(
                 'No working Maxima connection - STACK cannot grade, so these assertions would '
                     . 'test nothing. Run .github/stack-phpunit-init.php, or install maxima.'
@@ -139,57 +147,12 @@ final class stack_submit_test extends advanced_testcase {
     }
 
     /**
-     * Configure qtype_stack for this test run and report whether the CAS answers.
-     *
-     * stackmaxima_genuine_connect() is STACK's own healthcheck, so this stays correct if they
-     * change how a connection is verified. Configuration happens inside the test because
-     * resetAfterTest() rolls back anything the CI helper set before the run.
-     *
-     * @return bool True when STACK can reach Maxima.
-     */
-    private static function configure_cas(): bool {
-        global $CFG;
-
-        $maxima = trim((string)shell_exec('command -v maxima'));
-        if ($maxima === '') {
-            return false;
-        }
-        // STACK's CAS helpers are not autoloaded. Without this the class only ran when an earlier
-        // test in the same process had happened to load them, and a run of this file alone - or
-        // in another order - skipped every test as "no Maxima".
-        require_once($CFG->dirroot . '/question/type/stack/stack/cas/installhelper.class.php');
-
-        set_config('platform', 'linux', 'qtype_stack');
-        set_config('maximacommand', $maxima, 'qtype_stack');
-        set_config('maximaversion', 'default', 'qtype_stack');
-        set_config('casresultscache', 'db', 'qtype_stack');
-        set_config('casdebugging', '0', 'qtype_stack');
-        // The first call compiles STACK's library and is by far the slowest.
-        set_config('castimeout', '300', 'qtype_stack');
-        set_config('maximalibraries', '', 'qtype_stack');
-
-        try {
-            \stack_cas_configuration::create_maximalocal();
-            [, , $ok] = \stack_connection_helper::stackmaxima_genuine_connect();
-            return (bool)$ok;
-        } catch (\Throwable $e) {
-            return false;
-        }
-    }
-
-    /**
      * Start an attempt on the seeded quiz.
      *
      * @return \mod_quiz\quiz_attempt The attempt.
      */
     private function start_attempt(): \mod_quiz\quiz_attempt {
-        $quizobj = \mod_quiz\quiz_settings::create($this->quiz->id, $this->student->id);
-        $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
-        $quba->set_preferred_behaviour($quizobj->get_quiz()->preferredbehaviour);
-        $attempt = quiz_create_attempt($quizobj, 1, false, time(), false, $this->student->id);
-        quiz_start_new_attempt($quizobj, $quba, $attempt, 1, time());
-        quiz_attempt_save_started($quizobj, $quba, $attempt);
-        return \mod_quiz\quiz_attempt::create($attempt->id);
+        return \local_stackmathgame\tests\game_quiz_testcase::start_attempt_for((int)$this->quiz->id, (int)$this->student->id);
     }
 
     /**
@@ -245,6 +208,17 @@ final class stack_submit_test extends advanced_testcase {
     }
 
     /**
+     * The student's score and XP as stored.
+     *
+     * @return int[] Score and XP.
+     */
+    private function totals(): array {
+        global $DB;
+        $profile = $DB->get_record('local_stackmathgame_profile', ['userid' => $this->student->id]);
+        return $profile ? [(int)$profile->score, (int)$profile->xp] : [0, 0];
+    }
+
+    /**
      * Set the rewards on a slot's direction card.
      *
      * @param int $slot The slot.
@@ -268,13 +242,14 @@ final class stack_submit_test extends advanced_testcase {
         $this->set_rewards(1, 42, 17);
         $attemptobj = $this->start_attempt();
 
-        $result = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $result = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
 
         $this->assertTrue($result['processed']);
         $this->assertSame('processed', $result['status']);
         $this->assertFalse($result['requiresnativefallback']);
-        $this->assertSame(42, $result['scoredelta']);
-        $this->assertSame(17, $result['xpdelta']);
+        // The boolean part is graded already by the validating submission, so the reward can
+        // arrive in two steps; what counts is the scene's total, exactly once.
+        $this->assertSame([42, 17], $this->totals());
         $this->assertTrue($result['cannext']);
         $this->assertSame('gradedright', $result['outcome'], 'A correct answer must branch as gradedright.');
     }
@@ -307,11 +282,12 @@ final class stack_submit_test extends advanced_testcase {
         $this->set_rewards(1, 42, 17);
         $attemptobj = $this->start_attempt();
 
-        $first = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
-        $this->assertSame(42, $first['scoredelta']);
+        $first = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
+        $this->assertTrue($first['cannext']);
+        $this->assertSame([42, 17], $this->totals());
 
         $attemptobj = \mod_quiz\quiz_attempt::create((int)$attemptobj->get_attemptid());
-        $second = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $second = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
 
         $this->assertSame(0, $second['scoredelta'], 'A solved scene paid out twice.');
         $this->assertSame(0, $second['xpdelta'], 'A solved scene paid XP twice.');
@@ -332,9 +308,9 @@ final class stack_submit_test extends advanced_testcase {
 
         $this->submit_and_grade($attemptobj, 1, ['ans1' => self::WRONG_ANSWER]);
         $attemptobj = \mod_quiz\quiz_attempt::create((int)$attemptobj->get_attemptid());
-        $result = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $result = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
 
-        $this->assertSame(30, $result['scoredelta']);
+        $this->assertSame([30, 12], $this->totals());
         $this->assertTrue($result['cannext']);
     }
 
@@ -352,7 +328,7 @@ final class stack_submit_test extends advanced_testcase {
         $before = (string)$attemptobj->get_question_attempt(1)->get_state();
         $this->assertNotSame('', $before);
 
-        $result = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $result = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
         $this->assertNotSame('', $result['state']);
         $this->assertTrue($result['processed']);
         $this->assertTrue($result['cannext'], 'A correct answer did not register as solved.');
@@ -364,7 +340,7 @@ final class stack_submit_test extends advanced_testcase {
     public function test_input_names_are_reported(): void {
         $attemptobj = $this->start_attempt();
 
-        $result = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $result = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
 
         // The question's own inputs - this one has several - and nothing that is not an input.
         $this->assertContains('ans1', $result['inputnames']);
@@ -389,7 +365,7 @@ final class stack_submit_test extends advanced_testcase {
         $this->setUser($intruder);
 
         $this->expectException(\moodle_exception::class);
-        $this->submit($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $this->submit($attemptobj, 1, self::CORRECT_ALL);
     }
 
     /**
@@ -414,7 +390,7 @@ final class stack_submit_test extends advanced_testcase {
             ['mode' => slot_config_schema::BRANCH_MODE_END];
         flow_service::save_slot_config($this->cmid, $lastslot, $config);
 
-        $result = $this->submit_and_grade($attemptobj, $lastslot, ['ans1' => self::CORRECT_ANSWER]);
+        $result = $this->submit_and_grade($attemptobj, $lastslot, self::CORRECT_ALL);
 
         $this->assertContains($result['navigation']['action'], ['finish', 'stay']);
     }
@@ -429,12 +405,12 @@ final class stack_submit_test extends advanced_testcase {
         $this->set_rewards(1, 42, 17);
         $attemptobj = $this->start_attempt();
 
-        $first = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $first = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
         $this->assertTrue($first['firstsolve'], 'The solving submission did not report firstsolve.');
         $this->assertTrue($first['cannext']);
 
         $attemptobj = \mod_quiz\quiz_attempt::create((int)$attemptobj->get_attemptid());
-        $second = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $second = $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
 
         $this->assertFalse($second['firstsolve'], 'A repeat submission reported firstsolve again.');
         $this->assertTrue($second['cannext'], 'Navigation must stay available on a solved scene.');
@@ -497,7 +473,7 @@ final class stack_submit_test extends advanced_testcase {
      */
     public function test_fragment_of_an_owned_attempt_renders_and_names_its_inputs(): void {
         $attemptobj = $this->start_attempt();
-        $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+        $this->submit_and_grade($attemptobj, 1, self::CORRECT_ALL);
 
         $fragment = get_question_fragment::execute((int)$attemptobj->get_attemptid(), 1);
 
@@ -506,5 +482,37 @@ final class stack_submit_test extends advanced_testcase {
         $this->assertContains('ans1', $fragment['inputnames']);
         // STACK's language stamp is stored with every answer, but nobody types it.
         $this->assertNotContains('step_lang', $fragment['inputnames']);
+    }
+
+    /**
+     * One right part of a four-part question is partial credit: not solved, no full reward.
+     *
+     * The mark of the last graded tree alone used to count as the question's mark, so this
+     * paid the full reward and opened the next scene.
+     */
+    public function test_one_right_part_of_four_is_not_a_solve(): void {
+        global $DB;
+
+        $this->set_rewards(1, 40, 20);
+        $attemptobj = $this->start_attempt();
+
+        $result = $this->submit_and_grade($attemptobj, 1, ['ans1' => self::CORRECT_ANSWER]);
+
+        $this->assertTrue($result['processed']);
+        $this->assertFalse($result['cannext'], 'A quarter of the question opened the next scene.');
+        $this->assertFalse($result['firstsolve']);
+        $factor = \local_stackmathgame\local\service\profile_service::PARTIAL_FACTOR;
+        $profile = $DB->get_record('local_stackmathgame_profile', ['userid' => $this->student->id], '*', MUST_EXIST);
+        $this->assertSame((int)floor(40 * $factor), (int)$profile->score);
+        $this->assertSame((int)floor(20 * $factor), (int)$profile->xp);
+
+        // Completing the remaining parts solves it and pays the rest: the whole reward, once.
+        $fresh = \mod_quiz\quiz_attempt::create((int)$attemptobj->get_attemptid());
+        $done = $this->submit_and_grade($fresh, 1, self::CORRECT_ALL);
+        $this->assertTrue($done['cannext']);
+        $this->assertTrue($done['firstsolve']);
+        $profile = $DB->get_record('local_stackmathgame_profile', ['userid' => $this->student->id], '*', MUST_EXIST);
+        $this->assertSame(40, (int)$profile->score, 'The scene paid more or less than its reward in total.');
+        $this->assertSame(20, (int)$profile->xp);
     }
 }

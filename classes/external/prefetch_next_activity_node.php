@@ -82,7 +82,7 @@ class prefetch_next_activity_node extends \core_external\external_api {
         string $outcome = slot_config_schema::OUTCOME_DEFAULT,
         int $attemptid = 0
     ): array {
-        [, , $config, $profile, , $activity] = api::validate_activity_access($cmid, $modname, $instanceid);
+        [, , $config, $profile, , $activity, $running] = api::validate_activity_access($cmid, $modname, $instanceid);
         if (!api::activity_supports_question_flow($activity)) {
             $payload = self::end_payload();
             return array_merge(api::export_activity($activity), [
@@ -101,7 +101,7 @@ class prefetch_next_activity_node extends \core_external\external_api {
 
         $quizid = (int)$activity['quizid'];
         $progress = profile_service::decode_json_field($profile->progressjson ?? '{}');
-        $slotsprogress = profile_service::node_slots($progress, (int)$activity['cmid']);
+        $slotsprogress = profile_service::scene_slots($progress, (int)$activity['cmid']);
         $next = api::get_question_map_after_slot((int)$activity['cmid'], $quizid, $currentslot);
 
         $record = null;
@@ -155,14 +155,18 @@ class prefetch_next_activity_node extends \core_external\external_api {
             ];
         }
 
-        api::log_event(
-            $profile,
-            $quizid,
-            (int)$config->designid,
-            'prefetch_next_node',
-            'external.prefetch_next_activity_node',
-            ['currentslot' => $currentslot] + $payload
-        );
+        // A prefetch is a read. It is logged for a running game only: for one that is off or
+        // blocked, an existing profile must not collect events from it (issue #21, AK04).
+        if ($running) {
+            api::log_event(
+                $profile,
+                $quizid,
+                (int)$config->designid,
+                'prefetch_next_node',
+                'external.prefetch_next_activity_node',
+                ['currentslot' => $currentslot] + $payload
+            );
+        }
 
         // The branch configuration is consulted here, not only in submit_answer: "the next
         // unsolved slot in map order" would let a prefetch and a submit disagree about where the

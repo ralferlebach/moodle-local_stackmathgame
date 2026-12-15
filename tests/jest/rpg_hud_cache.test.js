@@ -40,6 +40,7 @@ function loadRpg() {
   return loadAmd('mode/rpg/amd/src/game.js', {
     'local_stackmathgame/game_core': GameCore,
     'core_filters/events': { notifyFilterContentUpdated: () => null },
+    'local_stackmathgame/companions': loadAmd('amd/src/companions.js', {}),
   }, { M, URL, Image: window.Image });
 }
 

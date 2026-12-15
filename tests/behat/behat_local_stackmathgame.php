@@ -425,6 +425,75 @@ class behat_local_stackmathgame extends behat_base {
     }
 
     /**
+     * Answer all four parts of STACK's "test3" question in the presented question, and wait for
+     * STACK's validation of each.
+     *
+     * Since 2026090258 a scene is solved only when the whole question is: the weighted mark of
+     * every part, not the last graded part. One right part of four is a partial answer, which is
+     * what the scenarios that typed only the first part were really sending.
+     *
+     * @When I answer every part of the presented question correctly
+     */
+    public function i_answer_every_part_correctly(): void {
+        $answers = ['ans1' => 'x^3', 'ans2' => 'x^4', 'ans3' => '0', 'ans4' => 'true'];
+        $page = $this->getSession()->getPage();
+        // The game builds its stage after the page has loaded (and again after a reload): wait for
+        // it, and for the presented question's fields, as a player does.
+        $scope = $this->spin(function () use ($page) {
+            if (!$page->find('css', 'body.smg-game-ready, body.smg-game-failed')) {
+                throw new \Exception('The game has not settled yet.');
+            }
+            foreach (['.smg-rpg-panel', '[data-smg-question-part]', '.que'] as $selector) {
+                foreach ($page->findAll('css', $selector) as $candidate) {
+                    if ($candidate->isVisible() && $candidate->find('css', "[name\$='_ans1']")) {
+                        return $candidate;
+                    }
+                }
+            }
+            throw new \Exception('No presented question.');
+        }, [], self::get_extended_timeout() * 2);
+        foreach ($answers as $input => $value) {
+            $field = $scope->find('css', "[name\$='_{$input}']");
+            if (!$field) {
+                throw new \Behat\Mink\Exception\ExpectationException("No field {$input}.", $this->getSession());
+            }
+            if ($field->getTagName() === 'select') {
+                $field->selectOption($value);
+            } else {
+                $field->setValue($value);
+            }
+            if ($input !== 'ans4') {
+                $this->wait_for_validation_of($input);
+            }
+        }
+    }
+
+    /**
+     * Wait until STACK has validated one input of the presented question.
+     *
+     * @param string $input The input name (ans1 ...).
+     */
+    protected function wait_for_validation_of(string $input): void {
+        $this->spin(function () use ($input) {
+            $state = $this->getSession()->evaluateScript(
+                "return (function() {
+                    var field = document.querySelector('.smg-rpg-panel [name\$=\"_{$input}\"]')
+                        || document.querySelector('[data-smg-question-part] [name\$=\"_{$input}\"]')
+                        || document.querySelector('.que [name\$=\"_{$input}\"]');
+                    var box = field ? document.getElementById(field.name + '_val') : null;
+                    if (!box) { return 'nobox'; }
+                    if (box.classList.contains('waiting') || box.classList.contains('loading')) { return 'busy'; }
+                    return box.textContent.trim() === '' ? 'empty' : 'done';
+                })();"
+            );
+            if ($state !== 'done') {
+                throw new \Exception('STACK has not validated ' . $input . ' yet (' . $state . ').');
+            }
+            return true;
+        }, [], self::get_extended_timeout() * 2);
+    }
+
+    /**
      * Check which question of the page the game presents.
      *
      * @Then the game presents slot :slot

@@ -1,0 +1,11 @@
+{
+  "world_enter": [
+    "Wilde Maschinen versperren den Weg. Löse die Aufgaben, um sie zu zähmen."
+  ],
+  "victory": [
+    "Gezähmt! Die Maschine schließt sich dir an."
+  ],
+  "defeat": [
+    "Noch nicht – versuche es noch einmal."
+  ]
+}

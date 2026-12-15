@@ -41,15 +41,13 @@ Feature: Several questions on one quiz page are presented as the server resolves
     And I am on the "Group Quiz" "mod_quiz > View" page logged in as "student1"
     And I press "Attempt quiz"
     Then the game presents slot 1
-    When I set the field with xpath "//div[@data-smg-question-part]//input[contains(@id, '_ans1')]" to "x^3"
-    And I wait until STACK has validated the answer
+    When I answer every part of the presented question correctly
     And I press "Check answer"
     And I click on "Next stage" "link"
     Then the game presents slot 2
     When I reload the page
     Then the game presents slot 2
-    When I set the field with xpath "//div[@data-smg-question-part]//input[contains(@id, '_ans1')]" to "x^3"
-    And I wait until STACK has validated the answer
+    When I answer every part of the presented question correctly
     And I press "Check answer"
     And I click on "Next stage" "link"
     Then the game presents slot 3

@@ -34,48 +34,32 @@ namespace local_stackmathgame\external;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class save_progress extends \core_external\external_api {
-    /** @var string Description of the delta parameters, which must be 0. */
-    const NOREWARD = 'Must be 0: rewards are paid by the server';
-
-    /** @var string Description of the client state parameters. */
-    const CLIENTJSON = 'Client state: a flat JSON object of plain values, stored under "client"';
-
     /**
-     * Describe input parameters.
+     * Describe input parameters: the quiz, then exactly the parameters of save_activity_progress.
      *
      * @return \core_external\external_function_parameters
      */
     public static function execute_parameters(): \core_external\external_function_parameters {
-        return new \core_external\external_function_parameters([
-            'quizid'            => new \core_external\external_value(PARAM_INT, 'Quiz id'),
-            'scoredelta'        => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'xpdelta'           => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'softcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'hardcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'progressjson'      => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
-            'flagsjson'         => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
-            'statsjson'         => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
-            'eventtype'         => new \core_external\external_value(
-                PARAM_ALPHANUMEXT,
-                'Logged event type',
-                VALUE_DEFAULT,
-                'progress_saved'
-            ),
-        ]);
+        return new \core_external\external_function_parameters(array_merge([
+            'quizid' => new \core_external\external_value(PARAM_INT, 'Quiz id'),
+        ], save_activity_progress::client_state_parameters()));
     }
 
     /**
-     * Execute the function.
+     * Save client state for the quiz with this instance ID.
      *
-     * @param int    $quizid            The quiz instance ID.
-     * @param int    $scoredelta        Score delta.
-     * @param int    $xpdelta           XP delta.
-     * @param int    $softcurrencydelta Soft currency delta.
-     * @param int    $hardcurrencydelta Hard currency delta.
-     * @param string $progressjson      Progress patch JSON.
-     * @param string $flagsjson         Flags patch JSON.
-     * @param string $statsjson         Stats patch JSON.
-     * @param string $eventtype         Event type string.
+     * Resolves the quiz to its course module and hands every other argument, unchanged, to
+     * save_activity_progress, which does all the checking.
+     *
+     * @param int $quizid The quiz instance ID.
+     * @param int $scoredelta Must be 0.
+     * @param int $xpdelta Must be 0.
+     * @param int $softcurrencydelta Must be 0.
+     * @param int $hardcurrencydelta Must be 0.
+     * @param string $progressjson Client progress state as JSON.
+     * @param string $flagsjson Client flags as JSON.
+     * @param string $statsjson Client statistics as JSON.
+     * @param string $eventtype The client event type to log.
      * @return array The updated profile state.
      */
     public static function execute(

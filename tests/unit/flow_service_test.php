@@ -253,15 +253,20 @@ final class flow_service_test extends advanced_testcase {
     public function test_removed_slot_leaves_no_orphan(): void {
         global $DB;
 
-        flow_service::get_slots($this->cmid);
+        question_map_service::ensure_for_cmid($this->cmid);
         $this->assertSame(3, $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $this->cmid]));
 
         $slots = $DB->get_records('quiz_slots', ['quizid' => $this->quiz->id], 'slot DESC', '*', 0, 1);
         $last = reset($slots);
         $DB->delete_records('quiz_slots', ['id' => $last->id]);
 
+        // The flow list shows the quiz as it is now, and reading it writes nothing (issue #27).
         $remaining = flow_service::get_slots($this->cmid);
         $this->assertCount(2, $remaining);
+        $this->assertSame(3, $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $this->cmid]));
+
+        // The explicit synchronisation - or the quiz's own change event - removes the orphan.
+        question_map_service::ensure_for_cmid($this->cmid);
         $this->assertSame(2, $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $this->cmid]));
     }
     /**
@@ -355,6 +360,37 @@ final class flow_service_test extends advanced_testcase {
         $this->assertCount(2, $structure);
         $this->assertSame('The forest', $structure[1]['heading']);
         $this->assertSame(2, $structure[1]['firstslot']);
+        // The first level must survive the second one being added (issue #9: a reference bug
+        // overwrote it, so slot 1 disappeared from the structure).
+        $this->assertSame('', $structure[0]['heading']);
+        $this->assertSame(1, $structure[0]['firstslot']);
+        $this->assertSame([[1]], array_values($structure[0]['pages']));
+        $this->assertSame([[2], [3]], array_values($structure[1]['pages']));
+    }
+
+    /**
+     * Three sections give three levels, each with exactly its own slots.
+     */
+    public function test_every_level_keeps_its_own_slots(): void {
+        global $DB;
+
+        foreach ([2 => 'The forest', 3 => 'The mountains'] as $firstslot => $heading) {
+            $DB->insert_record('quiz_sections', (object)[
+                'quizid' => $this->quiz->id,
+                'firstslot' => $firstslot,
+                'heading' => $heading,
+                'shufflequestions' => 0,
+            ]);
+        }
+
+        $structure = flow_service::get_structure($this->cmid);
+
+        $this->assertSame(['', 'The forest', 'The mountains'], array_column($structure, 'heading'));
+        $this->assertSame([1, 2, 3], array_column($structure, 'firstslot'));
+        $level = flow_service::level_for_slot($this->cmid, 3);
+        $this->assertSame('The mountains', $level['heading']);
+        $this->assertTrue($level['isfirst']);
+        $this->assertSame('', flow_service::level_for_slot($this->cmid, 1)['heading']);
     }
 
     /**

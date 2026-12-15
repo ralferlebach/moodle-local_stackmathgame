@@ -100,17 +100,21 @@ final class reward_logic_test extends advanced_testcase {
     }
 
     /**
-     * Improving from partial to full pays only the remainder is NOT the rule: it pays nothing.
+     * Improving from partial to full pays the remainder: a scene pays its reward once in total.
      *
-     * Stated explicitly because it is a deliberate choice rather than an oversight. Paying the
-     * difference would mean a player who deliberately answers partially first collects more in
-     * total than one who answers correctly straight away.
+     * A player who answers part of a question first and the rest later ends with exactly what one
+     * who answered everything at once gets - not one and a half rewards, which the earlier rule
+     * (full reward on top of the partial share) paid.
      */
-    public function test_partial_then_full_does_not_pay_again(): void {
-        $deltas = profile_service::calculate_submit_deltas('complete', 'complete', self::CONFIG, 1.0, 0.5);
+    public function test_partial_then_full_pays_the_remainder(): void {
+        $partial = profile_service::calculate_submit_deltas('complete', 'complete', self::CONFIG, 0.5, null);
+        $full = profile_service::calculate_submit_deltas('complete', 'complete', self::CONFIG, 1.0, 0.5);
+        $straight = profile_service::calculate_submit_deltas('todo', 'complete', self::CONFIG, 1.0, null);
 
-        $this->assertSame(42, $deltas['score'], 'Reaching a full mark for the first time pays the reward.');
-        $this->assertTrue($deltas['solved']);
+        $this->assertTrue($full['solved']);
+        $this->assertFalse($partial['solved']);
+        $this->assertSame($straight['score'], $partial['score'] + $full['score']);
+        $this->assertSame($straight['xp'], $partial['xp'] + $full['xp']);
     }
 
     /**

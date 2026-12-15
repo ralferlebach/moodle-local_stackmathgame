@@ -110,11 +110,10 @@ class shortcodes {
         if (!$label) {
             return null;
         }
-        $quizid = self::resolve_quizid_from_env($env);
-        if ($quizid) {
-            return profile_service::get_or_create((int)$USER->id, (int)$label->id, $quizid);
-        }
-        return profile_service::get_or_create((int)$USER->id, (int)$label->id);
+        // A shortcode is rendered whenever a page is viewed: it shows the player's profile, an
+        // empty one when there is none yet, and never creates one (issue #21) - profiles are
+        // created by playing a running game.
+        return profile_service::find_or_blank((int)$USER->id, (int)$label->id);
     }
 
     /**
@@ -132,7 +131,8 @@ class shortcodes {
             if ($cmid <= 0) {
                 return null;
             }
-            $config = quiz_configurator::ensure_default($cmid);
+            // Read, not created: viewing a page with a shortcode must not configure the quiz.
+            $config = quiz_configurator::get_plugin_config($cmid) ?? quiz_configurator::build_default($cmid);
             return theme_manager::get_theme((int)$config->designid);
         }
         if (!empty($args['design'])) {
@@ -390,6 +390,12 @@ class shortcodes {
         if (!$label) {
             return '';
         }
+        // The label must be one this course plays (issue #26): a label="..." naming another
+        // course's campaign would otherwise list that campaign's players here.
+        $played = ['courseid' => (int)$coursecontext->instanceid, 'labelid' => (int)$label->id];
+        if (!$DB->record_exists('local_stackmathgame', $played)) {
+            return '';
+        }
         $limit = min(20, max(1, (int)($args['limit'] ?? 10)));
 
         $where = 'p.labelid = :labelid';
@@ -397,13 +403,16 @@ class shortcodes {
         $join = '';
         $scope = get_config('local_stackmathgame', 'leaderboardscope') ?: self::LEADERBOARD_COURSE;
         if ($scope !== self::LEADERBOARD_CAMPAIGN) {
-            $groupid = 0;
             $course = get_course((int)$coursecontext->instanceid);
             $groupmode = (int)groups_get_course_groupmode($course);
+            $groupingid = (int)$course->defaultgroupingid;
             if ($context->contextlevel == CONTEXT_MODULE) {
                 $cm = get_coursemodule_from_id('', (int)$context->instanceid, 0, false, IGNORE_MISSING);
                 if ($cm) {
                     $groupmode = (int)groups_get_activity_groupmode($cm, $course);
+                    // The activity's grouping decides which groups count, as it does for the
+                    // activity itself.
+                    $groupingid = (int)$cm->groupingid;
                 }
             }
             $restrictgroups = $groupmode === SEPARATEGROUPS
@@ -412,7 +421,7 @@ class shortcodes {
             $join = "JOIN ({$enrolsql}) e ON e.id = p.userid";
             $params += $enrolparams;
             if ($restrictgroups) {
-                $groups = array_keys(groups_get_all_groups((int)$course->id, (int)$USER->id));
+                $groups = array_keys(groups_get_all_groups((int)$course->id, (int)$USER->id, $groupingid));
                 if (!$groups) {
                     // In no group: the viewer sees themselves only.
                     $where .= ' AND p.userid = :viewer';

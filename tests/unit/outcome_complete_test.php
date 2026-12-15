@@ -71,6 +71,13 @@ final class outcome_complete_test extends advanced_testcase {
             $question = $questiongenerator->create_question('essay', 'plain', ['category' => $category->id]);
             quiz_add_quiz_question($question->id, $this->quiz);
         }
+        // A STACK question on its own last page: without one the game is not playable and the
+        // server refuses every answer (issue #21). It is never answered here.
+        if (!\local_stackmathgame\tests\game_quiz_testcase::configure_cas()) {
+            $this->markTestSkipped('No working Maxima connection for the STACK question.');
+        }
+        $stack = $questiongenerator->create_question('stack', 'test3', ['category' => $category->id]);
+        quiz_add_quiz_question($stack->id, $this->quiz);
         \mod_quiz\quiz_settings::create($this->quiz->id)->get_grade_calculator()->recompute_quiz_sumgrades();
         $this->quiz = $DB->get_record('quiz', ['id' => $this->quiz->id], '*', MUST_EXIST);
 
@@ -88,13 +95,7 @@ final class outcome_complete_test extends advanced_testcase {
      * @return \mod_quiz\quiz_attempt The attempt.
      */
     private function start_attempt(): \mod_quiz\quiz_attempt {
-        $quizobj = \mod_quiz\quiz_settings::create($this->quiz->id, $this->student->id);
-        $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
-        $quba->set_preferred_behaviour($quizobj->get_quiz()->preferredbehaviour);
-        $attempt = quiz_create_attempt($quizobj, 1, false, time(), false, $this->student->id);
-        quiz_start_new_attempt($quizobj, $quba, $attempt, 1, time());
-        quiz_attempt_save_started($quizobj, $quba, $attempt);
-        return \mod_quiz\quiz_attempt::create($attempt->id);
+        return \local_stackmathgame\tests\game_quiz_testcase::start_attempt_for((int)$this->quiz->id, (int)$this->student->id);
     }
 
     /**

@@ -88,11 +88,16 @@ final class progress_scope_test extends game_quiz_testcase {
      * @return \mod_quiz\quiz_attempt The attempt.
      */
     private function start(array $quiz): \mod_quiz\quiz_attempt {
+        global $DB;
+
         $quizobj = \mod_quiz\quiz_settings::create($quiz['quizid'], (int)$this->student->id);
         $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
         $quba->set_preferred_behaviour('immediatefeedback');
-        $attempt = quiz_create_attempt($quizobj, 1, false, time(), false, (int)$this->student->id);
-        quiz_start_new_attempt($quizobj, $quba, $attempt, 1, time());
+        $number = 1 + $DB->count_records('quiz_attempts', ['quiz' => $quiz['quizid'], 'userid' => $this->student->id]);
+        // A new attempt is opened only once the earlier one is over, as in the quiz itself.
+        $DB->set_field('quiz_attempts', 'state', 'finished', ['quiz' => $quiz['quizid'], 'userid' => $this->student->id]);
+        $attempt = quiz_create_attempt($quizobj, $number, false, time(), false, (int)$this->student->id);
+        quiz_start_new_attempt($quizobj, $quba, $attempt, $number, time());
         quiz_attempt_save_started($quizobj, $quba, $attempt);
         return \mod_quiz\quiz_attempt::create($attempt->id);
     }
@@ -203,5 +208,63 @@ final class progress_scope_test extends game_quiz_testcase {
         $this->assertSame(40, (int)$profile->score);
         $this->assertSame([1 => true, 2 => true], profile_service::solved_slots($profile, $this->a['cmid']));
         $this->assertSame([1 => true, 3 => true], profile_service::solved_slots($profile, $this->b['cmid']));
+    }
+
+    /**
+     * Swap the questions of two slots of a quiz, as a teacher reordering it does.
+     *
+     * @param int $quizid The quiz.
+     * @param int $one A slot.
+     * @param int $two Another slot.
+     */
+    private function swap_questions(int $quizid, int $one, int $two): void {
+        global $DB;
+
+        $refs = [];
+        foreach ([$one, $two] as $slot) {
+            $slotid = (int)$DB->get_field('quiz_slots', 'id', ['quizid' => $quizid, 'slot' => $slot]);
+            $refs[$slot] = $DB->get_record(
+                'question_references',
+                ['itemid' => $slotid, 'component' => 'mod_quiz', 'questionarea' => 'slot'],
+                '*',
+                MUST_EXIST
+            );
+        }
+        $DB->set_field('question_references', 'questionbankentryid', $refs[$two]->questionbankentryid, ['id' => $refs[$one]->id]);
+        $DB->set_field('question_references', 'questionbankentryid', $refs[$one]->questionbankentryid, ['id' => $refs[$two]->id]);
+        \local_stackmathgame\local\service\question_map_service::reset_request_cache();
+    }
+
+    /**
+     * A slot that now holds another question does not carry the old question's solve (#22, AK03).
+     *
+     * Progress is kept by slot; each entry remembers the question it was earned for. After a
+     * reorder, slot 1 holds a question the player never answered, so it is not solved, pays its
+     * reward when solved, and does not open what follows it.
+     */
+    public function test_a_reordered_slot_does_not_inherit_a_solve(): void {
+        $config = flow_service::get_slot_config($this->a['cmid'], 1);
+        $config['rewards']['score'] = 25;
+        $this->assertSame([], flow_service::save_slot_config($this->a['cmid'], 1, $config));
+        $first = $this->answer($this->start($this->a), 1, 'frog');
+        $this->assertTrue($first['firstsolve']);
+        $this->assertTrue(profile_service::is_slot_solved($this->profile(), 1, $this->a['cmid']));
+
+        $this->swap_questions($this->a['quizid'], 1, 2);
+
+        $this->assertFalse(
+            profile_service::is_slot_solved($this->profile(), 1, $this->a['cmid']),
+            'Slot 1 inherited the solve of the question that moved away.'
+        );
+        $this->assertSame([], profile_service::solved_slots($this->profile(), $this->a['cmid']));
+
+        // A new attempt has the new layout; solving slot 1 there is a first solve again.
+        $again = $this->answer($this->start($this->a), 1, 'frog');
+        $this->assertTrue($again['firstsolve'], 'The new question in slot 1 was treated as already solved.');
+        $entry = profile_service::scene_slots(
+            json_decode($this->profile()->progressjson, true),
+            $this->a['cmid']
+        )['1'];
+        $this->assertSame(1, (int)$entry['replaced']['solved'], 'The replaced entry left no trace.');
     }
 }

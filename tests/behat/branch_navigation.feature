@@ -45,8 +45,7 @@ Feature: Branch navigation works for every branching mode
   Scenario: The default linear branching offers a way to the next scene
     Given I am on the "Game Quiz" "mod_quiz > View" page logged in as "student1"
     And I press "Attempt quiz"
-    When I set the field with xpath "//input[contains(@id, '_ans1')]" to "x^3"
-    And I wait until STACK has validated the answer
+    When I answer every part of the presented question correctly
     And I press "Check answer"
     Then I should see "Next scene"
 
@@ -55,8 +54,7 @@ Feature: Branch navigation works for every branching mode
     And I am on the "Game Quiz" "mod_quiz > View" page logged in as "student1"
     And I press "Attempt quiz"
     When I follow the game navigation to slot 3
-    And I set the field with xpath "//input[contains(@id, '_ans1')]" to "x^3"
-    And I wait until STACK has validated the answer
+    And I answer every part of the presented question correctly
     And I press "Check answer"
     Then I should see "Finish the run"
 
@@ -64,8 +62,7 @@ Feature: Branch navigation works for every branching mode
     Given slot 1 of quiz "Game Quiz" branches to slot 3 on "gradedright"
     And I am on the "Game Quiz" "mod_quiz > View" page logged in as "student1"
     And I press "Attempt quiz"
-    When I set the field with xpath "//input[contains(@id, '_ans1')]" to "x^3"
-    And I wait until STACK has validated the answer
+    When I answer every part of the presented question correctly
     And I press "Check answer"
     And I click on "Next scene" "link"
     Then the game presents slot 3

@@ -22,8 +22,9 @@ verified is marked as such.
 | 4.5 / Boost | 1280 px | editing teacher | yes | yes | yes | Playwright `game-settings-ui.spec.js`; Behat `quiz_game_settings.feature` |
 | 4.5 / Boost | 1280 px | student | absent | absent | – | Playwright `game-settings-ui.spec.js` |
 | 4.5 / Boost | 390 px | manager | yes (inside "More") | – | – | Playwright `game-settings-ui.spec.js` (390 px case) |
-| 5.0 / Boost | any | any | not verified in a browser | not verified | not verified | PHPUnit only (CI matrix) |
-| 5.2 / Boost | any | any | not verified in a browser | not verified | not verified | PHPUnit only (CI matrix) |
+| 4.5 / Boost | 1366 / 390 px | manager, editing teacher, student | yes / yes / absent (mouse and keyboard) | – | – | Playwright `menu-check.spec.js` (one-off, `PW-45-menu-multifield`, 15.12.2026) |
+| 5.0 / Boost | 1366 / 390 px | manager, editing teacher, student | yes / yes / absent (mouse and keyboard) | – | – | Playwright `menu-check.spec.js` (one-off, `PW-50-menu-check`) and `game-settings-ui.spec.js` (7 cases, `PW-50-menu-settings`), 15.12.2026, MariaDB |
+| 5.2 / Boost | any | any | not verified in a browser (no 5.2 site in the local environment) | not verified | not verified | PHPUnit only (CI matrix) |
 | Classic theme | any | any | not verified | not verified | not verified | – |
 
 ## How to check by hand

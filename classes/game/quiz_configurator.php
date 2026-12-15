@@ -90,6 +90,26 @@ class quiz_configurator {
     }
 
     /**
+     * Whether the game really runs on an activity: switched on, and nothing blocks it.
+     *
+     * One definition for every path that may store or pay something (issue #21, AK04): the attempt
+     * page starts the game only under these conditions, so a web service that stored progress,
+     * logged an event or created a profile when they do not hold would act for a game no player
+     * can see - an activity switched on but missing its design or behaviour, say.
+     *
+     * @param int $cmid The course-module ID.
+     * @param \stdClass|null $config The stored configuration, when the caller has it already.
+     * @return bool True when the game is switched on and every prerequisite holds.
+     */
+    public static function is_running(int $cmid, ?\stdClass $config = null): bool {
+        $config = $config ?? self::get_plugin_config($cmid);
+        if (!$config || empty($config->enabled)) {
+            return false;
+        }
+        return \local_stackmathgame\local\service\prerequisite_checker::is_playable($cmid);
+    }
+
+    /**
      * Ensure a default configuration row exists for the given course-module.
      *
      * @param int $cmid The course-module ID.

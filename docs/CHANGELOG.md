@@ -1,5 +1,79 @@
 # Changelog
 
+## 2026090258
+
+Re-audit of 14 December 2026 on `d909bd54` (issues #1, #3-#5, #7-#9, #13-#16, #18-#30).
+
+### CI on d909bd54
+- `classes/game/mechanic_registry.php` removed (declared in `db/removed_files.txt`); PHPCS blank
+  line in `prefetch_next_node.php`; the bootstrap promise resolves to "ready" (ESLint
+  `promise/always-return`); trailing blank line in `flow_editor.feature`; the two save services
+  share one parameter definition (phpcpd clone); Jest lockfile updated (`cross-spawn` 7.1.2,
+  `ws` 8.23.2: no high/critical finding left, 18 moderate in Jest 29's `glob` chain, dev-only).
+- Moodle 5.0/5.2: a restored or duplicated quiz lost its direction cards (the question mapping of
+  a restore can point at copies the restored slots do not use); cards are now bound to the
+  restored slots before the map is synchronised. A damaged design-package entry no longer raises
+  a PHP warning on PHP 8.4. `process_finish()` is replaced by `process_submit()` where available.
+- Behat: switching the game off is tested in a real browser (an advcheckbox cannot be unticked by
+  the browserless driver) and checks that neither the early frame nor a started game remains. The
+  navigation and quest scenarios answer all four parts of STACK's `test3` question (they answered
+  one and relied on the multi-part defect below).
+
+### Rewards and authoritative state
+- **#5/#19/#24 (defect found by the new k6 oracle)** A multi-part STACK question counted as solved
+  when the last graded part was right: one right part of four paid the full reward and opened the
+  next scene. The mark is now the weighted sum of every part's latest raw mark. A scene pays its
+  reward once in total: partial credit first and the full mark later pays the remainder.
+- **#21** Empty strings and lists are refused as client state; the stored client namespace is
+  capped across patches (32 entries, 4 KB), checked under the profile lock. Every path that stores
+  or pays - submit, fragment, the save services, profile creation, prefetch logging, shortcodes -
+  requires a game that is switched on *and* playable (`quiz_configurator::is_running()`); shortcodes
+  never create profiles or configurations.
+- **#22** Migration: old quiz-less entries are attributed only with a single candidate quiz; the
+  "last quiz played" guess is gone, and upgrade 2026090258 withdraws entries the earlier step
+  guessed (kept under `legacyslots`, traced in `progressjson.migrations`). Reset/delete changes
+  progress with a read-modify-write under the profile lock (a parallel submit on another quiz is
+  no longer overwritten - 196 of 500 scenes were lost before, 0 now). Concurrent first requests
+  create exactly one profile. A scene remembers the question it was earned for (`qbe`): after a
+  reorder or replacement, the slot starts afresh.
+- **#24** Stash grants are once-only per scene with a ledger in the profile written in the same
+  transaction as the grant; a failed grant is owed and retried by the ad-hoc task
+  `retry_stash_grant` (5 tries); concurrent grants of one item are serialised; a foreign or
+  deleted item is refused, not replaced by a local item.
+- **#19** The k6 oracle accepts only finite whole numbers, reads `null`/empty as unreadable, checks
+  the fixture is fresh, and requires every scene to be graded with the full mark by Moodle's own
+  quiz API (separate token). Negative runs exit 107.
+
+### Read/write boundary and lifecycle
+- **#27** Read paths compute the question map (`question_map_service::view()`) instead of writing
+  it; the stored map is written by the explicit synchronisation, saving a card, quiz structure
+  events (slot created/deleted/moved/version, page breaks) and the answer submission.
+- **#9** A quiz with several section headings lost the slots of its first level (reference bug in
+  `flow_service::get_structure()`); the RPG arrow names the next level; group and level shown as
+  the page opens.
+- **#20** A slow but successful start no longer flashes the native question: once the engine
+  runs it takes the early frame over from the stylesheet's 8-second reveal
+  (`smg-game-booting`) and keeps its own limit (30 s); past it, it gives way to the standard view
+  once, and a mode arriving later does not take the page back.
+- **#1** The flow overview numbered quiz pages from 0; it now shows them as the quiz editor does.
+
+### Authoring and data protection
+- **#26** The leaderboard shows a label only where the course plays it, and counts only the groups
+  of the activity's grouping.
+- **#8** Label-creation rights withdrawn by the 2026090253 upgrade are recorded and listed on the
+  plugin's settings page, so a deliberate grant can be given again.
+- **#25** Package entries are read as bounded streams that stop one byte past the declared size;
+  the encounters and sprite strips of a design survive Studio export and re-import byte for byte.
+
+### New: machine friends (#30)
+- Declarative encounters in a design's `mechanics.json`: machines with roles and sprite
+  sequences (idle, action, reaction, tamed, companion), hero states, companion limit 3/5/7, gear
+  stages and worlds; validated on import (`encounter_schema`). The RPG mode shows the scene's
+  machine, tames it on the server-confirmed first solve, lets the last n tamed encounters follow
+  the hero, changes the hero's stage and the world per level. A synthetic placeholder design
+  (`tests/fixtures/designs/rpg_industry`) carries the structure; the commissioned artwork is
+  imported through the Studio.
+
 ## 2026090257
 
 Folgeaudit of 2 November and the re-audit against the review checklists of 3 November 2026

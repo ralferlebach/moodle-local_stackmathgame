@@ -120,6 +120,13 @@ define([], function() {
         if (navigation.label) {
             element.textContent = navigation.label;
         }
+        // The way into a new level names it (issue #9): the quiz's section heading is the level.
+        if (navigation.entersLevel && navigation.levelHeading) {
+            element.textContent = M.util.get_string('nextlevel', 'local_stackmathgame', navigation.levelHeading);
+            element.setAttribute('data-smg-level', navigation.levelHeading);
+        } else {
+            element.removeAttribute('data-smg-level');
+        }
         // The end of a run is a different act from continuing, and a mode may want to style it
         // differently without having to work out which case it is in.
         element.classList.toggle('smg-nav-finish', navigation.isEnd);
@@ -191,6 +198,27 @@ define([], function() {
         element.textContent = String(template || '{done} / {total}')
             .replace('{done}', String(current))
             .replace('{total}', String(navigation.groupTotal));
+    }
+
+    /**
+     * The group the page presents as it opens, in the shape applyGroupProgress() reads.
+     *
+     * From the server (config.group, issue #9): the stage counter is shown before the first
+     * answer, not only after one.
+     *
+     * @param {Object} config The engine configuration.
+     * @returns {Object|null} groupMode, groupTotal, groupDone - or null without a group.
+     */
+    function groupAtLoad(config) {
+        var group = config && config.group;
+        if (!group || !group.mode) {
+            return null;
+        }
+        return {
+            groupMode: String(group.mode),
+            groupTotal: Number(group.total || 0),
+            groupDone: Number(group.done || 0)
+        };
     }
 
     /**
@@ -401,6 +429,7 @@ define([], function() {
         defaultConfig: defaultConfig,
         navigationFrom: navigationFrom,
         applyGroupProgress: applyGroupProgress,
+        groupAtLoad: groupAtLoad,
         applyNavigation: applyNavigation,
         escapeHtml: escapeHtml,
         assetUrl: assetUrl

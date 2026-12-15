@@ -27,7 +27,9 @@
 
 const { loadAmd } = require('./amd_loader');
 
-const GameCore = loadAmd('amd/src/game_core.js', {});
+// M.util.get_string answers with "key:argument", so a test can see which string was used.
+const M = { util: { get_string: (key, component, a) => `${key}:${a === undefined ? '' : a}` } };
+const GameCore = loadAmd('amd/src/game_core.js', {}, { M });
 
 describe('navigationFrom', () => {
   test('reads a continue decision from the server payload', () => {
@@ -292,5 +294,38 @@ describe('tertiary navigation injection (Moodle 5.1 dropdown)', () => {
   test('neither present is reported rather than guessed at', () => {
     document.body.innerHTML = '<div class="tertiary-navigation"></div>';
     expect(targetFor(document)).toBe('none');
+  });
+});
+
+describe('levels and groups as the page opens (issue #9)', () => {
+  test('the way into a new level names it', () => {
+    const link = document.createElement('a');
+    GameCore.applyNavigation(link, GameCore.navigationFrom({ navigation: {
+      action: 'continue', url: 'attempt.php?page=3', enterslevel: true, levelheading: 'The Mountains',
+    } }));
+    expect(link.textContent).toBe('nextlevel:The Mountains');
+    expect(link.getAttribute('data-smg-level')).toBe('The Mountains');
+  });
+
+  test('a way on inside the level carries no level mark', () => {
+    const link = document.createElement('a');
+    link.setAttribute('data-smg-level', 'stale');
+    GameCore.applyNavigation(link, GameCore.navigationFrom({ navigation: { action: 'continue', url: 'x' } }));
+    expect(link.hasAttribute('data-smg-level')).toBe(false);
+  });
+
+  test('groupAtLoad reads the server group, and nothing without one', () => {
+    expect(GameCore.groupAtLoad({ group: { mode: 'quest', total: 3, done: 1 } }))
+      .toEqual({ groupMode: 'quest', groupTotal: 3, groupDone: 1 });
+    expect(GameCore.groupAtLoad({})).toBeNull();
+    expect(GameCore.groupAtLoad(null)).toBeNull();
+  });
+
+  test('stage 2 of 3 is shown before any answer', () => {
+    const el = document.createElement('div');
+    GameCore.applyGroupProgress(el, GameCore.groupAtLoad({ group: { mode: 'quest', total: 3, done: 1 } }),
+      'Stage {done} of {total}');
+    expect(el.textContent).toBe('Stage 2 of 3');
+    expect(el.classList.contains('d-none')).toBe(false);
   });
 });

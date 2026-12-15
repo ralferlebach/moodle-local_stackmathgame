@@ -142,6 +142,7 @@ function startEngine(options = {}) {
       reload,
     },
     setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (id) => clearTimeout(id),
     console: { warn: () => null, error: () => null, log: () => null },
   };
   const onAnswer = options.onAnswer || jest.fn();
@@ -174,7 +175,13 @@ function startEngine(options = {}) {
     fetch: fetchStub,
     DOMParser: window.DOMParser,
     URLSearchParams,
-    require: (names, callback, errback) => (options.requireFails ? errback(new Error('no such mode')) : callback(mode)),
+    require: (names, callback, errback) => {
+      if (options.requireFails) {
+        return errback(new Error('no such mode'));
+      }
+      // A mode script that arrives late (issue #20: slow network or server).
+      return options.requireDelay ? setTimeout(() => callback(mode), options.requireDelay) : callback(mode);
+    },
   });
   if (typeof engine.check !== 'function') {
     // The release before the re-audit had no promise-returning check; drive it through the button.
@@ -237,6 +244,7 @@ describe('the check under failure (re-audit N03)', () => {
     const rpg = loadAmd('mode/rpg/amd/src/game.js', {
       'local_stackmathgame/game_core': GameCore,
       'core_filters/events': { notifyFilterContentUpdated: () => null },
+      'local_stackmathgame/companions': loadAmd('amd/src/companions.js', {}),
     }, { M, URL, Image: window.Image });
     page(questionHtml(1, { ans1: '' }));
     const h = startEngine({
@@ -801,6 +809,36 @@ describe('the early game frame (issue #20)', () => {
     await settle();
     expect(document.body.classList.contains('smg-game-failed')).toBe(true);
     expect(document.body.classList.contains('smg-game-pending')).toBe(false);
+  });
+
+  test('a slow but successful start holds the frame and then shows the stage, never the native view', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const h = startEngine({ requireDelay: 120 });
+    const started = h.engine.init({ quizid: 3, activeslot: 1, bootlimit: 2000 });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    // The engine runs: the timed CSS reveal is stopped, the frame stays.
+    expect(document.body.classList.contains('smg-game-booting')).toBe(true);
+    expect(document.body.classList.contains('smg-game-pending')).toBe(true);
+    expect(document.body.classList.contains('smg-game-failed')).toBe(false);
+    expect(await started).toBe('ready');
+    expect(document.body.classList.contains('smg-game-ready')).toBe(true);
+    expect(document.body.classList.contains('smg-game-booting')).toBe(false);
+  });
+
+  test('past its own limit the engine gives way once, and a mode arriving later does not take over', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const h = startEngine({ requireDelay: 150 });
+    const started = h.engine.init({ quizid: 3, activeslot: 1, bootlimit: 40 });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(document.body.classList.contains('smg-game-failed')).toBe(true);
+    expect(document.getElementById('smg-early-status').textContent).toBe('gamefailed');
+    expect(await started).toBe('failed');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(h.mode.init).not.toHaveBeenCalled();
+    expect(document.body.classList.contains('smg-game-ready')).toBe(false);
+    expect(document.body.classList.contains('smg-game-failed')).toBe(true);
   });
 
   test('gives way at once when the page has no quiz', async () => {

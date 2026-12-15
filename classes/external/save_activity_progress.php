@@ -52,24 +52,41 @@ class save_activity_progress extends \core_external\external_api {
      * @return \core_external\external_function_parameters
      */
     public static function execute_parameters(): \core_external\external_function_parameters {
-        return new \core_external\external_function_parameters([
+        return new \core_external\external_function_parameters(array_merge([
             'cmid' => new \core_external\external_value(PARAM_INT, 'Course-module id'),
             'modname' => new \core_external\external_value(PARAM_PLUGIN, 'Activity module name', VALUE_DEFAULT, 'quiz'),
             'instanceid' => new \core_external\external_value(PARAM_INT, 'Activity instance id', VALUE_DEFAULT, 0),
-            'scoredelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'xpdelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'softcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'hardcurrencydelta' => new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0),
-            'progressjson' => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
-            'flagsjson' => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
-            'statsjson' => new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}'),
+        ], self::client_state_parameters()));
+    }
+
+    /**
+     * The parameters both save functions share: the reward deltas, the client state and the event.
+     *
+     * Defined once so the quiz-keyed wrapper (save_progress) cannot drift from this function - it
+     * passes every one of them straight through.
+     *
+     * @return \core_external\external_value[] The parameter definitions by name.
+     */
+    public static function client_state_parameters(): array {
+        $delta = fn(): \core_external\external_value =>
+            new \core_external\external_value(PARAM_INT, self::NOREWARD, VALUE_DEFAULT, 0);
+        $json = fn(): \core_external\external_value =>
+            new \core_external\external_value(PARAM_RAW, self::CLIENTJSON, VALUE_DEFAULT, '{}');
+        return [
+            'scoredelta' => $delta(),
+            'xpdelta' => $delta(),
+            'softcurrencydelta' => $delta(),
+            'hardcurrencydelta' => $delta(),
+            'progressjson' => $json(),
+            'flagsjson' => $json(),
+            'statsjson' => $json(),
             'eventtype' => new \core_external\external_value(
                 PARAM_ALPHANUMEXT,
                 'Logged event type',
                 VALUE_DEFAULT,
                 'progress_saved'
             ),
-        ]);
+        ];
     }
 
     /**

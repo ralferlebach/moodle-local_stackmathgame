@@ -10,7 +10,10 @@
  *
  * Fallbacks, so the page can never stay unusable:
  *  - without JavaScript nothing here applies: every rule requires body.jsenabled;
- *  - if the engine never answers, the reveal animation shows the native page after 8 seconds.
+ *  - if no engine runs, the reveal animation shows the native page after 8 seconds;
+ *  - a running engine marks the body "smg-game-booting" before that, which stops the timed reveal:
+ *    it keeps its own, longer limit and settles the page once, so a slow but successful start
+ *    shows the stage without the native question flashing up in between.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
@@ -89,8 +92,23 @@ body.jsenabled.smg-game-pending.smg-mode-wisewizzard #responseform::before {
     background: radial-gradient(ellipse at 50% 30%, #4b3b6e 0%, #1c1430 72%);
 }
 
+body.jsenabled.smg-game-pending.smg-game-booting #responseform .que,
+body.jsenabled.smg-game-pending.smg-game-booting #responseform .submitbtns,
+body.jsenabled.smg-game-pending.smg-game-booting #mod_quiz_navblock .qn_buttons,
+body.jsenabled.smg-game-pending.smg-game-booting #responseform::before {
+    animation: none;
+}
+
+body.jsenabled.smg-game-pending.smg-game-booting #responseform::after {
+    animation: smg-frame-pulse 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
     body.jsenabled.smg-game-pending #responseform::after {
         animation: smg-frame-out 0s 8s forwards;
+    }
+
+    body.jsenabled.smg-game-pending.smg-game-booting #responseform::after {
+        animation: none;
     }
 }

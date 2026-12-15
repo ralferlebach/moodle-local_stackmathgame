@@ -246,10 +246,16 @@ class submit_answer extends \core_external\external_api {
                 $progress         = \local_stackmathgame\local\service\profile_service::decode_json_field(
                     $profile->progressjson ?? '{}'
                 );
-                $slots            = \local_stackmathgame\local\service\profile_service::node_slots(
+                // Only the entry earned for the question now in this slot counts (issue #22).
+                $slots            = \local_stackmathgame\local\service\profile_service::scene_slots(
                     $progress,
                     (int)$cm->id
                 );
+                $rawslots         = \local_stackmathgame\local\service\profile_service::node_slots(
+                    $progress,
+                    (int)$cm->id
+                );
+                $qbe = (int)($qa->get_question(false)->questionbankentryid ?? 0);
                 $slotkey          = (string)$slot;
                 $previousattempts = 0;
                 if (isset($slots[$slotkey]) && is_array($slots[$slotkey])) {
@@ -268,7 +274,27 @@ class submit_answer extends \core_external\external_api {
                     'attempts'      => $previousattempts + 1,
                     'solved'        => $cannext ? 1 : 0,
                     'lastsubmitted' => time(),
+                    // The question this scene's progress belongs to; scene_slots() compares it.
+                    'qbe'           => $qbe,
                 ];
+                if ($firstsolve) {
+                    // When the scene was solved, for the order companions join the hero in
+                    // (issue #30): set once, on the first solve, and never moved by repeats.
+                    $slotpayload['solvedat'] = time();
+                }
+                $stale = $rawslots[$slotkey] ?? null;
+                if (is_array($stale) && !isset($slots[$slotkey])) {
+                    $slotpayload['solvedat'] = $slotpayload['solvedat'] ?? null;
+                    // The slot held another question before: its grant record and owed grant do
+                    // not carry over, and what it was is kept for tracing.
+                    $slotpayload['grants'] = null;
+                    $slotpayload['pendinggrant'] = null;
+                    $slotpayload['replaced'] = [
+                        'qbe' => (int)($stale['qbe'] ?? 0),
+                        'solved' => (int)!empty($stale['solved']),
+                        'fraction' => (float)($stale['fraction'] ?? 0.0),
+                    ];
+                }
                 $profile = \local_stackmathgame\local\service\profile_service::apply_progress(
                     (int)$profile->id,
                     [
@@ -462,25 +488,49 @@ class submit_answer extends \core_external\external_api {
      * never reaches the full mark. Judging correctness by the penalised figure would keep the
      * next scene shut for a right answer.
      *
+     * Each tree's raw fraction is its own 0..1 and is recorded only in the step that graded it.
+     * The question's mark is therefore the weighted sum, over all of its trees, of each tree's
+     * latest raw fraction - a tree not graded yet counts 0. Adding up only the trees of the last
+     * step, unweighted, made one right part of a four-part question read as fully solved, and paid
+     * the whole reward for it (found by the k6 race with its question-engine oracle, issue #19).
+     *
      * @param \question_attempt $qa The question attempt.
      * @return float|null The mark, or null when the question has not been graded.
      */
     private static function raw_fraction(\question_attempt $qa): ?float {
-        $raw = null;
-        foreach ($qa->get_last_step()->get_all_data() as $name => $value) {
-            if (strpos((string)$name, '-_rawfraction_') === 0 && $value !== null && $value !== '') {
-                $raw = ($raw ?? 0.0) + (float)$value;
+        $question = $qa->get_question(false);
+        $weights = method_exists($question, 'get_parts_and_weights')
+            ? array_filter(array_map('floatval', (array)$question->get_parts_and_weights()), static fn($w) => $w > 0)
+            : [];
+        if ($weights) {
+            $latest = [];
+            foreach ($qa->get_reverse_step_iterator() as $step) {
+                foreach (array_keys($weights) as $part) {
+                    if (array_key_exists($part, $latest)) {
+                        continue;
+                    }
+                    $value = $step->get_behaviour_var('_rawfraction_' . $part);
+                    if ($value !== null && $value !== '') {
+                        $latest[$part] = (float)$value;
+                    }
+                }
+                if (count($latest) === count($weights)) {
+                    break;
+                }
             }
-        }
-        if ($raw !== null) {
-            // Several trees add up to the whole question, so the sum is already the 0..1 mark;
-            // clamping guards against a design whose trees total more than one.
-            return min(1.0, max(0.0, $raw));
+            if ($latest) {
+                $mark = 0.0;
+                foreach ($weights as $part => $weight) {
+                    $mark += $weight * min(1.0, max(0.0, $latest[$part] ?? 0.0));
+                }
+                return min(1.0, max(0.0, $mark / array_sum($weights)));
+            }
         }
 
         $fraction = $qa->get_fraction();
         return $fraction === null ? null : (float)$fraction;
     }
+
     /**
      * Describe return values.
      *

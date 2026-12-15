@@ -17,8 +17,12 @@
 /**
  * CLI for the verified browser journeys: set a game quiz up, and read back what was stored.
  *
- *     php smg-e2e.php seed [complete|quest]  create a student, a course and a game quiz;
- *                                            "complete" puts a hand-graded reflection first
+ *     php smg-e2e.php seed [complete|quest|alternatives|industry|levels|campaign|multifield|flow<n>] [designslug]
+ *                                            a student, a course and a game quiz;
+ *                                            "complete" puts a hand-graded reflection first,
+ *                                            "flow<n>" n questions and a teacher,
+ *                                            "campaign" two more quizzes, same and other label,
+ *                                            "multifield" a two-part STACK question first
  *     php smg-e2e.php seed-settings          a quiz without game settings, three roles, many designs
  *     php smg-e2e.php settings-state <cmid> [label]  the stored settings and matching labels
  *     php smg-e2e.php editor on|off          switch the STACK Math Editor on or off site-wide
@@ -82,6 +86,14 @@ if ($command === 'editor') {
     smg_e2e_out(['editor' => ($argv[2] ?? '') === 'on' ? 'on' : 'off']);
 }
 
+if (strpos($command, 'seed') === 0) {
+    // Moodle's welcome tours put a dialogue over the course page on a fresh site. A participant
+    // dismisses it once; a test that does not know about it clicks into it. Off for test sites,
+    // as .github/e2e-seed.php does for the CI.
+    $DB->set_field('tool_usertours_tours', 'enabled', 0);
+    \cache_helper::purge_by_definition('tool_usertours', 'tourdata');
+}
+
 if ($command === 'seed') {
     $stamp = (string)time() . random_int(100, 999);
     set_config('passwordpolicy', 0);
@@ -132,6 +144,17 @@ if ($command === 'seed') {
             $context
         );
     }
+    if (($argv[2] ?? '') === 'multifield') {
+        // Issue #5: a question with two inputs and two response trees in front - one mark per part,
+        // so a half-right answer is a real partial mark.
+        smg_seed_import_questions(
+            $CFG->dirroot . '/local/stackmathgame/tests/fixtures/e2e_multifield_question.xml',
+            $category,
+            $course,
+            $quiz,
+            $context
+        );
+    }
     $added = smg_seed_import_questions(
         $CFG->dirroot . '/local/stackmathgame/tests/fixtures/e2e_verified_questions.xml',
         $category,
@@ -139,6 +162,36 @@ if ($command === 'seed') {
         $quiz,
         $context
     );
+    if (preg_match('/^flow(\d+)$/', (string)($argv[2] ?? ''), $m)) {
+        // Issue #1: a long quiz for the flow overview - the four fixture questions repeated until
+        // the quiz has the asked number of scenes.
+        while ($added < (int)$m[1]) {
+            $added += smg_seed_import_questions(
+                $CFG->dirroot . '/local/stackmathgame/tests/fixtures/e2e_verified_questions.xml',
+                $category,
+                $course,
+                $quiz,
+                $context
+            );
+        }
+        // The teacher of the course.
+        $teacherid = user_create_user((object)[
+            'username' => 'smgteacher' . $stamp, 'password' => $password, 'firstname' => 'Tia', 'lastname' => 'Teacher',
+            'email' => 'smgteacher' . $stamp . '@example.invalid', 'confirmed' => 1, 'mnethostid' => $CFG->mnet_localhost_id,
+        ], true, false);
+        $teacherrole = (int)$DB->get_field('role', 'id', ['shortname' => 'editingteacher'], MUST_EXIST);
+        enrol_try_internal_enrol((int)$course->id, (int)$teacherid, $teacherrole);
+    }
+    if (($argv[2] ?? '') === 'industry') {
+        // Issue #30: the questions twice over, eight scenes, so machine types repeat.
+        $added += smg_seed_import_questions(
+            $CFG->dirroot . '/local/stackmathgame/tests/fixtures/e2e_verified_questions.xml',
+            $category,
+            $course,
+            $quiz,
+            $context
+        );
+    }
     \mod_quiz\quiz_settings::create((int)$quiz->id)->get_grade_calculator()->recompute_quiz_sumgrades();
 
     \local_stackmathgame\game\theme_manager::seed_default_theme();
@@ -155,20 +208,145 @@ if ($command === 'seed') {
         $flowconfig['branching']['gradedright'] = ['mode' => 'slot', 'target' => 3];
         \local_stackmathgame\local\service\flow_service::save_slot_config((int)$cm->coursemodule, 1, $flowconfig);
     }
-    if (($argv[2] ?? '') === 'quest') {
-        // A three-stage quest on the first page (slots 1-3) and its follow-up scene on the next
-        // page (slot 4): the quest must be played through stage 3, then lead on (issue #9).
-        foreach ([1 => 1, 2 => 1, 3 => 1, 4 => 2] as $slotnumber => $page) {
-            $DB->set_field('quiz_slots', 'page', $page, ['quizid' => (int)$quiz->id, 'slot' => $slotnumber]);
-        }
-        \local_stackmathgame\local\service\question_map_service::ensure_for_cmid((int)$cm->coursemodule);
-        $cmid = (int)$cm->coursemodule;
-        $flowconfig = \local_stackmathgame\local\service\flow_service::get_slot_config($cmid, 1);
-        $flowconfig['group'] = ['mode' => 'quest', 'pick' => 1, 'strategy' => 'first'];
-        $errors = \local_stackmathgame\local\service\flow_service::save_slot_config($cmid, 1, $flowconfig);
-        if ($errors) {
-            fwrite(STDERR, implode(' ', $errors) . "\n");
+    $variant = $argv[2] ?? '';
+    // An optional design by slug as the third argument: the same scenes in another mode.
+    $slug = (string)($argv[3] ?? '');
+    if ($slug !== '') {
+        $byslug = (int)$DB->get_field('local_stackmathgame_design', 'id', ['slug' => $slug]);
+        if (!$byslug) {
+            fwrite(STDERR, "unknown design {$slug}\n");
             exit(1);
+        }
+        $DB->set_field('local_stackmathgame', 'designid', $byslug, ['cmid' => (int)$cm->coursemodule]);
+    }
+    if ($variant === 'levels') {
+        // Four scenes, one per page, and a second level from scene 3 on (issue #20 filmstrip).
+        $DB->insert_record('quiz_sections', (object)[
+            'quizid' => (int)$quiz->id,
+            'firstslot' => 3,
+            'heading' => 'Level 2: The Mountains',
+            'shufflequestions' => 0,
+        ]);
+        \local_stackmathgame\local\service\question_map_service::ensure_for_cmid((int)$cm->coursemodule);
+    }
+    if ($variant === 'industry') {
+        // The synthetic industry design (tests/fixtures/designs/rpg_industry), imported the way
+        // the Studio imports a package, with a companion limit of 3 so the oldest companion is
+        // replaced within the journey. Scenes 4 and 8 (equivalence chains) are stepped over:
+        // a right answer in scene 3 leads to scene 5.
+        // Imported on every seed: a changed fixture replaces the stored design, as a re-import does.
+        $designid = 0;
+        if (!$designid) {
+            $source = $CFG->dirroot . '/local/stackmathgame/tests/fixtures/designs/rpg_industry';
+            $zippath = make_request_directory() . '/rpg_industry.zip';
+            $zip = new \ZipArchive();
+            $zip->open($zippath, \ZipArchive::CREATE);
+            $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($source, \FilesystemIterator::SKIP_DOTS));
+            foreach ($files as $file) {
+                $zip->addFile($file->getPathname(), substr($file->getPathname(), strlen($source) + 1));
+            }
+            $zip->close();
+            $import = \local_stackmathgame\studio\theme_importer::import_file($zippath, 'rpg_industry.zip');
+            if (empty($import['success'])) {
+                fwrite(STDERR, 'design import failed: ' . $import['error'] . "\n");
+                exit(1);
+            }
+            $designid = (int)$import['designid'];
+        }
+        $mechanics = json_decode((string)$DB->get_field('local_stackmathgame_design', 'mechanicsjson', ['id' => $designid]), true);
+        $mechanics['companions']['limit'] = 3;
+        $DB->set_field('local_stackmathgame_design', 'mechanicsjson', json_encode($mechanics), ['id' => $designid]);
+        $DB->set_field('local_stackmathgame', 'designid', $designid, ['cmid' => (int)$cm->coursemodule]);
+        $cmid = (int)$cm->coursemodule;
+        $flowconfig = \local_stackmathgame\local\service\flow_service::get_slot_config($cmid, 3);
+        $flowconfig['branching']['gradedright'] = ['mode' => 'slot', 'target' => 5];
+        \local_stackmathgame\local\service\flow_service::save_slot_config($cmid, 3, $flowconfig);
+    }
+    if ($variant === 'quest' || $variant === 'alternatives') {
+        // Issue #9. "quest": a three-stage quest on the first page (slots 1-3), then a second
+        // level, opened by a quiz section heading, with its first scene (slot 4).
+        // "alternatives": two alternatives on the first page (slots 1-2) of which the player is
+        // given one at random, then the next scene (slot 3). Every scene pays 10 points.
+        $cmid = (int)$cm->coursemodule;
+        $groupsize = $variant === 'quest' ? 3 : 2;
+        $slotrecords = $DB->get_records('quiz_slots', ['quizid' => (int)$quiz->id], 'slot ASC', 'id, slot');
+        foreach ($slotrecords as $record) {
+            $page = (int)$record->slot <= $groupsize ? 1 : (int)$record->slot - $groupsize + 1;
+            $DB->set_field('quiz_slots', 'page', $page, ['id' => $record->id]);
+        }
+        if ($variant === 'quest') {
+            $DB->insert_record('quiz_sections', (object)[
+                'quizid' => (int)$quiz->id,
+                'firstslot' => $groupsize + 1,
+                'heading' => 'Level 2: The Mountains',
+                'shufflequestions' => 0,
+            ]);
+        }
+        \local_stackmathgame\local\service\question_map_service::ensure_for_cmid($cmid);
+        $slotnumbers = array_keys(\local_stackmathgame\local\service\navigation_resolver::pages_for_quiz((int)$quiz->id));
+        foreach ($slotnumbers as $slotnumber) {
+            $flowconfig = \local_stackmathgame\local\service\flow_service::get_slot_config($cmid, $slotnumber);
+            $flowconfig['rewards']['score'] = 10;
+            if ($slotnumber === 1) {
+                $flowconfig['group'] = $variant === 'quest'
+                    ? ['mode' => 'quest', 'pick' => 1, 'strategy' => 'first']
+                    : ['mode' => 'alternatives', 'pick' => 1, 'strategy' => 'random'];
+            }
+            $errors = \local_stackmathgame\local\service\flow_service::save_slot_config($cmid, $slotnumber, $flowconfig);
+            if ($errors) {
+                fwrite(STDERR, implode(' ', $errors) . "\n");
+                exit(1);
+            }
+        }
+    }
+    $campaign = null;
+    if ($variant === 'campaign') {
+        // Issue #7: two more quizzes for the same player - one in the same campaign (label), one in
+        // a campaign of its own - so the counters can be compared across quizzes and labels.
+        $otherlabel = (int)$DB->insert_record('local_stackmathgame_label', (object)[
+            'name' => 'Campaign ' . $stamp, 'idnumber' => 'smgc' . $stamp, 'description' => '', 'status' => 1,
+            'timecreated' => time(), 'timemodified' => time(), 'createdby' => null, 'timedeleted' => null,
+        ]);
+        $campaign = [];
+        $paid = [(int)$cm->coursemodule];
+        foreach (['same' => 0, 'other' => $otherlabel] as $key => $labelid) {
+            $extra = smg_seed_create_quiz($course, ($key === 'same' ? 'Second quest ' : 'Other campaign ') . $stamp);
+            foreach ($reviewfields as $field) {
+                $default = get_config('quiz', $field);
+                $DB->set_field('quiz', $field, $default === false ? 0x11110 : (int)$default, ['id' => $extra->instance]);
+            }
+            $extraquiz = $DB->get_record('quiz', ['id' => $extra->instance], '*', MUST_EXIST);
+            $extracontext = \context_module::instance((int)$extra->coursemodule);
+            smg_seed_import_questions(
+                $CFG->dirroot . '/local/stackmathgame/tests/fixtures/e2e_verified_questions.xml',
+                question_make_default_categories([$extracontext]),
+                $course,
+                $extraquiz,
+                $extracontext
+            );
+            \mod_quiz\quiz_settings::create((int)$extraquiz->id)->get_grade_calculator()->recompute_quiz_sumgrades();
+            $extraconfig = \local_stackmathgame\game\quiz_configurator::ensure_default((int)$extra->coursemodule);
+            $extraconfig->enabled = 1;
+            $extraconfig->designid = $config->designid;
+            if ($labelid) {
+                $extraconfig->labelid = $labelid;
+            }
+            $DB->update_record('local_stackmathgame', $extraconfig);
+            \local_stackmathgame\local\service\question_map_service::ensure_for_cmid((int)$extra->coursemodule);
+            $paid[] = (int)$extra->coursemodule;
+            $campaign[$key] = [
+                'cmid' => (int)$extra->coursemodule,
+                'quizname' => (string)$extraquiz->name,
+                'labelid' => (int)$extraconfig->labelid,
+            ];
+        }
+        // Every scene of the three quizzes pays 10 points, so the campaign totals tell a solve.
+        foreach ($paid as $paidcmid) {
+            foreach (\local_stackmathgame\local\service\flow_service::get_slots($paidcmid) as $slotnumber => $unused) {
+                $flowconfig = \local_stackmathgame\local\service\flow_service::get_slot_config($paidcmid, (int)$slotnumber);
+                $flowconfig['rewards']['score'] = 10;
+                \local_stackmathgame\local\service\flow_service::save_slot_config($paidcmid, (int)$slotnumber, $flowconfig);
+            }
         }
     }
     $blockers = \local_stackmathgame\local\service\prerequisite_checker::get_blockers((int)$cm->coursemodule);
@@ -176,11 +354,14 @@ if ($command === 'seed') {
     smg_e2e_out([
         'username' => $username,
         'password' => $password,
+        'teacher' => isset($teacherid) ? 'smgteacher' . $stamp : null,
         'courseid' => (int)$course->id,
         'cmid' => (int)$cm->coursemodule,
         'quizid' => (int)$quiz->id,
         'quizname' => (string)$quiz->name,
         'questions' => $added,
+        'labelid' => (int)$config->labelid,
+        'campaign' => $campaign,
         'blockers' => array_column($blockers, 'message'),
     ]);
 }
@@ -309,7 +490,7 @@ if ($command === 'state') {
             foreach ($step->get_all_data() as $name => $value) {
                 // Answers and the behaviour's actions; the engine's own bookkeeping (_order,
                 // -_rawfraction ...) is left out to keep the report readable.
-                if ($name === '-submit' || $name === 'ans1' || $name === 'ans1_val') {
+                if ($name === '-submit' || preg_match('/^ans\d+(_val)?$/', $name)) {
                     $data[$name] = (string)$value;
                 }
             }
@@ -329,7 +510,15 @@ if ($command === 'state') {
             'steps' => $steps,
         ];
     }
-    $profile = $DB->get_record('local_stackmathgame_profile', ['userid' => $user->id], 'id, progressjson, score', IGNORE_MULTIPLE);
+    // The profile of this quiz's campaign (label); a player has one per label.
+    $labelid = (int)$DB->get_field('local_stackmathgame', 'labelid', ['cmid' => (int)$cm->id]);
+    $profile = $DB->get_record(
+        'local_stackmathgame_profile',
+        ['userid' => $user->id, 'labelid' => $labelid],
+        'id, progressjson, score',
+        IGNORE_MISSING
+    );
+    $scores = $DB->get_records_menu('local_stackmathgame_profile', ['userid' => $user->id], 'labelid', 'labelid, score');
     smg_e2e_out([
         'attempt' => (int)$attempt->id,
         'state' => $attempt->state,
@@ -344,9 +533,12 @@ if ($command === 'state') {
                 (int)$cm->id
             ),
         ] : null,
+        // Every campaign's score of this player, by label.
+        'scores' => array_map('intval', $scores),
     ]);
 }
 
-fwrite(STDERR, "usage: php smg-e2e.php seed [complete] | seed-settings | settings-state <cmid> [label] | editor on|off | "
-    . "import-sparse-design | state <username> <cmid>\n");
+fwrite(STDERR, "usage: php smg-e2e.php seed [complete|quest|alternatives|industry|levels|campaign|multifield|flow<n>] "
+    . "[designslug] | seed-settings | settings-state <cmid> [label] | editor on|off | import-sparse-design | "
+    . "state <username> <cmid>\n");
 exit(1);

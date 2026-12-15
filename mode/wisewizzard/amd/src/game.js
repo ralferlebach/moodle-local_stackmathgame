@@ -265,6 +265,16 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
             }
         });
 
+        // The stage counter of a quest or a set of alternatives, as the page opens (issue #9).
+        var groupAtLoad = GameCore.groupAtLoad(gameState.config);
+        if (groupAtLoad) {
+            GameCore.applyGroupProgress(
+                stageCounter(tutor),
+                groupAtLoad,
+                M.util.get_string('stageprogress', 'local_stackmathgame')
+            );
+        }
+
         return {
             /**
              * React to a graded answer.

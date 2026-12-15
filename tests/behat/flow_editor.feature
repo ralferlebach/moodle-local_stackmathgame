@@ -118,4 +118,3 @@ Feature: Authoring the game flow of a quiz
     When I click on "Edit" "link" in the "Scene one" "table_row"
     Then the field "Scene type" matches value "Boss"
     And the field "Shown when the scene opens" matches value "The dragon stirs."
-

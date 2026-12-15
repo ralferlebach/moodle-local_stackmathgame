@@ -22,11 +22,19 @@ const viewport = (process.env.SMG_VIEWPORT || '').match(/^(\d+)x(\d+)$/);
 module.exports = defineConfig({
   testDir: './e2e',
   testMatch: '**/*.spec.js',
+  // One-off records (the #20 before/after filmstrip, the #1 flow overview check, the #13 menu
+  // check per Moodle version) run only when asked for: they are evidence taken once, not
+  // regressions to repeat on every push.
+  testIgnore: process.env.SMG_ONEOFF
+    ? []
+    : ['**/flicker-filmstrip.spec.js', '**/flow-overview.spec.js', '**/menu-check.spec.js'],
   timeout: 20 * 60 * 1000,
   expect: { timeout: 30000 },
   retries: 0,
   workers: 1,
   use: {
+    // chromium (default) or firefox: the same specs on the second engine (issues #16, #20).
+    browserName: process.env.SMG_BROWSER || 'chromium',
     baseURL: process.env.SMG_BASE_URL || 'http://127.0.0.1:8000',
     headless: true,
     ...(viewport ? { viewport: { width: Number(viewport[1]), height: Number(viewport[2]) } } : {}),
