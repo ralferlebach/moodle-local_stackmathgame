@@ -62,3 +62,6 @@ amd/build/question_controller.min.js.map
 
 # Never called: a hard-coded English list of "mechanics" with no reader (issue #28).
 classes/game/mechanic_registry.php
+
+# Playwright run output, versioned by mistake in 2026090258; test output, never part of a release.
+tests/playwright/e2e-artifacts/.last-run.json

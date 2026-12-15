@@ -33,7 +33,9 @@ on:
 
 jobs:
   jmeter:
-    runs-on: ubuntu-latest
+    # Pinned like the moodle-plugin-ci jobs. ubuntu-latest moved to 26.04, whose Maxima 5.49 (GCL 2.7)
+    # hangs on STACK calls from Moodle - every attempt start timed out (issue #18, L18b).
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -69,6 +71,7 @@ jobs:
           # install_database.php aborts and the site never comes up.
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends maxima maxima-share gnuplot-nox
+          bash plugin/.github/check-maxima.sh
 
       - name: Build, install and seed a self-contained site
         id: selfcontained
@@ -86,6 +89,7 @@ jobs:
             ref="${DEP_REF:-$defbranch}"
             git clone --depth 1 --branch "$ref" "https://github.com/${repo}.git" /tmp/dep \
               || git clone --depth 1 --branch "$defbranch" "https://github.com/${repo}.git" /tmp/dep
+            echo "$repo $(git -C /tmp/dep rev-parse --abbrev-ref HEAD) $(git -C /tmp/dep rev-parse HEAD)"
             mkdir -p "$(dirname "moodle/${dest}")"
             cp -a /tmp/dep "moodle/${dest}"
             rm -rf "moodle/${dest}/.git" /tmp/dep

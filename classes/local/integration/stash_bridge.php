@@ -37,6 +37,13 @@ namespace local_stackmathgame\local\integration;
  */
 final class stash_bridge {
     /**
+     * @var callable|null Fault injection for unit tests only: called between the item write and the
+     *     ledger entry, so a test can prove that a failure there pays nothing (issue #24). Always null
+     *     in production; nothing but tests/unit/grant_ledger_test.php sets it.
+     */
+    public static $faultbeforeledger = null;
+
+    /**
      * Dispatch a stash item grant after a scene is solved for the first time.
      *
      * Grants follow the first solve of a scene and nothing else (issue #24): $deltas['firstsolve']
@@ -62,6 +69,8 @@ final class stash_bridge {
         array $slotdata,
         array $deltas
     ): array {
+        global $DB;
+
         $stashavailable = availability::has_block_stash();
 
         if (empty($deltas['firstsolve'])) {
@@ -70,13 +79,21 @@ final class stash_bridge {
 
         $cm = get_coursemodule_from_instance('quiz', $quizid, 0, false, IGNORE_MISSING);
         $cmid = $cm ? (int)$cm->id : 0;
+        $qbe = (int)($slotdata['qbe'] ?? 0);
+        if ($cmid > 0 && $DB->is_transaction_started()) {
+            // Inside someone else's transaction the grant's locks would be released before that
+            // transaction commits, and a rollback there would undo the item but not the reason it
+            // was owed. The grant is owed instead and paid by the retry task, outside (issue #24).
+            self::record_pending($profile, $cmid, $quizid, $slot, $qbe, 'deferred: caller transaction open');
+            return ['available' => $stashavailable, 'dispatched' => false, 'stash' => false, 'pending' => true];
+        }
         try {
-            $result = self::grant_once($profile, $cmid, $quizid, $slot, $slotdata);
+            $result = self::grant_once($profile, $cmid, $quizid, $slot, $slotdata, $qbe);
         } catch (\Throwable $e) {
             // Nothing was written: the grant and its ledger entry are one transaction. The scene
             // stays solved and the reward is owed - recorded, and retried by a task that checks
             // the ledger first, so it can never be paid twice (issue #24).
-            self::record_pending($profile, $cmid, $quizid, $slot, $e->getMessage());
+            self::record_pending($profile, $cmid, $quizid, $slot, $qbe, $e->getMessage());
             debugging('local_stackmathgame stash_bridge grant failed, queued for retry: ' . $e->getMessage(), DEBUG_DEVELOPER);
             return ['available' => $stashavailable, 'dispatched' => false, 'stash' => false, 'pending' => true];
         }
@@ -84,6 +101,7 @@ final class stash_bridge {
             return ['available' => $stashavailable, 'dispatched' => false, 'stash' => false, 'already' => true];
         }
         if (!empty($result['refused'])) {
+            self::log_refusal($profile, $quizid, $designid, $slot, $result);
             return ['available' => $stashavailable, 'dispatched' => false, 'stash' => false, 'refused' => $result['refused']];
         }
         self::fire_event($profile, $quizid, $designid, $slot, $result['itemkey']);
@@ -93,87 +111,309 @@ final class stash_bridge {
     /**
      * Grant a scene's item exactly once, recording it in the profile in the same transaction.
      *
-     * The ledger is progressjson.activities.<cmid>.slots.<slot>.grants.stash. It is checked and
-     * written while holding a lock for this one scene of this one profile, and the write to the
-     * stash (block_stash or the local inventory) and the ledger entry commit together: either the
-     * item was given and the ledger says so, or neither happened. A retry - by the task, or by a
-     * second request that raced - finds the ledger entry and grants nothing.
+     * The grant's identity is profile + activity + question (qbe), not the slot number: the
+     * ledger is the "grants.stash" field of that question's scene entry in progressjson, wherever
+     * the scene sits in the quiz today (issue #22/#24). Before anything is paid the scene is
+     * checked again - it must still exist, still be this question and still be solved - so a grant
+     * owed from before a reset, a deletion, a replaced question or a changed reward is neutralised
+     * instead of paid.
+     *
+     * Locks, always in this order and all held until after the commit: the grant (this scene of
+     * this profile), the item (block_stash user item or local inventory key), the profile row. The
+     * item and the ledger entry are written in one transaction; on any error it is rolled back
+     * explicitly and nothing was paid. A retry - by the task, or by a second request that raced -
+     * finds the ledger entry and grants nothing.
      *
      * @param \stdClass $profile The game profile.
      * @param int $cmid The quiz course-module ID (0 when unknown: no ledger, local fallback only).
      * @param int $quizid The quiz ID.
-     * @param int $slot The slot.
+     * @param int $slot The slot (in the attempt's layout; the question decides the scene).
      * @param array $slotdata Slot state data.
-     * @return array|null The grant (stash, itemkey, stashitemid) or a refusal (refused, stashitemid),
-     *     or null when the scene's grant was already decided.
+     * @param int $qbe The question bank entry the scene was solved for, 0 when unknown.
+     * @param int $expecteditem The stash item the grant was owed for (retry), 0 for none.
+     * @return array|null The grant (stash, itemkey, stashitemid) or a refusal (refused, ...), or null
+     *     when the scene's grant was already decided.
      */
-    public static function grant_once(\stdClass $profile, int $cmid, int $quizid, int $slot, array $slotdata): ?array {
+    public static function grant_once(
+        \stdClass $profile,
+        int $cmid,
+        int $quizid,
+        int $slot,
+        array $slotdata,
+        int $qbe = 0,
+        int $expecteditem = 0
+    ): ?array {
         global $DB;
 
-        $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_grant')
-            ->get_lock('grant' . (int)$profile->id . '_' . $cmid . '_' . $slot, 10);
-        if (!$lock) {
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $grantlock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_grant')
+            ->get_lock('grant' . (int)$profile->id . '_' . $cmid . '_' . ($qbe ? 'q' . $qbe : 's' . $slot), 10);
+        if (!$grantlock) {
             throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
         }
+        $itemlock = null;
+        $profilelocked = false;
         try {
-            $current = $DB->get_record('local_stackmathgame_profile', ['id' => $profile->id], '*', MUST_EXIST);
-            $node = \local_stackmathgame\local\service\profile_service::scene_slots(
-                \local_stackmathgame\local\service\profile_service::decode_json_field($current->progressjson),
-                $cmid
-            )[(string)$slot] ?? [];
-            if (is_array($node) && !empty($node['grants']['stash'])) {
-                return null;
+            $current = $DB->get_record('local_stackmathgame_profile', ['id' => $profile->id]);
+            if (!$current) {
+                // Reset or deleted since: nothing is owed to a profile that no longer exists.
+                return ['refused' => 'noprofile', 'stashitemid' => 0];
+            }
+            $storagekey = (string)$slot;
+            $sceneslot = $slot;
+            if ($cmid <= 0) {
+                // No activity known: no layout to check against, the ledger is kept by slot alone.
+                $raw = $ps::node_slots($ps::decode_json_field($current->progressjson), 0)[$storagekey] ?? [];
+                if (is_array($raw) && !empty($raw['grants']['stash'])) {
+                    return null;
+                }
+            } else {
+                $sceneslot = $ps::current_scene_slot($cmid, $slot, $qbe);
+                $progress = $ps::decode_json_field($current->progressjson);
+                $scene = $sceneslot === null ? null : ($ps::scene_slots($progress, $cmid)[$sceneslot] ?? null);
+                if (!is_array($scene) || empty($scene['solved']) || ($qbe && (int)($scene['qbe'] ?? 0) !== $qbe)) {
+                    // The question is gone or replaced, or the progress was reset: neutralised.
+                    self::clear_pending($current, $cmid, $qbe, $slot);
+                    return ['refused' => $sceneslot === null ? 'questiongone' : 'notsolved', 'stashitemid' => 0];
+                }
+                if (!empty($scene['grants']['stash'])) {
+                    return null;
+                }
+                $storagekey = $ps::scene_storage_key($progress, $cmid, $sceneslot, $qbe);
             }
 
+            // What would be paid - read only, so the item's lock can be taken before writing.
+            $plan = self::plan_grant($current, $quizid, $sceneslot, $slotdata);
+            if ($expecteditem && ($plan['stashitemid'] ?? 0) !== $expecteditem) {
+                // The reward was changed after the grant became owed: the item now configured was
+                // never earned, the one earned is no longer the reward. Neither is paid.
+                $plan = ['kind' => 'refused', 'refused' => 'itemchanged', 'stashitemid' => $expecteditem];
+            }
+            if ($plan['kind'] === 'stash') {
+                $itemlock = self::lock_or_fail('stashitem' . (int)$current->userid . '_' . $plan['stashitemid']);
+            } else if ($plan['kind'] === 'local') {
+                $itemlock = self::lock_or_fail('inventory' . (int)$current->id . '_' . sha1($plan['itemkey']));
+            }
+            $ps::lock_profile((int)$current->id);
+            $profilelocked = true;
+
             $transaction = $DB->start_delegated_transaction();
-            $result = null;
-            if (availability::has_block_stash()) {
-                $stashresult = self::dispatch_to_block_stash($current, $quizid, $slot);
-                if ($stashresult !== null) {
-                    $result = ['stash' => empty($stashresult['refused'])] + $stashresult;
+            try {
+                if ($plan['kind'] === 'stash') {
+                    self::award_user_item_direct((int)$current->userid, $plan['stashitemid'], $plan['quantity']);
+                    $result = ['stash' => true, 'itemkey' => $plan['itemkey'], 'stashitemid' => $plan['stashitemid']];
+                } else if ($plan['kind'] === 'local') {
+                    self::write_local_inventory($current, $plan['itemkey']);
+                    $result = ['stash' => false, 'itemkey' => $plan['itemkey']];
+                } else {
+                    $result = ['stash' => false, 'refused' => $plan['refused'], 'stashitemid' => (int)$plan['stashitemid']];
                 }
+                if (self::$faultbeforeledger !== null) {
+                    (self::$faultbeforeledger)();
+                }
+                $entry = empty($result['refused'])
+                    ? ['itemkey' => $result['itemkey'], 'time' => time()]
+                    : ['refused' => $result['refused'], 'stashitemid' => (int)$result['stashitemid'], 'time' => time()];
+                $fresh = $ps::decode_json_field(
+                    (string)$DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $current->id])
+                );
+                $stored = $ps::node_slots($fresh, $cmid)[$storagekey] ?? [];
+                $stored = is_array($stored) ? $stored : [];
+                $stored['grants'] = array_merge((array)($stored['grants'] ?? []), ['stash' => $entry]);
+                $stored['pendinggrant'] = null;
+                $ps::apply_progress_holding_lock((int)$current->id, [
+                    'scenes' => [(string)$cmid => [$storagekey => $stored]],
+                ]);
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                // Explicit: the item and the ledger go together or not at all.
+                $transaction->rollback($e);
             }
-            if ($result === null) {
-                $result = ['stash' => false, 'itemkey' => self::dispatch_to_local_inventory($current, $quizid, $slot, $slotdata)];
-            }
-            $entry = empty($result['refused'])
-                ? ['itemkey' => $result['itemkey'], 'time' => time()]
-                : ['refused' => $result['refused'], 'stashitemid' => (int)$result['stashitemid'], 'time' => time()];
-            $ledger = ['grants' => ['stash' => $entry], 'pendinggrant' => null];
-            \local_stackmathgame\local\service\profile_service::apply_progress((int)$current->id, [
-                'progress' => \local_stackmathgame\local\service\profile_service::node_patch($cmid, $slot, $ledger),
-            ]);
-            $transaction->allow_commit();
             return $result;
         } finally {
-            $lock->release();
+            if ($profilelocked) {
+                $ps::unlock_profile((int)$profile->id);
+            }
+            if ($itemlock) {
+                $itemlock->release();
+            }
+            $grantlock->release();
         }
     }
 
     /**
-     * Record an owed grant and queue its retry.
+     * Decide what a grant would pay, without writing anything.
+     *
+     * @param \stdClass $profile The game profile.
+     * @param int $quizid The quiz ID.
+     * @param int $slot The scene's slot in the quiz as it is now.
+     * @param array $slotdata Slot state data.
+     * @return array kind "stash" (stashitemid, quantity, itemkey), "local" (itemkey) or "refused"
+     *     (refused, stashitemid).
+     */
+    private static function plan_grant(\stdClass $profile, int $quizid, int $slot, array $slotdata): array {
+        if (availability::has_block_stash()) {
+            $mapping = self::stash_mapping($quizid, $slot);
+            if ($mapping) {
+                if (!empty($mapping['refused'])) {
+                    return ['kind' => 'refused'] + $mapping;
+                }
+                return ['kind' => 'stash'] + $mapping;
+            }
+        }
+        return ['kind' => 'local', 'itemkey' => self::local_item_key($quizid, $slot, $slotdata), 'stashitemid' => 0];
+    }
+
+    /**
+     * Take a grant lock or fail.
+     *
+     * @param string $key The lock key.
+     * @return \core\lock\lock The lock.
+     */
+    private static function lock_or_fail(string $key): \core\lock\lock {
+        $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_grant')->get_lock($key, 10);
+        if (!$lock) {
+            throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
+        }
+        return $lock;
+    }
+
+    /**
+     * Record an owed grant and queue its retry - together, or neither.
      *
      * @param \stdClass $profile The game profile.
      * @param int $cmid The quiz course-module ID.
      * @param int $quizid The quiz ID.
      * @param int $slot The slot.
+     * @param int $qbe The question bank entry the scene was solved for.
      * @param string $error Why the grant failed.
      */
-    private static function record_pending(\stdClass $profile, int $cmid, int $quizid, int $slot, string $error): void {
+    private static function record_pending(\stdClass $profile, int $cmid, int $quizid, int $slot, int $qbe, string $error): void {
+        global $DB;
         if ($cmid <= 0) {
             return;
         }
+        $expecteditem = 0;
+        $sceneslot = \local_stackmathgame\local\service\profile_service::current_scene_slot($cmid, $slot, $qbe);
+        if ($sceneslot !== null && availability::has_block_stash()) {
+            $mapping = self::stash_mapping($quizid, $sceneslot);
+            $expecteditem = (int)($mapping['stashitemid'] ?? 0);
+        }
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $locked = false;
         try {
-            \local_stackmathgame\local\service\profile_service::apply_progress((int)$profile->id, [
-                'progress' => \local_stackmathgame\local\service\profile_service::node_patch($cmid, $slot, [
-                    'pendinggrant' => ['bridge' => 'stash', 'since' => time(), 'error' => \core_text::substr($error, 0, 200)],
-                ]),
+            // The note in the profile and the queued task commit together: a crash between the two
+            // would otherwise leave a grant owed that nobody retries, or a task for nothing owed. The
+            // profile stays locked until that commit, so no other writer reads the row without it.
+            $ps::lock_profile((int)$profile->id);
+            $locked = true;
+            $transaction = $DB->start_delegated_transaction();
+            try {
+                $progress = \local_stackmathgame\local\service\profile_service::decode_json_field(
+                    (string)$DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $profile->id])
+                );
+                $key = \local_stackmathgame\local\service\profile_service::scene_storage_key(
+                    $progress,
+                    $cmid,
+                    $sceneslot ?? $slot,
+                    $qbe
+                );
+                $ps::apply_progress_holding_lock((int)$profile->id, [
+                    'progress' => [\local_stackmathgame\local\service\profile_service::ACTIVITIES => [(string)$cmid => [
+                        \local_stackmathgame\local\service\profile_service::SLOTS => [$key => [
+                            'pendinggrant' => [
+                                'bridge' => 'stash',
+                                'since' => time(),
+                                'qbe' => $qbe,
+                                'stashitemid' => $expecteditem,
+                                'error' => \core_text::substr($error, 0, 200),
+                            ],
+                        ]],
+                    ]]],
+                ]);
+                \local_stackmathgame\task\retry_stash_grant::queue(
+                    (int)$profile->id,
+                    $cmid,
+                    $quizid,
+                    $slot,
+                    1,
+                    $qbe,
+                    $expecteditem
+                );
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                $transaction->rollback($e);
+            }
+        } catch (\Throwable $e) {
+            debugging('local_stackmathgame stash_bridge could not record the owed grant: ' . $e->getMessage(), DEBUG_DEVELOPER);
+            // The note could not be written (a busy profile, say); the retry must not be lost with it.
+            // The task carries the grant's identity and checks the ledger before paying.
+            try {
+                \local_stackmathgame\task\retry_stash_grant::queue(
+                    (int)$profile->id,
+                    $cmid,
+                    $quizid,
+                    $slot,
+                    1,
+                    $qbe,
+                    $expecteditem
+                );
+            } catch (\Throwable $queueerror) {
+                debugging(
+                    'local_stackmathgame stash_bridge could not queue the retry: ' . $queueerror->getMessage(),
+                    DEBUG_DEVELOPER
+                );
+            }
+        } finally {
+            if ($locked) {
+                $ps::unlock_profile((int)$profile->id);
+            }
+        }
+    }
+
+    /**
+     * Remove an owed grant that can no longer be paid (question gone or replaced, progress reset).
+     *
+     * @param \stdClass $profile The game profile.
+     * @param int $cmid The quiz course-module ID.
+     * @param int $qbe The question bank entry the grant was owed for.
+     * @param int $slot The slot it was owed at.
+     */
+    private static function clear_pending(\stdClass $profile, int $cmid, int $qbe, int $slot): void {
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $ps::modify_progress((int)$profile->id, static function (array $progress) use ($ps, $cmid, $qbe, $slot): ?array {
+            $changed = false;
+            foreach ($ps::node_slots($progress, $cmid) as $key => $entry) {
+                $mine = $qbe ? (int)($entry['qbe'] ?? 0) === $qbe : (string)$key === (string)$slot;
+                if (is_array($entry) && $mine && !empty($entry['pendinggrant'])) {
+                    $progress[$ps::ACTIVITIES][(string)$cmid][$ps::SLOTS][(string)$key]['pendinggrant'] = null;
+                    $changed = true;
+                }
+            }
+            return $changed ? $progress : null;
+        });
+    }
+
+    /**
+     * Log a refused grant, with what was refused (issue #24).
+     *
+     * @param \stdClass $profile The game profile.
+     * @param int $quizid The quiz ID.
+     * @param int $designid The design ID.
+     * @param int $slot The slot.
+     * @param array $result The refusal.
+     */
+    private static function log_refusal(\stdClass $profile, int $quizid, int $designid, int $slot, array $result): void {
+        try {
+            \local_stackmathgame\external\api::log_event($profile, $quizid, $designid, 'grant_refused', 'bridge.stash', [
+                'slot' => $slot,
+                'reason' => (string)$result['refused'],
+                'stashitemid' => (int)($result['stashitemid'] ?? 0),
+                'itemkey' => !empty($result['stashitemid']) ? 'stash_item_' . (int)$result['stashitemid'] : '',
             ]);
         } catch (\Throwable $e) {
-            // The retry task is queued anyway; it reads the ledger, not this note.
-            debugging('local_stackmathgame stash_bridge could not note the owed grant: ' . $e->getMessage(), DEBUG_DEVELOPER);
+            debugging('local_stackmathgame could not log a refused grant: ' . $e->getMessage(), DEBUG_DEVELOPER);
         }
-        \local_stackmathgame\task\retry_stash_grant::queue((int)$profile->id, $cmid, $quizid, $slot);
     }
 
     /**
@@ -212,28 +452,21 @@ final class stash_bridge {
     }
 
     /**
-     * Award a block_stash item via direct DB writes.
+     * The block_stash reward a scene is configured to pay, without writing anything.
      *
-     * Looks up the stashmap for this quiz/slot. Increments block_stash_user_items
-     * directly, bypassing the persistent-class API to avoid version incompatibilities.
+     * The direction card is the source of truth: a stash reward is per-slot game configuration,
+     * and that lives in configjson like every other reward. The legacy local_stackmathgame_stashmap
+     * table is still consulted afterwards so sites that already have rows in it keep working;
+     * nothing writes new rows to it.
      *
-     * @param \stdClass $profile The game profile.
-     * @param int       $quizid  The quiz ID.
-     * @param int       $slot    The question slot number.
-     * @return array|null Mapping info on success, a refusal (refused, stashitemid) for an item
-     *     that is not the course's, null when the slot awards no stash item here.
+     * @param int $quizid The quiz ID.
+     * @param int $slot The scene's slot in the quiz as it is now.
+     * @return array|null stashitemid, quantity, itemkey; or a refusal (refused, stashitemid) for an
+     *     item that is not the course's; null when the slot awards no stash item here.
      */
-    private static function dispatch_to_block_stash(
-        \stdClass $profile,
-        int $quizid,
-        int $slot
-    ): ?array {
+    private static function stash_mapping(int $quizid, int $slot): ?array {
         global $DB;
 
-        // The direction card is the source of truth: a stash reward is per-slot game
-        // configuration, and that lives in configjson like every other reward. The legacy
-        // local_stackmathgame_stashmap table is still consulted afterwards so sites that already
-        // have rows in it keep working; nothing writes new rows to it.
         $mapping = self::mapping_from_direction_card($quizid, $slot);
         if (!$mapping) {
             $mapping = $DB->get_record('local_stackmathgame_stashmap', [
@@ -271,18 +504,10 @@ final class stash_bridge {
         ) {
             return null;
         }
-
-        // A failure here is not swallowed: grant_once() rolls the grant back with its ledger
-        // entry and the reward is owed and retried, rather than silently replaced by the local
-        // inventory fallback - which would give the player a different reward than configured.
-        self::award_user_item_direct(
-            (int)$profile->userid,
-            (int)$mapping->stashitemid,
-            (int)$mapping->grantquantity
-        );
         return [
-            'itemkey' => 'stash_item_' . (int)$mapping->stashitemid,
             'stashitemid' => (int)$mapping->stashitemid,
+            'quantity' => (int)$mapping->grantquantity,
+            'itemkey' => 'stash_item_' . (int)$mapping->stashitemid,
         ];
     }
 
@@ -297,98 +522,80 @@ final class stash_bridge {
     private static function award_user_item_direct(int $userid, int $itemid, int $quantity): void {
         global $DB;
 
-        // Two scenes rewarding the same item, solved at the same moment, both read the row and
-        // both wrote "read + quantity": one grant was lost (issue #24). One writer per item and
-        // user at a time.
-        $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_grant')
-            ->get_lock('stashitem' . $userid . '_' . $itemid, 10);
-        if (!$lock) {
-            throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
-        }
-        try {
-            $now = time();
-            $existing = $DB->get_record('block_stash_user_items', [
-                'userid' => $userid,
-                'itemid' => $itemid,
+        // The caller (grant_once()) holds the item's lock until its transaction commits: two
+        // scenes rewarding the same item at the same moment both read the row and wrote "read +
+        // quantity" before, and one grant was lost (issue #24). A lock released before the commit
+        // would only narrow that window.
+        $now = time();
+        $existing = $DB->get_record('block_stash_user_items', [
+            'userid' => $userid,
+            'itemid' => $itemid,
+        ]);
+        if ($existing) {
+            $DB->update_record('block_stash_user_items', (object)[
+                'id' => $existing->id,
+                'quantity' => (int)$existing->quantity + $quantity,
+                'timemodified' => $now,
             ]);
-            if ($existing) {
-                $DB->update_record('block_stash_user_items', (object)[
-                    'id' => $existing->id,
-                    'quantity' => (int)$existing->quantity + $quantity,
-                    'timemodified' => $now,
-                ]);
-            } else {
-                $DB->insert_record('block_stash_user_items', (object)[
-                    'itemid' => $itemid,
-                    'userid' => $userid,
-                    'quantity' => $quantity,
-                    'timecreated' => $now,
-                    'timemodified' => $now,
-                    'version' => '0',
-                ]);
-            }
-        } finally {
-            $lock->release();
+        } else {
+            $DB->insert_record('block_stash_user_items', (object)[
+                'itemid' => $itemid,
+                'userid' => $userid,
+                'quantity' => $quantity,
+                'timecreated' => $now,
+                'timemodified' => $now,
+                'version' => '0',
+            ]);
         }
     }
 
     /**
-     * Write a local inventory record as fallback.
+     * The local inventory key a scene's reward is kept under.
      *
-     * @param \stdClass $profile  The game profile.
-     * @param int       $quizid   The quiz ID.
-     * @param int       $slot     The question slot.
-     * @param array     $slotdata Slot state data.
-     * @return string The itemkey used.
+     * @param int $quizid The quiz ID.
+     * @param int $slot The scene's slot.
+     * @param array $slotdata Slot state data.
+     * @return string The item key.
      */
-    private static function dispatch_to_local_inventory(
-        \stdClass $profile,
-        int $quizid,
-        int $slot,
-        array $slotdata
-    ): string {
-        global $DB;
-
+    private static function local_item_key(int $quizid, int $slot, array $slotdata): string {
         // The default key names the quiz as well as the slot (issue #22): a profile serves every
         // quiz of its label, and slot 3 of two quizzes are two different scenes.
         $default = 'smg_q' . $quizid . '_slot_' . $slot;
         $progresscfg = (array)($slotdata['config'] ?? []);
         $itemkey = (string)($progresscfg['stashitemkey'] ?? $default);
-        if ($itemkey === '') {
-            $itemkey = $default;
-        }
+        return $itemkey === '' ? $default : $itemkey;
+    }
 
-        // Several scenes may share an item key: one writer per key and profile at a time.
-        $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_grant')
-            ->get_lock('inventory' . (int)$profile->id . '_' . sha1($itemkey), 10);
-        if (!$lock) {
-            throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
-        }
-        try {
-            $record = $DB->get_record(
-                'local_stackmathgame_inventory',
-                ['profileid' => $profile->id, 'itemkey' => $itemkey]
-            );
-            $now = time();
-            if ($record) {
-                $record->quantity = (int)$record->quantity + 1;
-                $record->timemodified = $now;
-                $DB->update_record('local_stackmathgame_inventory', $record);
-            } else {
-                $DB->insert_record('local_stackmathgame_inventory', (object)[
-                    'profileid' => (int)$profile->id,
-                    'itemkey' => $itemkey,
-                    'quantity' => 1,
-                    'statejson' => json_encode(['source' => 'stackmathgame'], JSON_UNESCAPED_UNICODE),
-                    'timecreated' => $now,
-                    'timemodified' => $now,
-                ]);
-            }
-        } finally {
-            $lock->release();
-        }
+    /**
+     * Add one item to the game's own inventory - the fallback without (an enabled) block_stash.
+     *
+     * The caller (grant_once()) holds the key's lock until its transaction commits.
+     *
+     * @param \stdClass $profile The game profile.
+     * @param string $itemkey The item key.
+     */
+    private static function write_local_inventory(\stdClass $profile, string $itemkey): void {
+        global $DB;
 
-        return $itemkey;
+        $record = $DB->get_record(
+            'local_stackmathgame_inventory',
+            ['profileid' => $profile->id, 'itemkey' => $itemkey]
+        );
+        $now = time();
+        if ($record) {
+            $record->quantity = (int)$record->quantity + 1;
+            $record->timemodified = $now;
+            $DB->update_record('local_stackmathgame_inventory', $record);
+        } else {
+            $DB->insert_record('local_stackmathgame_inventory', (object)[
+                'profileid' => (int)$profile->id,
+                'itemkey' => $itemkey,
+                'quantity' => 1,
+                'statejson' => json_encode(['source' => 'stackmathgame'], JSON_UNESCAPED_UNICODE),
+                'timecreated' => $now,
+                'timemodified' => $now,
+            ]);
+        }
     }
 
     /**

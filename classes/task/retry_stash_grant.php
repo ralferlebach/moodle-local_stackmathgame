@@ -42,19 +42,34 @@ class retry_stash_grant extends \core\task\adhoc_task {
     /**
      * Queue a retry for one scene, unless one is queued already.
      *
+     * The task carries the grant's identity (issue #24): the question the scene was solved for and
+     * the item that was owed, not only where it was. grant_once() checks both again before paying.
+     *
      * @param int $profileid The profile.
      * @param int $cmid The quiz course-module ID.
      * @param int $quizid The quiz ID.
      * @param int $slot The slot.
      * @param int $attempt Which try this will be, from 1.
+     * @param int $qbe The question bank entry the scene was solved for.
+     * @param int $stashitemid The block_stash item owed, 0 for the local inventory.
      */
-    public static function queue(int $profileid, int $cmid, int $quizid, int $slot, int $attempt = 1): void {
+    public static function queue(
+        int $profileid,
+        int $cmid,
+        int $quizid,
+        int $slot,
+        int $attempt = 1,
+        int $qbe = 0,
+        int $stashitemid = 0
+    ): void {
         $task = new self();
         $task->set_custom_data((object)[
             'profileid' => $profileid,
             'cmid' => $cmid,
             'quizid' => $quizid,
             'slot' => $slot,
+            'qbe' => $qbe,
+            'stashitemid' => $stashitemid,
             'attempt' => $attempt,
         ]);
         $task->set_next_run_time(time() + self::DELAY);
@@ -72,19 +87,61 @@ class retry_stash_grant extends \core\task\adhoc_task {
         if (!$profile) {
             return;
         }
+        $qbe = (int)($data->qbe ?? 0);
+        $item = (int)($data->stashitemid ?? 0);
         try {
-            $result = stash_bridge::grant_once($profile, (int)$data->cmid, (int)$data->quizid, (int)$data->slot, []);
-            mtrace($result === null ? 'stash grant: already granted' : 'stash grant: granted ' . $result['itemkey']);
+            $result = stash_bridge::grant_once(
+                $profile,
+                (int)$data->cmid,
+                (int)$data->quizid,
+                (int)$data->slot,
+                ['qbe' => $qbe],
+                $qbe,
+                $item
+            );
+            if ($result === null) {
+                mtrace('stash grant: already granted');
+            } else if (!empty($result['refused'])) {
+                // Not paid, and not retried: the scene or its reward is no longer what was owed.
+                \local_stackmathgame\external\api::log_event(
+                    $profile,
+                    (int)$data->quizid,
+                    0,
+                    'grant_refused',
+                    'task.retry_stash_grant',
+                    ['cmid' => (int)$data->cmid, 'slot' => (int)$data->slot, 'qbe' => $qbe,
+                        'stashitemid' => (int)($result['stashitemid'] ?? 0), 'reason' => (string)$result['refused']]
+                );
+                mtrace('stash grant: refused (' . $result['refused'] . ')');
+            } else {
+                mtrace('stash grant: granted ' . $result['itemkey']);
+            }
         } catch (\Throwable $e) {
             $attempt = (int)$data->attempt;
             if ($attempt < self::MAX_ATTEMPTS) {
-                self::queue((int)$data->profileid, (int)$data->cmid, (int)$data->quizid, (int)$data->slot, $attempt + 1);
+                self::queue(
+                    (int)$data->profileid,
+                    (int)$data->cmid,
+                    (int)$data->quizid,
+                    (int)$data->slot,
+                    $attempt + 1,
+                    $qbe,
+                    $item
+                );
                 mtrace('stash grant: failed again (' . $e->getMessage() . '), try ' . ($attempt + 1) . ' queued');
                 return;
             }
+            $key = profile_service::scene_storage_key(
+                profile_service::decode_json_field($profile->progressjson),
+                (int)$data->cmid,
+                (int)$data->slot,
+                $qbe
+            );
             profile_service::apply_progress((int)$profile->id, [
-                'progress' => profile_service::node_patch((int)$data->cmid, (int)$data->slot, [
+                'progress' => profile_service::node_patch((int)$data->cmid, (int)$key, [
                     'pendinggrant' => [
+                        'qbe' => $qbe,
+                        'stashitemid' => $item,
                         'bridge' => 'stash',
                         'gaveup' => time(),
                         'error' => \core_text::substr($e->getMessage(), 0, 200),

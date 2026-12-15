@@ -1,5 +1,81 @@
 # Changelog
 
+## 2026121500
+
+Re-audit of 15 December 2026 on `8d69cf65` (open: #4, #5, #9, #14-#16, #18-#24, #27-#30).
+
+### CI and test infrastructure (#18, #19, #28)
+- **Grunt stale on CI (16 files).** The builds were made with `npm install`, which resolves newer
+  Babel and Terser than Moodle's `npm-shrinkwrap.json`; CI installs with `npm ci` and produced
+  other bytes for the same source - `.min.js` and `.map` alike. All AMD builds (root and the three
+  modes) are rebuilt with the pinned toolchain; a second clean rebuild is byte-identical, js and
+  maps. `tools/check_amd_fresh.sh` says how to build. `tests/playwright/e2e-artifacts/.last-run.json`
+  (test output, versioned by mistake) is removed (`db/removed_files.txt`, `.gitignore`).
+- **Collaboration suite hung at every attempt start.** `ubuntu-latest` moved to Ubuntu 26.04, whose
+  Maxima 5.49.0 is built on GCL 2.7.1: STACK's CAS call from Moodle spins at full CPU instead of
+  answering, so `/mod/quiz/startattempt.php` never returned (reproduced locally with the very same
+  package; STACK's own healthcheck still reports "CAS OK"). The four browser/load workflows are
+  pinned to `ubuntu-24.04` like the moodle-plugin-ci jobs, and `.github/check-maxima.sh` fails a run
+  at once on a GCL 2.7 build. The attempt-start helper no longer races a snapshot of the page: it
+  waits for the attempt page or Moodle's dialog and, if neither comes, names the request the
+  browser is still waiting for. Failure runs show unanswered server requests and running CAS
+  processes; the installed sibling plugins are logged with branch and SHA.
+- **k6 race in CI (#19).** The workflow passed neither `VERIFYTOKEN` nor `FIELDPREFIX`, so the race
+  stopped in its setup. `tests/load/run_capacity_race.sh` is now the single entry point for CI and
+  local runs (all seed values, tokens masked, k6's exit status unchanged); a negative run with an
+  unreadable final profile (`FAULT=teardown-profile`) must fail.
+
+### Scene identity, rewards and grants (#9, #21, #22, #23, #24)
+- **#22** A scene is the question it was earned for (question bank entry), not a slot number:
+  progress follows a reordered question, a replaced question starts afresh, removed questions and
+  deleted activities no longer count (solves, rewards, quest stages, HUD, summary). An attempt keeps
+  its own layout; its answers progress the scene of the question it holds. Scene entries are
+  written whole, never merged into another question's entry. Upgrade step 2026121500 records the
+  question for entries written before (`progressjson.migrations`: `backfill_scene_qbe`).
+- **#9** An alternatives page is one node: it pays `pick` solves in total across attempts; a retry
+  that hands out another alternative lets the player on but pays nothing. Its alternatives share
+  one reward lock, and the way on comes from the node's card, not from the alternative drawn.
+- **#24** The stash grant has a stable identity (profile, activity, question, item). Locks in a fixed
+  order - grant, item, profile - are held until the transaction commits; errors roll back
+  explicitly. Before paying, the scene is checked again: an owed grant after a reset, a replaced or
+  removed question or a changed reward is refused and logged (`grant_refused`) instead of paid. The
+  owed note and the retry task are written in one transaction. A grant requested inside a caller's
+  transaction is deferred to the retry task.
+- **#23** A disabled block_stash (Manage blocks) switches the integration off: rewards go to the game's
+  own inventory, as without the block. Privacy deletion also removes queued grant retries.
+
+### Privacy and read/write boundary (#27)
+- The privacy export writes the game log in parts of 500 events: peak memory stays at 2.5 MiB for
+  50 000 events (was 162 MiB). `tests/security/get_guard.php` proves over HTTP that GET - even with a
+  valid session key - changes no game table, with a POST as positive control.
+
+### Lifecycle (#29)
+- Backup and restore with user data: the copy has its own ids throughout, players' progress does not
+  travel into it, and reset or deletion of the copy leave the original untouched (unit test).
+
+### Browser tests (#4, #14, #20)
+- Each mode's assets are asserted positively from its own package, on the first visit and after a
+  reload (RPG stage, Exit guide, Mentor avatar); the Design Studio shows bundled and imported
+  previews from their own files and the placeholder where a package has none.
+- The runtime matrix runs every cell by default, uses real browser zoom (viewport and device pixel
+  ratio, not CSS zoom), a touch phone, and asserts no sideways scrolling, the mode's surface within
+  the first screen and the input surface (editor or STACK field). Two composition faults it found are
+  fixed: the RPG question scrolls inside its parchment instead of pushing the stage off the first
+  screen, and the mentor stays at the bottom of the window while a long question scrolls.
+
+### Runtime (#15, #16)
+- **Firefox, editor on, equivalence chain:** after a check the editor rows were gone and the bare
+  field stayed. The STACK Math Editor does not re-initialise a replaced question (stackmatheditor#100);
+  the engine's safety net - reload when nothing is lost - decided while the check was still running,
+  when the old, still enhanced question part was on the page, and ended. It now decides only after
+  the check. The Firefox journeys with the editor on (chain, wrong first line, 390 px, 200 %,
+  multi-field) pass.
+
+### Quality (#28)
+- All 101 PHPUnit deprecations on PHPUnit 11.5 are metadata in doc-comments (`@covers`,
+  `@coversNothing`, `@dataProvider`, `@runInSeparateProcess`), kept while Moodle 4.5 (PHPUnit 9.6, no
+  attributes) is supported.
+
 ## 2026090258
 
 Re-audit of 14 December 2026 on `d909bd54` (issues #1, #3-#5, #7-#9, #13-#16, #18-#30).

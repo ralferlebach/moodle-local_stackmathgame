@@ -54,6 +54,67 @@ abstract class game_quiz_testcase extends advanced_testcase {
     protected int $fixturestackslot = 0;
 
     /**
+     * Start an attempt of the fixture quiz as a user, with immediate feedback.
+     *
+     * @param \stdClass $user The user.
+     * @param int $number The attempt number.
+     * @return \mod_quiz\quiz_attempt The attempt.
+     */
+    protected function start_attempt_as(\stdClass $user, int $number = 1): \mod_quiz\quiz_attempt {
+        $this->setUser($user);
+        $quizobj = \mod_quiz\quiz_settings::create($this->fixturequizid, (int)$user->id);
+        $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
+        $quba->set_preferred_behaviour('immediatefeedback');
+        $attempt = quiz_create_attempt($quizobj, $number, false, time(), false, (int)$user->id);
+        quiz_start_new_attempt($quizobj, $quba, $attempt, $number, time());
+        quiz_attempt_save_started($quizobj, $quba, $attempt);
+        return \mod_quiz\quiz_attempt::create($attempt->id);
+    }
+
+    /**
+     * Answer a shortanswer slot correctly ("frog", the generator's answer) through the production
+     * submit endpoint, as a user.
+     *
+     * @param \stdClass $user The user.
+     * @param \mod_quiz\quiz_attempt $attemptobj The attempt.
+     * @param int $slot The slot, in the attempt's own layout.
+     * @return array The submit result.
+     */
+    protected function solve_slot(\stdClass $user, \mod_quiz\quiz_attempt $attemptobj, int $slot): array {
+        $this->setUser($user);
+        $_POST['sesskey'] = sesskey();
+        $qa = $attemptobj->get_question_attempt($slot);
+        return \local_stackmathgame\external\submit_answer::execute((int)$attemptobj->get_attemptid(), $slot, [
+            ['name' => $qa->get_qt_field_name('answer'), 'value' => 'frog'],
+            ['name' => $qa->get_control_field_name('sequencecheck'), 'value' => (string)$qa->get_sequence_check_count()],
+        ]);
+    }
+
+    /**
+     * Add shortanswer questions to a quiz, one per page.
+     *
+     * Progress counts only for questions a quiz really has (issue #22: no ghost scenes), so a
+     * fixture quiz that should carry progress needs questions.
+     *
+     * @param \stdClass $quiz The quiz record (as create_module() returns it).
+     * @param int $count How many.
+     * @return int[] The question IDs, in slot order.
+     */
+    protected function add_quiz_questions(\stdClass $quiz, int $count): array {
+        /** @var \core_question_generator $questiongenerator */
+        $questiongenerator = $this->getDataGenerator()->get_plugin_generator('core_question');
+        $category = $questiongenerator->create_question_category();
+        $ids = [];
+        for ($i = 0; $i < $count; $i++) {
+            $id = (int)$questiongenerator->create_question('shortanswer', null, ['category' => $category->id])->id;
+            quiz_add_quiz_question($id, $quiz);
+            $ids[] = $id;
+        }
+        \mod_quiz\quiz_settings::create($quiz->id)->get_grade_calculator()->recompute_quiz_sumgrades();
+        return $ids;
+    }
+
+    /**
      * Create a course, a game-enabled quiz with $slots questions, and map it.
      *
      * @param int $slots How many questions to add.

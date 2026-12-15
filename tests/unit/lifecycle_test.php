@@ -72,6 +72,7 @@ final class lifecycle_test extends game_quiz_testcase {
             'course' => $this->fixturecourse->id, 'preferredbehaviour' => 'stackmathgame', 'questionsperpage' => 1,
         ]);
         $this->b = ['cmid' => (int)$quiz->cmid, 'quizid' => (int)$quiz->id];
+        $this->add_quiz_questions($quiz, 1);
         $config = \local_stackmathgame\game\quiz_configurator::ensure_default($this->b['cmid']);
         $DB->update_record('local_stackmathgame', (object)['id' => $config->id, 'labelid' => $this->labelid, 'enabled' => 1]);
 
@@ -95,9 +96,10 @@ final class lifecycle_test extends game_quiz_testcase {
     /**
      * Back up the fixture course and restore it as a new course.
      *
+     * @param bool $users Whether the backup includes user data.
      * @return int The new course id.
      */
-    private function backup_and_restore(): int {
+    private function backup_and_restore(bool $users = false): int {
         global $CFG, $USER;
 
         $bc = new \backup_controller(
@@ -108,7 +110,7 @@ final class lifecycle_test extends game_quiz_testcase {
             \backup::MODE_GENERAL,
             $USER->id
         );
-        $bc->get_plan()->get_setting('users')->set_value(false);
+        $bc->get_plan()->get_setting('users')->set_value($users);
         $bc->execute_plan();
         $file = $bc->get_results()['backup_destination'];
         $bc->destroy();
@@ -124,6 +126,9 @@ final class lifecycle_test extends game_quiz_testcase {
             $USER->id,
             \backup::TARGET_NEW_COURSE
         );
+        if ($users) {
+            $rc->get_plan()->get_setting('users')->set_value(true);
+        }
         $this->assertTrue($rc->execute_precheck());
         $rc->execute_plan();
         $rc->destroy();
@@ -189,6 +194,81 @@ final class lifecycle_test extends game_quiz_testcase {
         }
         // The source is untouched.
         $this->assertSame(25, flow_service::get_slot_config($this->a['cmid'], 1)['rewards']['score']);
+    }
+
+    /**
+     * With user data (issue #29): the restored activity has its own ids throughout, the players'
+     * game progress does not travel into it (the campaign's profiles stay with the original
+     * activities, where they were earned), and deleting or resetting the copy leaves the original's
+     * progress, configuration and campaign untouched.
+     */
+    public function test_backup_restore_with_user_data(): void {
+        global $DB;
+
+        $student = $this->getDataGenerator()->create_user();
+        $this->getDataGenerator()->enrol_user($student->id, $this->fixturecourse->id, 'student');
+        $profile = profile_service::get_or_create((int)$student->id, $this->labelid);
+        $qbe = (int)$DB->get_field_sql(
+            "SELECT r.questionbankentryid FROM {quiz_slots} s
+               JOIN {question_references} r ON r.itemid = s.id AND r.component = 'mod_quiz' AND r.questionarea = 'slot'
+              WHERE s.quizid = :q AND s.slot = 1",
+            ['q' => $this->a['quizid']]
+        );
+        profile_service::apply_progress((int)$profile->id, [
+            'scoredelta' => 25,
+            'progress' => profile_service::node_patch(
+                $this->a['cmid'],
+                1,
+                ['solved' => 1, 'state' => 'gradedright', 'qbe' => $qbe]
+            ),
+        ]);
+        $DB->insert_record('local_stackmathgame_inventory', (object)['profileid' => $profile->id, 'itemkey' => 'gem',
+            'quantity' => 2, 'statejson' => '{}', 'timecreated' => time(), 'timemodified' => time()]);
+        $profiles = $DB->count_records('local_stackmathgame_profile');
+        $labels = $DB->count_records('local_stackmathgame_label');
+
+        $newcourseid = $this->backup_and_restore(true);
+
+        $config = $this->config_like_a($newcourseid);
+        $newcmid = (int)$config->cmid;
+        $newquizid = (int)$DB->get_field('course_modules', 'instance', ['id' => $newcmid]);
+        $this->assertNotEquals($this->a['cmid'], $newcmid);
+        $this->assertNotEquals($this->a['quizid'], $newquizid);
+        $this->assertSame($this->labelid, (int)$config->labelid);
+        $this->assertSame($labels, $DB->count_records('local_stackmathgame_label'), 'The restore duplicated a campaign.');
+        $this->assertTrue($DB->record_exists('user_enrolments', ['userid' => $student->id]), 'User data did not travel.');
+        // Map rows: the restored quiz's own slots and questions, as many as the source has.
+        foreach ($DB->get_records('local_stackmathgame_questionmap', ['cmid' => $newcmid]) as $row) {
+            $this->assertTrue($DB->record_exists_sql(
+                'SELECT 1 FROM {quiz_slots} s
+                   JOIN {question_references} r ON r.itemid = s.id AND r.component = :c AND r.questionarea = :a
+                   JOIN {question_versions} v ON v.questionbankentryid = r.questionbankentryid
+                  WHERE s.quizid = :q AND s.slot = :slot AND v.questionid = :qid',
+                ['c' => 'mod_quiz', 'a' => 'slot', 'q' => $newquizid, 'slot' => $row->slotnumber, 'qid' => $row->questionid]
+            ));
+        }
+        $this->assertSame(
+            $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $this->a['cmid']]),
+            $DB->count_records('local_stackmathgame_questionmap', ['cmid' => $newcmid])
+        );
+        // No game data of players in the copy: profiles are the campaign's and stay where they were earned.
+        $this->assertSame($profiles, $DB->count_records('local_stackmathgame_profile'), 'A profile was duplicated.');
+        $stored = $DB->get_record('local_stackmathgame_profile', ['id' => $profile->id]);
+        $this->assertSame([], profile_service::solved_slots($stored, $newcmid), 'Progress appeared in the restored activity.');
+        $this->assertSame([1 => true], profile_service::solved_slots($stored, $this->a['cmid']));
+
+        // Reset and delete of the copy leave the original alone.
+        reset_course_userdata((object)['id' => $newcourseid, 'reset_quiz_attempts' => 1,
+            'reset_start_date' => 0, 'reset_end_date' => 0]);
+        delete_course($newcourseid, false);
+        $stored = $DB->get_record('local_stackmathgame_profile', ['id' => $profile->id]);
+        $this->assertSame([1 => true], profile_service::solved_slots($stored, $this->a['cmid']), 'The original lost progress.');
+        $this->assertSame(25, (int)$stored->score);
+        $this->assertSame(2, (int)$DB->get_field('local_stackmathgame_inventory', 'quantity', ['profileid' => $profile->id]));
+        $this->assertFalse($DB->record_exists('local_stackmathgame', ['cmid' => $newcmid]));
+        $this->assertFalse($DB->record_exists('local_stackmathgame_questionmap', ['cmid' => $newcmid]));
+        $this->assertSame(25, flow_service::get_slot_config($this->a['cmid'], 1)['rewards']['score']);
+        $this->assertTrue($DB->record_exists('local_stackmathgame_label', ['id' => $this->labelid]));
     }
 
     /**

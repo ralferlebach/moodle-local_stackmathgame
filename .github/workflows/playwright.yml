@@ -13,7 +13,9 @@ on:
 
 jobs:
   playwright:
-    runs-on: ubuntu-latest
+    # Pinned like the moodle-plugin-ci jobs. ubuntu-latest moved to 26.04, whose Maxima 5.49 (GCL 2.7)
+    # hangs on STACK calls from Moodle - every attempt start timed out (issue #18, L18b).
+    runs-on: ubuntu-24.04
 
     services:
       postgres:
@@ -60,6 +62,7 @@ jobs:
           # install_database.php aborts and the whole environment fails to come up.
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends maxima maxima-share gnuplot-nox
+          bash plugin/.github/check-maxima.sh
 
       - name: Install the plugin ecosystem into Moodle
         run: |
@@ -81,6 +84,9 @@ jobs:
               || git clone --depth 1 --branch "$defbranch" \
                  "https://github.com/${repo}.git" "$src"
             mkdir -p "$(dirname "moodle/$dest")"
+            # The installed state is part of the evidence: record what was actually tested.
+            echo "$repo $(git -C "$src" rev-parse --abbrev-ref HEAD) $(git -C "$src" rev-parse HEAD)" \
+              | tee -a "$RUNNER_TEMP/sibling-shas.txt"
             cp -a "$src" "moodle/$dest"
             rm -rf "moodle/$dest/.git"
           }
@@ -213,6 +219,19 @@ jobs:
         if: failure()
         run: tail -100 /tmp/moodle-server.log || true
 
+      # What the server was busy with when the browser gave up: requests the PHP server accepted
+      # but never answered, and any CAS processes still running. A hung attempt start showed up
+      # only as "status -1" in the trace, without this the cause had to be reconstructed offline.
+      - name: Show unanswered requests and running CAS processes on failure
+        if: failure()
+        run: |
+          echo "Angenommene, nie beantwortete Verbindungen:"
+          awk '/Accepted/ {acc[$NF=="Accepted" ? $(NF-1) : $NF]=$0}
+               /Closing/ {delete acc[$(NF-1)]}
+               END {for (k in acc) print "  " acc[k]}' /tmp/moodle-server.log || true
+          echo "Laufende Maxima-Prozesse:"
+          ps -eo pid,etime,time,stat,args | grep -i '[m]axima' || echo "  keine"
+
       # Two mutually exclusive artefacts, chosen by outcome.
       #
       # Green: the full report including videos - it documents the intended journey and its
@@ -253,6 +272,7 @@ jobs:
         run: |
           dest="$RUNNER_TEMP/playwright-failures"
           mkdir -p "$dest"
+          cp "$RUNNER_TEMP/sibling-shas.txt" "$dest/" 2>/dev/null || true
           if [ -s /tmp/moodle-server.log ]; then
             gzip -c /tmp/moodle-server.log > "$dest/moodle-server.log.gz"
             echo "Serverlog beigelegt ($(du -h /tmp/moodle-server.log | cut -f1) unkomprimiert)."

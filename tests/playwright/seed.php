@@ -67,53 +67,100 @@ $course = create_course((object) [
     'visible' => 1,
 ]);
 
-// One question per page: the branch resolver navigates between pages, so several slots on one
-// page would make the journey assert against a navigation the plugin does not drive.
-$cm = smg_seed_create_quiz($course, 'The forest of equations');
-$cmid = (int)($cm->coursemodule ?? $cm->cmid ?? 0);
-$quizid = (int)$cm->instance;
-$quizrecord = $DB->get_record('quiz', ['id' => $quizid], '*', MUST_EXIST);
+/**
+ * Create a game quiz with the fixture questions and the given bundled design.
+ *
+ * @param \stdClass $course The course.
+ * @param string $name The quiz name.
+ * @param string $designslug Slug of the bundled design the quiz plays with.
+ * @return array [cmid, quizid, 1 when real STACK questions were used]
+ */
+function smg_seed_game_quiz(\stdClass $course, string $name, string $designslug): array {
+    global $DB;
+    // One question per page: the branch resolver navigates between pages, so several slots on one
+    // page would make the journey assert against a navigation the plugin does not drive.
+    $cm = smg_seed_create_quiz($course, $name);
+    $cmid = (int)($cm->coursemodule ?? $cm->cmid ?? 0);
+    $quizid = (int)$cm->instance;
+    $quizrecord = $DB->get_record('quiz', ['id' => $quizid], '*', MUST_EXIST);
 
-$qcategory = question_make_default_categories([\context_module::instance($cmid)]);
-$context = \context_module::instance($cmid);
-$fixturedir = __DIR__ . '/../fixtures';
-$stackfixture = $fixturedir . '/stack_playwright.xml';
+    $qcategory = question_make_default_categories([\context_module::instance($cmid)]);
+    $context = \context_module::instance($cmid);
+    $fixturedir = __DIR__ . '/../fixtures';
+    $stackfixture = $fixturedir . '/stack_playwright.xml';
 
-// Real STACK questions when a fixture is present, plain ones otherwise. The navigation,
-// settings, asset and accessibility journeys are meaningful either way; only the
-// STACK-specific feedback assertions need the real thing.
-$usedstack = 0;
-$added = 0;
-if (is_readable($stackfixture)) {
-    $added = smg_seed_import_questions($stackfixture, $qcategory, $course, $quizrecord, $context);
-    $usedstack = $added > 0 ? 1 : 0;
-}
-if ($added === 0) {
-    $added = smg_seed_import_questions(
-        $fixturedir . '/fallback_questions.xml',
-        $qcategory,
-        $course,
-        $quizrecord,
-        $context
-    );
-}
-if ($added === 0) {
-    cli_error('No questions could be imported - check tests/fixtures/.');
-}
-\mod_quiz\quiz_settings::create($quizid)->get_grade_calculator()->recompute_quiz_sumgrades();
+    // Real STACK questions when a fixture is present, plain ones otherwise. The navigation,
+    // settings, asset and accessibility journeys are meaningful either way; only the
+    // STACK-specific feedback assertions need the real thing.
+    $usedstack = 0;
+    $added = 0;
+    if (is_readable($stackfixture)) {
+        $added = smg_seed_import_questions($stackfixture, $qcategory, $course, $quizrecord, $context);
+        $usedstack = $added > 0 ? 1 : 0;
+    }
+    if ($added === 0) {
+        $added = smg_seed_import_questions(
+            $fixturedir . '/fallback_questions.xml',
+            $qcategory,
+            $course,
+            $quizrecord,
+            $context
+        );
+    }
+    if ($added === 0) {
+        cli_error('No questions could be imported - check tests/fixtures/.');
+    }
+    \mod_quiz\quiz_settings::create($quizid)->get_grade_calculator()->recompute_quiz_sumgrades();
 
-// Game configuration. The specs assert against the RPG design because it is the one with the
-// richest asset manifest, so a missing asset shows up as a visible failure rather than a
-// silently absent decoration.
+    // The design decides which mode plays and which package the assets come from (issue #4).
+    $config = \local_stackmathgame\game\quiz_configurator::ensure_default($cmid);
+    $config->enabled = 1;
+    $config->designid = (int)$DB->get_field('local_stackmathgame_design', 'id', ['slug' => $designslug], MUST_EXIST);
+    $DB->update_record('local_stackmathgame', $config);
+    \local_stackmathgame\local\service\question_map_service::ensure_for_cmid($cmid);
+    return [$cmid, $quizid, $usedstack];
+}
+
 \local_stackmathgame\game\theme_manager::seed_default_theme();
-$config = \local_stackmathgame\game\quiz_configurator::ensure_default($cmid);
-$config->enabled = 1;
-$rpg = $DB->get_record('local_stackmathgame_design', ['slug' => 'rpg_default'], '*', IGNORE_MISSING);
-if ($rpg) {
-    $config->designid = (int)$rpg->id;
+// The RPG quiz is the main one: its design has the richest asset manifest, so a missing asset
+// shows up as a visible failure rather than a silently absent decoration. One quiz per further
+// mode lets the asset journey assert each mode's own package (issue #4, L04).
+[$cmid, $quizid, $usedstack] = smg_seed_game_quiz($course, 'The forest of equations', 'rpg_default');
+[$cmidexit] = smg_seed_game_quiz($course, 'The locked laboratory', 'exitgames_default');
+[$cmidmentor] = smg_seed_game_quiz($course, 'Ask the mentor', 'wisewizzard_default');
+
+/**
+ * Import a design package for the preview checks (issue #14): one with a preview image, one without.
+ *
+ * @param string $source A package directory or a .zip file.
+ * @param string $slug The slug the package declares, to find it again on a second seed.
+ * @return string The design's display name, '' when the import failed.
+ */
+function smg_seed_import_design(string $source, string $slug): string {
+    global $DB;
+    if (!$DB->record_exists('local_stackmathgame_design', ['slug' => $slug])) {
+        $zippath = $source;
+        if (is_dir($source)) {
+            $zippath = make_request_directory() . '/' . $slug . '.zip';
+            $zip = new \ZipArchive();
+            $zip->open($zippath, \ZipArchive::CREATE);
+            $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($source, \FilesystemIterator::SKIP_DOTS));
+            foreach ($files as $file) {
+                $zip->addFile((string)$file, substr((string)$file, strlen($source) + 1));
+            }
+            $zip->close();
+        }
+        $result = \local_stackmathgame\studio\theme_importer::import_file($zippath, $slug . '.zip');
+        if (empty($result['success'])) {
+            fwrite(STDERR, 'Design import failed (' . $slug . '): ' . $result['error'] . "\n");
+            return '';
+        }
+    }
+    return (string)$DB->get_field('local_stackmathgame_design', 'name', ['slug' => $slug]);
 }
-$DB->update_record('local_stackmathgame', $config);
-\local_stackmathgame\local\service\question_map_service::ensure_for_cmid($cmid);
+
+$designwithpreview = smg_seed_import_design(__DIR__ . '/../fixtures/designs/rpg_industry', 'rpg_industry');
+$designwithoutpreview = smg_seed_import_design(__DIR__ . '/../fixtures/demo_design_valid.zip', 'demo_rpg');
 
 /**
  * Create a confirmed user and enrol them into the seeded course.
@@ -175,6 +222,10 @@ echo "export SMG_COURSE_ID='" . $course->id . "'\n";
 echo "export SMG_COURSE_NAME='" . $coursename . "'\n";
 echo "export SMG_CMID='" . $cmid . "'\n";
 echo "export SMG_QUIZID='" . $quizid . "'\n";
+echo "export SMG_CMID_EXIT='" . $cmidexit . "'\n";
+echo "export SMG_CMID_MENTOR='" . $cmidmentor . "'\n";
+echo "export SMG_DESIGN_WITH_PREVIEW='" . $designwithpreview . "'\n";
+echo "export SMG_DESIGN_WITHOUT_PREVIEW='" . $designwithoutpreview . "'\n";
 echo "export SMG_HAS_STACK='" . $usedstack . "'\n";
 echo "export SMG_TEACHER_USER='smgteacher'\n";
 echo "export SMG_TEACHER_PASS='Smg-Teach-Pass!1'\n";

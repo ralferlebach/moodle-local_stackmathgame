@@ -292,6 +292,12 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             // scene they were clipped: a 27% column inside an overflow:hidden stage has no room for
             // an editor toolbar or a multi-line equivalence chain, and STACK's feedback had nowhere
             // to go at all.
+            // The question scrolls inside the panel instead of pushing the stage down (issue #20):
+            // a long text, an editor toolbar or a growing equivalence chain stays reachable, and
+            // the scene keeps its place on the first screen on a desktop, a phone and at 200 %.
+            // Check and feedback stay outside the scrolled part, always in view.
+            '.smg-rpg-question{max-height:34vh;overflow:auto;overscroll-behavior:contain;}',
+            '.smg-rpg-feedback{max-height:18vh;overflow:auto;}',
             '.smg-rpg-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-top:.6rem;}',
             '.smg-rpg-actions:empty,.smg-rpg-actions[hidden]{display:none;}',
             '.smg-rpg-feedback:empty{display:none;}',

@@ -29,6 +29,60 @@ use local_stackmathgame\local\service\profile_service;
  */
 final class profile_service_test extends advanced_testcase {
     /**
+     * A quiz with real questions: progress counts only for questions a quiz has (issue #22).
+     *
+     * @param int $questions How many questions, one per slot.
+     * @return array [cmid, quiz record, slot => qbe]
+     */
+    private function quiz_with_questions(int $questions): array {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/quiz/locallib.php');
+        $this->resetAfterTest();
+        $generator = $this->getDataGenerator();
+        $quiz = $generator->create_module('quiz', ['course' => $generator->create_course()->id, 'questionsperpage' => 1]);
+        $questiongenerator = $generator->get_plugin_generator('core_question');
+        $category = $questiongenerator->create_question_category();
+        for ($i = 0; $i < $questions; $i++) {
+            quiz_add_quiz_question(
+                $questiongenerator->create_question('shortanswer', null, ['category' => $category->id])->id,
+                $quiz
+            );
+        }
+        return [(int)$quiz->cmid, $quiz, $this->layout((int)$quiz->id)];
+    }
+
+    /**
+     * The quiz's slot => question bank entry, read from the database.
+     *
+     * @param int $quizid The quiz.
+     * @return array Slot => qbe.
+     */
+    private function layout(int $quizid): array {
+        global $DB;
+        $rows = $DB->get_records_sql(
+            "SELECT qs.slot, qr.questionbankentryid
+               FROM {quiz_slots} qs
+               JOIN {question_references} qr ON qr.itemid = qs.id AND qr.component = 'mod_quiz' AND qr.questionarea = 'slot'
+              WHERE qs.quizid = :quizid",
+            ['quizid' => $quizid]
+        );
+        $layout = [];
+        foreach ($rows as $row) {
+            $layout[(int)$row->slot] = (int)$row->questionbankentryid;
+        }
+        return $layout;
+    }
+
+    /**
+     * Forget the request-scoped map views, as a new request would.
+     */
+    private function new_request(): void {
+        foreach (['mapview', 'mapentries', 'mapsync'] as $area) {
+            \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', $area)->purge();
+        }
+    }
+
+    /**
      * Level calculation: boundary and typical values.
      *
      * @dataProvider xp_level_provider
@@ -99,20 +153,22 @@ final class profile_service_test extends advanced_testcase {
      * Slot stored as scalar string is returned as-is.
      */
     public function test_get_slot_state_scalar(): void {
+        [$cmid] = $this->quiz_with_questions(3);
         $profile = (object)[
-            'progressjson' => json_encode(profile_service::node_patch(7, 3, ['state' => 'gradedright'])),
+            'progressjson' => json_encode(profile_service::node_patch($cmid, 3, ['state' => 'gradedright'])),
         ];
-        $this->assertSame('gradedright', profile_service::get_slot_state($profile, 3, 7));
+        $this->assertSame('gradedright', profile_service::get_slot_state($profile, 3, $cmid));
     }
 
     /**
      * Slot stored as array reads the 'state' key.
      */
     public function test_get_slot_state_array(): void {
+        [$cmid] = $this->quiz_with_questions(2);
         $profile = (object)[
-            'progressjson' => json_encode(profile_service::node_patch(7, 2, ['state' => 'gradedpartial', 'attempts' => 2])),
+            'progressjson' => json_encode(profile_service::node_patch($cmid, 2, ['state' => 'gradedpartial', 'attempts' => 2])),
         ];
-        $this->assertSame('gradedpartial', profile_service::get_slot_state($profile, 2, 7));
+        $this->assertSame('gradedpartial', profile_service::get_slot_state($profile, 2, $cmid));
     }
 
     /**
@@ -182,14 +238,16 @@ final class profile_service_test extends advanced_testcase {
      */
     public function test_build_summary_mixed_slots(): void {
         // Two activities of the label: the summary counts both, each scene once.
+        [$a] = $this->quiz_with_questions(3);
+        [$b] = $this->quiz_with_questions(2);
         $progress = [
             profile_service::ACTIVITIES => [
-                '11' => [profile_service::SLOTS => [
+                (string)$a => [profile_service::SLOTS => [
                     '1' => ['state' => 'gradedright'],
                     '2' => ['state' => 'gradedwrong'],
                     '3' => ['state' => 'gradedpartial'],
                 ]],
-                '12' => [profile_service::SLOTS => [
+                (string)$b => [profile_service::SLOTS => [
                     '1' => ['state' => 'gradedright'],
                     '2' => 'complete',
                 ]],
@@ -210,18 +268,20 @@ final class profile_service_test extends advanced_testcase {
      * The same slot number in two activities is two scenes (issue #22).
      */
     public function test_slots_are_scoped_by_activity(): void {
+        [$a] = $this->quiz_with_questions(3);
+        [$b] = $this->quiz_with_questions(3);
         $progress = array_replace_recursive(
-            profile_service::node_patch(11, 3, ['state' => 'complete', 'solved' => 1, 'fraction' => 1.0]),
-            profile_service::node_patch(12, 1, ['state' => 'gradedwrong', 'solved' => 0, 'fraction' => 0.0])
+            profile_service::node_patch($a, 3, ['state' => 'complete', 'solved' => 1, 'fraction' => 1.0]),
+            profile_service::node_patch($b, 1, ['state' => 'gradedwrong', 'solved' => 0, 'fraction' => 0.0])
         );
         $profile = (object)['progressjson' => json_encode($progress)];
 
-        $this->assertTrue(profile_service::is_slot_solved($profile, 3, 11));
-        $this->assertFalse(profile_service::is_slot_solved($profile, 3, 12), 'Quiz 12 inherited quiz 11\'s scene.');
-        $this->assertSame([3 => true], profile_service::solved_slots($profile, 11));
-        $this->assertSame([], profile_service::solved_slots($profile, 12));
-        $this->assertSame(1.0, profile_service::get_slot_fraction($profile, 3, 11));
-        $this->assertNull(profile_service::get_slot_fraction($profile, 3, 12));
+        $this->assertTrue(profile_service::is_slot_solved($profile, 3, $a));
+        $this->assertFalse(profile_service::is_slot_solved($profile, 3, $b), 'Quiz b inherited quiz a\'s scene.');
+        $this->assertSame([3 => true], profile_service::solved_slots($profile, $a));
+        $this->assertSame([], profile_service::solved_slots($profile, $b));
+        $this->assertSame(1.0, profile_service::get_slot_fraction($profile, 3, $a));
+        $this->assertNull(profile_service::get_slot_fraction($profile, 3, $b));
     }
 
     /**

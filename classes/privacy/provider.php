@@ -354,8 +354,15 @@ class provider implements
         );
     }
 
+    /** @var int Events per exported part of the game log (issue #27): memory stays flat however long the log is. */
+    public const EVENT_EXPORT_CHUNK = 500;
+
     /**
-     * Export the user's game log, payload included.
+     * Export the user's game log, payload included, in parts of EVENT_EXPORT_CHUNK events.
+     *
+     * The log can hold tens of thousands of rows per user. Collecting them into one array kept all
+     * of them, decoded, in memory at once; each part is now written and released before the next is
+     * read, under eventlog/part-0001, part-0002, ... in time order.
      *
      * @param \context $context The system context.
      * @param int $userid The user.
@@ -364,6 +371,18 @@ class provider implements
         global $DB;
 
         $events = [];
+        $part = 0;
+        $flush = static function () use ($context, &$events, &$part): void {
+            if (!$events) {
+                return;
+            }
+            $part++;
+            writer::with_context($context)->export_data(
+                ['local_stackmathgame', 'eventlog', sprintf('part-%04d', $part)],
+                (object)['events' => $events]
+            );
+            $events = [];
+        };
         $rs = $DB->get_recordset('local_stackmathgame_eventlog', ['userid' => $userid], 'timecreated ASC, id ASC');
         foreach ($rs as $e) {
             $events[] = [
@@ -378,13 +397,37 @@ class provider implements
                 'payload' => json_decode((string)$e->payloadjson, true),
                 'timecreated' => \core_privacy\local\request\transform::datetime((int)$e->timecreated),
             ];
+            if (count($events) >= self::EVENT_EXPORT_CHUNK) {
+                $flush();
+            }
         }
         $rs->close();
-        if ($events) {
-            writer::with_context($context)->export_data(
-                ['local_stackmathgame', 'eventlog'],
-                (object)['events' => $events]
-            );
+        $flush();
+    }
+
+    /**
+     * Remove queued grant retries of the given profiles (issue #23): an owed grant is personal
+     * data too, and a retry left behind would pay into a profile that no longer exists.
+     *
+     * @param int[] $profileids The profiles.
+     */
+    private static function delete_queued_grants(array $profileids): void {
+        global $DB;
+        if (!$profileids) {
+            return;
+        }
+        $wanted = array_flip(array_map('intval', $profileids));
+        $tasks = $DB->get_records(
+            'task_adhoc',
+            ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant'],
+            '',
+            'id, customdata'
+        );
+        foreach ($tasks as $task) {
+            $data = json_decode((string)$task->customdata);
+            if (isset($wanted[(int)($data->profileid ?? 0)])) {
+                $DB->delete_records('task_adhoc', ['id' => $task->id]);
+            }
         }
     }
 
@@ -403,6 +446,7 @@ class provider implements
                 $DB->delete_records_select($table, "profileid {$insql}", $params);
             }
             $DB->delete_records_select('local_stackmathgame_eventlog', "profileid {$insql}", $params);
+            self::delete_queued_grants($profileids);
         }
         $DB->delete_records('local_stackmathgame_eventlog', ['userid' => $userid]);
         $DB->delete_records('local_stackmathgame_profile', ['userid' => $userid]);
@@ -451,6 +495,7 @@ class provider implements
             $DB->delete_records($table);
         }
         $DB->delete_records('local_stackmathgame_eventlog');
+        $DB->delete_records('task_adhoc', ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);
         $DB->delete_records('local_stackmathgame_profile');
         foreach (self::AUTHORED_TABLES as $table => $fields) {
             foreach ($fields as $field) {

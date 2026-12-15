@@ -100,8 +100,11 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
             '.smg-ww-next{display:inline-block;margin-top:.6em;font-size:.8em;}',
             // Wide screens: a row under the question, the tail pointing left at the avatar.
             '@media (min-width:991px){',
-            '.smg-ww-chat{position:relative;bottom:auto;right:auto;flex-direction:row;align-items:flex-start;',
-            'width:100%;margin:1rem 0;z-index:1;}',
+            // Sticky at the bottom of the window (issue #20): a long question - an editor toolbar, a
+            // growing equivalence chain - pushed the tutor below the first screen; it now stays in
+            // view while the question scrolls, and rests under the question once that has passed.
+            '.smg-ww-chat{position:sticky;bottom:0;right:auto;flex-direction:row;align-items:flex-start;',
+            'width:100%;margin:1rem 0;z-index:1;background:#fff;padding:.5rem 0;}',
             '.smg-ww-bubble{order:2;max-width:none;flex:1 1 auto;transform:scale(1,0);transform-origin:top;',
             'max-height:0;transition:transform .6s,max-height .6s;}',
             '.smg-ww-chat.is-open .smg-ww-bubble{max-height:20em;}',

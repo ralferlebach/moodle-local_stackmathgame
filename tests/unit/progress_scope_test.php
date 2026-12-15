@@ -236,11 +236,12 @@ final class progress_scope_test extends game_quiz_testcase {
     }
 
     /**
-     * A slot that now holds another question does not carry the old question's solve (#22, AK03).
+     * A slot that now holds another question does not carry the old question's solve; the solve
+     * goes with its question (#22, AK03).
      *
-     * Progress is kept by slot; each entry remembers the question it was earned for. After a
-     * reorder, slot 1 holds a question the player never answered, so it is not solved, pays its
-     * reward when solved, and does not open what follows it.
+     * Each entry remembers the question it was earned for. After a reorder, slot 1 holds a question
+     * the player never answered: it is not solved, pays its reward when solved and does not open
+     * what follows it - and the question that moved to slot 2 stays solved there.
      */
     public function test_a_reordered_slot_does_not_inherit_a_solve(): void {
         $config = flow_service::get_slot_config($this->a['cmid'], 1);
@@ -256,15 +257,16 @@ final class progress_scope_test extends game_quiz_testcase {
             profile_service::is_slot_solved($this->profile(), 1, $this->a['cmid']),
             'Slot 1 inherited the solve of the question that moved away.'
         );
-        $this->assertSame([], profile_service::solved_slots($this->profile(), $this->a['cmid']));
+        $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->a['cmid']));
 
-        // A new attempt has the new layout; solving slot 1 there is a first solve again.
+        // A new attempt has the new layout; solving slot 1 there is a first solve again, and the
+        // moved question's solve is not lost by writing the new one under the old key.
         $again = $this->answer($this->start($this->a), 1, 'frog');
         $this->assertTrue($again['firstsolve'], 'The new question in slot 1 was treated as already solved.');
-        $entry = profile_service::scene_slots(
-            json_decode($this->profile()->progressjson, true),
-            $this->a['cmid']
-        )['1'];
-        $this->assertSame(1, (int)$entry['replaced']['solved'], 'The replaced entry left no trace.');
+        $this->assertSame(
+            [1 => true, 2 => true],
+            profile_service::solved_slots($this->profile(), $this->a['cmid']),
+            'The moved question lost its solve when slot 1 was written.'
+        );
     }
 }

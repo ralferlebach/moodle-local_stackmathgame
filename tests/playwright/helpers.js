@@ -66,20 +66,34 @@ async function fillStable(field, value) {
  */
 async function loginAs(page, username, password) {
   await page.goto('/login/index.php');
-  // Let the page's JavaScript settle first, otherwise a component that initialises afterwards can
-  // still discard what was typed.
-  await page.waitForLoadState('domcontentloaded');
-  const form = page.locator('form[action*="login/index.php"]').first();
-  const user = form.locator('input[name="username"]');
-  const pass = form.locator('input[name="password"]');
-  await fillStable(user, username);
-  await fillStable(pass, password);
-  // Waited for, not just clicked: a page opened straight after the click overtook the login
-  // request, arrived without a session and showed the login form instead (issue #18).
-  await Promise.all([
-    page.waitForURL((url) => !/\/login\/index\.php/.test(url.toString()), { timeout: 30000 }),
-    form.locator('#loginbtn, button[type="submit"], input[type="submit"]').first().click(),
-  ]);
+  for (let attempt = 1; ; attempt++) {
+    // Let the page's JavaScript settle first, otherwise a component that initialises afterwards can
+    // still discard what was typed.
+    await page.waitForLoadState('domcontentloaded');
+    const form = page.locator('form[action*="login/index.php"]').first();
+    const user = form.locator('input[name="username"]');
+    const pass = form.locator('input[name="password"]');
+    await fillStable(user, username);
+    await fillStable(pass, password);
+    // Waited for, not just clicked: a page opened straight after the click overtook the login
+    // request, arrived without a session and showed the login form instead (issue #18). The wait
+    // ends on the outcome - signed in, or back on the login form.
+    await Promise.all([
+      page.waitForURL((url) => !/\/login\/index\.php$/.test(url.pathname) || url.search.includes('loginredirect'),
+        { timeout: 30000 }),
+      form.locator('#loginbtn, button[type="submit"], input[type="submit"]').first().click(),
+    ]);
+    if (!/\/login\/index\.php$/.test(new URL(page.url()).pathname)) {
+      return;
+    }
+    // Moodle answered with the login form again ("?loginredirect=1"): on a site whose caches were
+    // just purged, the very first sign-in of a fresh session is now and then refused once - seen
+    // in the server log as POST 303 -> GET /login/index.php?loginredirect=1. The form is filled
+    // in again, once; a second refusal is a real failure.
+    if (attempt >= 2) {
+      throw new Error(`Sign-in as ${username} was refused twice (still at ${page.url()}).`);
+    }
+  }
 }
 
 /**
@@ -180,6 +194,46 @@ async function chooseCourse(page, courseId, courseName) {
   await expect(hidden).toHaveValue(courseId);
 }
 
+/** How long an attempt start may take: STACK instantiates the question through the CAS. */
+const ATTEMPT_START_TIMEOUT = 45000;
+
+/**
+ * Record the requests the page has sent but not yet seen answered.
+ *
+ * Used to name the request a navigation is stuck on, instead of failing with a bare timeout.
+ *
+ * @param {import('@playwright/test').Page} page The page under test.
+ * @returns {{describe: function(): string, stop: function(): void}} Tracker.
+ */
+function trackPendingRequests(page) {
+  const open = new Map();
+  const failed = [];
+  const started = (request) => open.set(request, Date.now());
+  const finished = (request) => open.delete(request);
+  const broke = (request) => {
+    open.delete(request);
+    const failure = request.failure();
+    failed.push(`${request.method()} ${new URL(request.url()).pathname} (${failure ? failure.errorText : 'failed'})`);
+  };
+  page.on('request', started);
+  page.on('requestfinished', finished);
+  page.on('requestfailed', broke);
+  return {
+    describe: () => {
+      const pending = Array.from(open.entries()).map(([request, since]) => {
+        const seconds = Math.round((Date.now() - since) / 1000);
+        return `${request.method()} ${new URL(request.url()).pathname} (no answer for ${seconds} s)`;
+      });
+      return pending.concat(failed).join(', ');
+    },
+    stop: () => {
+      page.off('request', started);
+      page.off('requestfinished', finished);
+      page.off('requestfailed', broke);
+    },
+  };
+}
+
 /**
  * Start (or resume) a quiz attempt and wait until the game runtime has taken over.
  *
@@ -201,14 +255,34 @@ async function startGameAttempt(page, cmid) {
   // question that was never going to appear.
   const startForm = page.locator('form[action*="startattempt.php"]');
   if (await startForm.count()) {
-    await startForm.first().locator('button[type="submit"], input[type="submit"]').first().click();
-  }
-
-  // A confirmation dialog appears only when a previous attempt is still open, or when the quiz
-  // has preflight requirements.
-  const confirm = page.locator('#id_submitbutton, .modal button:has-text("Continue")').first();
-  if (await confirm.count()) {
-    await confirm.click().catch(() => {});
+    const pending = trackPendingRequests(page);
+    // Not awaited on its own: Playwright's click() waits for the navigation it starts, so a start
+    // request the server never answers would hang inside the click with no diagnosis at all.
+    const clicked = startForm.first().locator('button[type="submit"], input[type="submit"]').first().click()
+      .catch(() => {});
+    // Synchronised on the outcome, not on a snapshot: after the click either the attempt page
+    // loads or Moodle shows its preflight/confirmation dialog first. Counting the dialog right
+    // after the click raced the navigation - and when the server never answered, the test died
+    // inside count() with no hint why (issue #18, L18b).
+    const confirm = page.locator('#id_submitbutton, .modal-dialog button[data-action="save"]').first();
+    const outcome = await Promise.race([
+      page.waitForURL(/\/mod\/quiz\/attempt\.php/, { timeout: ATTEMPT_START_TIMEOUT }).then(() => 'attempt', () => 'none'),
+      confirm.waitFor({ state: 'visible', timeout: ATTEMPT_START_TIMEOUT }).then(() => 'confirm', () => 'none'),
+    ]);
+    if (outcome !== 'none') {
+      await clicked;
+    }
+    if (outcome === 'confirm') {
+      await confirm.click();
+      await page.waitForURL(/\/mod\/quiz\/attempt\.php/, { timeout: ATTEMPT_START_TIMEOUT }).catch(() => {});
+    }
+    if (!/\/mod\/quiz\/attempt\.php/.test(page.url())) {
+      throw new Error(`The quiz attempt did not open within ${ATTEMPT_START_TIMEOUT / 1000} s. Still at ${page.url()}; `
+        + `open or failed requests: ${pending.describe() || 'none'}. A pending POST /mod/quiz/startattempt.php `
+        + 'means the server is still working on the attempt start - for STACK typically the CAS (see the '
+        + 'Maxima check in the workflow).');
+    }
+    pending.stop();
   }
 
   // Synchronised on what the student actually sees. The RPG hides the original .que on purpose

@@ -274,5 +274,17 @@ function xmldb_local_stackmathgame_upgrade(int $oldversion): bool {
         upgrade_plugin_savepoint(true, 2026090258, 'local', 'stackmathgame');
     }
 
+    if ($oldversion < 2026121500) {
+        // Scene entries without a question identity get the question now in their slot (issue
+        // #22): from here on progress follows its question through a reorder. See the helper.
+        $report = local_stackmathgame_upgrade_backfill_scene_qbe();
+        mtrace(sprintf(
+            'local_stackmathgame: scene identity - %d entries in %d profiles given their question',
+            $report['entries'],
+            $report['profiles']
+        ));
+        upgrade_plugin_savepoint(true, 2026121500, 'local', 'stackmathgame');
+    }
+
     return true;
 }

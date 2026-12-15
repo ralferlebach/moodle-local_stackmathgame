@@ -47,6 +47,9 @@ final class bridge_firstsolve_test extends game_quiz_testcase {
             $this->markTestSkipped('block_stash is not installed: the grant path under test does not exist.');
         }
         $this->resetAfterTest();
+        // The grant refuses to run inside a caller's transaction (issue #24) - and PHPUnit wraps
+        // every test in one unless told not to.
+        $this->preventResetByRollback();
         $this->setAdminUser();
         $this->create_game_quiz(2);
         $this->add_stash_block((int)$this->fixturecourse->id);

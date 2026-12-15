@@ -128,7 +128,7 @@ final class privacy_full_test extends provider_testcase {
         $this->assertSame(2, (int)$profile['inventory'][0]['quantity']);
         $this->assertSame(['source' => 'stackmathgame'], $profile['inventory'][0]['statejson']);
 
-        $event = $writer->get_data(['local_stackmathgame', 'eventlog'])->events[0];
+        $event = $writer->get_data(['local_stackmathgame', 'eventlog', 'part-0001'])->events[0];
         $this->assertSame('answer_submitted', $event['eventtype']);
         $this->assertSame('external.submit_answer', $event['source']);
         $this->assertSame(10, $event['valueint']);

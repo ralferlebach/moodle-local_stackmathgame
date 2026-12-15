@@ -58,6 +58,11 @@ Rebuild before committing:
 
 Grunt determines the component from the directory it runs in, so a single run in the plugin root
 rebuilds amd/build/ and leaves every mode/*/amd/build/ untouched and stale.
+
+Build with Moodle's pinned toolchain: node_modules installed by "npm ci" from Moodle's
+npm-shrinkwrap.json (CI does exactly that). A plain "npm install" resolves newer Babel and Terser
+versions; the builds then differ byte for byte - .min.js and .map - and CI reports them as stale
+although they are newer than the source.
 MSG
     exit 1
 fi

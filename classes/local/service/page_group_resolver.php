@@ -215,6 +215,43 @@ final class page_group_resolver {
     }
 
     /**
+     * The alternatives group a slot belongs to, as one game node (issue #9).
+     *
+     * An alternatives page is ONE node of the level: a player is given `pick` of its questions,
+     * chosen per attempt. A retry draws others, so the group's identity is the page, not the
+     * slot - otherwise each new attempt would open fresh, rewardable slots of the same node.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @param int $slot A slot in the quiz's current layout.
+     * @return array|null ['slots' => int[], 'pick' => int, 'page' => int], or null when the slot is
+     *     not part of an alternatives group.
+     */
+    public static function alternatives_group(int $cmid, int $slot): ?array {
+        foreach (flow_service::get_structure($cmid) as $level) {
+            foreach ($level['pages'] as $page => $slots) {
+                if (!in_array($slot, array_map('intval', $slots), true)) {
+                    continue;
+                }
+                $slots = self::slots_on_page($cmid, (int)$page);
+                if (count($slots) < 2) {
+                    return null;
+                }
+                $config = flow_service::get_slot_config($cmid, (int)reset($slots)) ?? slot_config_schema::defaults();
+                $group = (array)($config['group'] ?? []);
+                if ((string)($group['mode'] ?? '') !== slot_config_schema::GROUP_MODE_ALTERNATIVES) {
+                    return null;
+                }
+                return [
+                    'slots' => $slots,
+                    'pick' => max(1, min(count($slots), (int)($group['pick'] ?? 1))),
+                    'page' => (int)$page,
+                ];
+            }
+        }
+        return null;
+    }
+
+    /**
      * Resolve a staged quest: every stage in order, the first unsolved one is active.
      *
      * Playable are the stages already solved - a player who has solved stage two can still look

@@ -29,7 +29,9 @@ on:
 
 jobs:
   k6:
-    runs-on: ubuntu-latest
+    # Pinned like the moodle-plugin-ci jobs. ubuntu-latest moved to 26.04, whose Maxima 5.49 (GCL 2.7)
+    # hangs on STACK calls from Moodle - every attempt start timed out (issue #18, L18b).
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -65,6 +67,7 @@ jobs:
           # install_database.php aborts and the site never comes up.
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends maxima maxima-share gnuplot-nox
+          bash plugin/.github/check-maxima.sh
 
       - name: Build, install and seed a self-contained site
         id: selfcontained
@@ -82,6 +85,7 @@ jobs:
             ref="${DEP_REF:-$defbranch}"
             git clone --depth 1 --branch "$ref" "https://github.com/${repo}.git" /tmp/dep \
               || git clone --depth 1 --branch "$defbranch" "https://github.com/${repo}.git" /tmp/dep
+            echo "$repo $(git -C /tmp/dep rev-parse --abbrev-ref HEAD) $(git -C /tmp/dep rev-parse HEAD)"
             mkdir -p "$(dirname "moodle/${dest}")"
             cp -a /tmp/dep "moodle/${dest}"
             rm -rf "moodle/${dest}/.git" /tmp/dep
@@ -192,7 +196,6 @@ jobs:
           cd moodle
           php local/stackmathgame/tests/load/seed_capacity.php > /tmp/cap.env
           cd ..
-          get() { sed -n "s/^export $1='\(.*\)'$/\1/p" /tmp/cap.env; }
           PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:8000 -t moodle >/tmp/moodle-server.log 2>&1 &
           ready=0
           for i in $(seq 1 40); do
@@ -206,21 +209,28 @@ jobs:
             cat /tmp/moodle-server.log || true
             exit 1
           fi
-          k6 run \
-            -e BASE_URL="$(get BASE_URL)" \
-            -e TOKEN="$(get TOKEN)" \
-            -e QUIZID="$(get QUIZID)" \
-            -e ATTEMPTID="$(get ATTEMPTID)" \
-            -e SLOT="$(get SLOT)" \
-            -e ANSWERFIELD="$(get ANSWERFIELD)" \
-            -e VALFIELD="$(get VALFIELD)" \
-            -e SUBMITFIELD="$(get SUBMITFIELD)" \
-            -e SEQFIELD="$(get SEQFIELD)" \
-            -e EXPECTED_XP="$(get EXPECTED_XP)" \
-            -e ANSWER='x^3' \
-            -e VUS=30 \
-            --summary-export=k6-capacity-summary.json \
-            plugin/tests/load/stackmathgame-capacity-race.js
+          # The wrapper passes every value the race needs (incl. VERIFYTOKEN, FIELDPREFIX, NODES),
+          # masks the tokens and hands on k6's exit status unchanged. Local runs use the same
+          # wrapper, so CI and local evidence cannot drift apart again (issue #19).
+          bash plugin/tests/load/run_capacity_race.sh /tmp/cap.env \
+            --summary-export=k6-capacity-summary.json
+          # Negative check of the oracle: a fresh fixture, setup and race succeed, but the final
+          # profile cannot be read. The run must fail - a race that cannot verify its outcome must
+          # never be reported green.
+          cd moodle
+          php local/stackmathgame/tests/load/seed_capacity.php > /tmp/cap-neg.env
+          cd ..
+          set +e
+          FAULT=teardown-profile bash plugin/tests/load/run_capacity_race.sh /tmp/cap-neg.env \
+            > /tmp/k6-negative.log 2>&1
+          negexit=$?
+          set -e
+          tail -40 /tmp/k6-negative.log
+          if [ "$negexit" = "0" ] || ! grep -q 'Race-Orakel' /tmp/k6-negative.log; then
+            echo "Negativprobe: Erwartet wurde ein Fehlschlag mit Race-Orakel-Meldung (Exit $negexit)."
+            exit 1
+          fi
+          echo "Negativprobe korrekt fehlgeschlagen (k6 exit $negexit)."
 
       - name: Show Moodle server log on failure
         if: failure() && github.event.inputs.mode == 'selfcontained'

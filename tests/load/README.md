@@ -60,15 +60,24 @@ never by a multiple of it. That is checked in `teardown()` against the profile, 
 parallel submission of an already-solved question is a legitimate HTTP 200 — the invariant does
 not live in the response codes.
 
+Run it through the wrapper - the CI workflow (`load-k6.yml`) does the same, so local runs and CI
+pass exactly the same parameters (issue #19: CI once passed neither `VERIFYTOKEN` nor
+`FIELDPREFIX` and the race stopped in its setup):
+
 ```bash
-k6 run -e BASE_URL="$BASE_URL" -e TOKEN="$TOKEN" -e QUIZID="$QUIZID" \
-  -e ATTEMPTID=<id> -e SLOT=1 -e ANSWER=2 -e EXPECTED_XP=10 -e VUS=30 \
-  tests/load/stackmathgame-capacity-race.js
+php tests/load/seed_capacity.php > /tmp/cap.env          # fresh fixture, reward > 0, open attempt
+tests/load/run_capacity_race.sh /tmp/cap.env --summary-export=k6-capacity-summary.json
 ```
 
-Prerequisites: an open attempt (`ATTEMPTID`) and a slot whose `configjson` carries a non-zero
-`rewards.xp`. The seed leaves the schema default of `0`, so set a reward first — with `0` the
-gate passes trivially and proves nothing.
+The wrapper reads every value from the seed file, masks the tokens in GitHub Actions logs and
+hands on k6's exit status unchanged. Negative check of the oracle: with `FAULT=teardown-profile`
+the final profile read fails after a successful setup and race - the run must fail (k6 exit 107,
+"Race-Orakel: unreadable"):
+
+```bash
+php tests/load/seed_capacity.php > /tmp/cap-neg.env
+FAULT=teardown-profile tests/load/run_capacity_race.sh /tmp/cap-neg.env   # exit != 0 expected
+```
 
 ## Gemessene Ergebnisse
 
@@ -197,3 +206,28 @@ php tests/load/profile_race.php nodes    # 6 Prozesse, verschiedene Szenen eines
 
 Gegenprobe mit dem Code von `d909bd54`: `create` scheitert (Schreibfehler am eindeutigen Index),
 `reset` mit `SCENES=500` verliert 196 von 500 Szenen; mit 2026090258 alle Läufe ok.
+
+
+## measure_privacy_export.php — memory of the privacy export (issue #27)
+
+```bash
+php local/stackmathgame/tests/load/measure_privacy_export.php --events=50000
+```
+
+Creates a throwaway user with that many log rows, runs the plugin's privacy export through Moodle's
+real content writer and prints the peak memory it added. 15 December 2026, Moodle 4.5.17, PHP 8.3,
+PostgreSQL 16:
+
+```
+events     before (one array, 8d69cf6)   now (parts of 500)
+ 5 000          16.9 MiB                      2.5 MiB
+20 000          65.5 MiB                      2.5 MiB
+50 000         162.4 MiB                      2.5 MiB
+```
+
+## ../security/get_guard.php — GET changes nothing (issue #27)
+
+Through the web server, as a browser: logs a teacher in, reads the session key from a page, sends
+the changing flow actions as GET *with* that key (must be refused as POST-only), opens the read
+paths, and compares a fingerprint of every game table before and after; a POST of the same change
+is the positive control. The password comes from `SMG_GUARD_PASS`, never from the command line.

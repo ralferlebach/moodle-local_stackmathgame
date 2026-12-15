@@ -94,7 +94,7 @@ final class availability {
      * @return bool True if block_xp is installed.
      */
     public static function has_block_xp(): bool {
-        return self::is_component_available('block_xp');
+        return self::is_block_enabled('xp');
     }
 
     /**
@@ -103,6 +103,28 @@ final class availability {
      * @return bool True if block_stash is installed.
      */
     public static function has_block_stash(): bool {
-        return self::is_component_available('block_stash');
+        return self::is_block_enabled('stash');
+    }
+
+    /**
+     * Whether a block is installed AND enabled on this site (issue #23/#24).
+     *
+     * An administrator who disables a block under Site administration > Plugins > Blocks switches
+     * the integration off: the game then keeps its rewards in its own inventory, exactly as on a
+     * site without the block, instead of writing into a block nobody can see.
+     *
+     * @param string $name The block name without the "block_" prefix.
+     * @return bool True when the block can be used.
+     */
+    private static function is_block_enabled(string $name): bool {
+        global $DB;
+        if (!self::is_component_available('block_' . $name)) {
+            return false;
+        }
+        try {
+            return (bool)$DB->get_field('block', 'visible', ['name' => $name]);
+        } catch (\dml_exception $e) {
+            return false;
+        }
     }
 }

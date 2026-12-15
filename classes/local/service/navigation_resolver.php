@@ -108,13 +108,19 @@ final class navigation_resolver {
             $outcome = slot_config_schema::OUTCOME_GRADEDRIGHT;
         }
 
+        // An alternatives page is one node (issue #9): its way on is the node's own card - the
+        // page's first slot, where the group is configured - not the card of whichever alternative
+        // this attempt happened to draw. Otherwise two players solving the same node would be sent
+        // to different places by chance.
+        $branchslot = self::node_slot($cmid, $currentslot);
+
         // A wrong answer keeps the player on the scene by default. Falling through to the linear
         // rule would offer a way forward the moment an answer is graded wrong, which is the
         // opposite of what a game wants: the retry is the point. A rule the author configured for
         // a wrong answer is different - a jump to a help scene, or an early end - and is carried
         // out, so the configured rule is read before "stay" is returned.
         if ($outcome === slot_config_schema::OUTCOME_GRADEDWRONG) {
-            $target = branch_resolver::configured_target($cmid, $quizid, $currentslot, $outcome);
+            $target = branch_resolver::configured_target($cmid, $quizid, $branchslot, $outcome);
             if ($target === null) {
                 return self::payload(self::ACTION_STAY, 0, 0, $attemptid, $cmid);
             }
@@ -154,7 +160,7 @@ final class navigation_resolver {
         $nextslot = branch_resolver::resolve_next_slot(
             $cmid,
             $quizid,
-            $currentslot,
+            $branchslot,
             $outcome,
             $profile
         );
@@ -179,6 +185,19 @@ final class navigation_resolver {
             $cmid,
             null
         );
+    }
+
+    /**
+     * The slot whose card decides where a node leads: the group's first slot for an alternatives
+     * page, the slot itself otherwise.
+     *
+     * @param int $cmid The course-module ID.
+     * @param int $slot The slot just answered.
+     * @return int The slot whose branching applies.
+     */
+    private static function node_slot(int $cmid, int $slot): int {
+        $group = page_group_resolver::alternatives_group($cmid, $slot);
+        return $group ? (int)reset($group['slots']) : $slot;
     }
 
     /**

@@ -469,3 +469,86 @@ function local_stackmathgame_upgrade_withdraw_guessed_progress(): array {
     $rs->close();
     return $report;
 }
+
+/**
+ * Give every scene entry without a question identity the question now in its slot (issue #22).
+ *
+ * Scenes are identified by the question bank entry they were earned for ("qbe"); entries written
+ * before that was recorded carry none. They are attributed to the question the quiz holds in that
+ * slot at upgrade time - the same rule profile_service::scene_slots() applies when it reads an
+ * entry without qbe, so nothing a player sees changes by this step; it only makes the rule
+ * explicit in the data, which lets a later reorder move the progress with its question.
+ * Entries of slots the quiz no longer has, of random slots and of deleted activities are left as
+ * they are: scene_slots() does not count them. Scores, XP and currencies are not changed. Each
+ * profile touched gets a line in progressjson.migrations; the step is idempotent.
+ *
+ * @return array Counts: entries (given a qbe), profiles (changed).
+ */
+function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
+    global $DB;
+
+    $report = ['entries' => 0, 'profiles' => 0];
+    $layouts = [];
+    $layout = static function (int $cmid) use ($DB, &$layouts): array {
+        if (!array_key_exists($cmid, $layouts)) {
+            $layouts[$cmid] = [];
+            $rows = $DB->get_records_sql(
+                "SELECT qs.slot, qr.questionbankentryid
+                   FROM {course_modules} cm
+                   JOIN {modules} m ON m.id = cm.module AND m.name = 'quiz'
+                   JOIN {quiz_slots} qs ON qs.quizid = cm.instance
+                   JOIN {question_references} qr ON qr.itemid = qs.id
+                        AND qr.component = 'mod_quiz' AND qr.questionarea = 'slot'
+                  WHERE cm.id = :cmid",
+                ['cmid' => $cmid]
+            );
+            foreach ($rows as $row) {
+                $layouts[$cmid][(int)$row->slot] = (int)$row->questionbankentryid;
+            }
+        }
+        return $layouts[$cmid];
+    };
+    $like = $DB->sql_like('progressjson', ':needle');
+    $rs = $DB->get_recordset_select('local_stackmathgame_profile', $like, ['needle' => '%"activities"%'], 'id', 'id, progressjson');
+    foreach ($rs as $profile) {
+        $progress = json_decode((string)$profile->progressjson, true);
+        if (!is_array($progress) || empty($progress['activities']) || !is_array($progress['activities'])) {
+            continue;
+        }
+        if (in_array('backfill_scene_qbe', array_column((array)($progress['migrations'] ?? []), 'step'), true)) {
+            continue;
+        }
+        $given = [];
+        foreach ($progress['activities'] as $cmid => $activity) {
+            foreach ((array)($activity['slots'] ?? []) as $slot => $entry) {
+                if (!is_array($entry) || !empty($entry['qbe'])) {
+                    continue;
+                }
+                $qbe = $layout((int)$cmid)[(int)$slot] ?? 0;
+                if ($qbe) {
+                    $progress['activities'][$cmid]['slots'][$slot]['qbe'] = $qbe;
+                    $given[] = $cmid . ':' . $slot;
+                }
+            }
+        }
+        if (!$given) {
+            continue;
+        }
+        $progress['migrations'][] = [
+            'step' => 'backfill_scene_qbe',
+            'version' => 2026121500,
+            'time' => time(),
+            'given' => $given,
+        ];
+        $DB->set_field(
+            'local_stackmathgame_profile',
+            'progressjson',
+            json_encode($progress, JSON_UNESCAPED_UNICODE),
+            ['id' => $profile->id]
+        );
+        $report['entries'] += count($given);
+        $report['profiles']++;
+    }
+    $rs->close();
+    return $report;
+}

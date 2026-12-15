@@ -532,15 +532,22 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      */
     function watchForSurface(replacement, remaining) {
         window.setTimeout(function() {
-            const now = getCurrentQuestion();
-            if (state.leaving || now !== replacement || GameCore.hasInputSurface(now)) {
+            if (state.leaving) {
                 return;
             }
-            // Not while the check that swapped the question is still running: its answer is not
-            // fully handled yet, and a reload then would cut it short. The wait starts counting
-            // once the check has finished.
+            // Nothing is decided while the check that swapped the question is still running: its
+            // answer is not fully handled yet, a reload would cut it short - and the page is not
+            // final either. Until the mode has mounted the fresh question, the old question part
+            // with its old, still enhanced field is on the page; judged then, the surface looked
+            // present and the watch ended for good. Firefox got there first, which is why only it
+            // was left with the bare field after an equivalence chain (issue #15). The wait starts
+            // counting once the check has finished.
             if (state.submitting) {
                 watchForSurface(replacement, remaining);
+                return;
+            }
+            const now = getCurrentQuestion();
+            if (now !== replacement || GameCore.hasInputSurface(now)) {
                 return;
             }
             if (remaining > 1) {

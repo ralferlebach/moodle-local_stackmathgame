@@ -113,33 +113,125 @@ class profile_service {
     }
 
     /**
-     * The scenes of one activity that belong to the questions the quiz now has (issue #22).
+     * The scenes of one activity, laid out on the quiz as it is now (issue #22).
      *
-     * Stored progress is kept by slot. An entry that records the question bank entry it was
-     * earned for ("qbe") counts only while that slot still holds a version of that question:
-     * after a reorder or a replaced question, the slot starts afresh instead of inheriting a
-     * solve - or a reward, or an opened quest stage - for a question the player never answered.
-     * Entries from before this rule carry no qbe and are read as they are.
+     * A scene's identity is the question it was earned for - the question bank entry ("qbe")
+     * stored with it - not the slot number it happened to be stored under. The slot only says
+     * where that question sits today:
+     *
+     * - a reordered question keeps its progress: its entry is found by qbe and reported at the
+     *   slot the question occupies now;
+     * - a replaced question starts afresh: the slot's stored entry belongs to another qbe;
+     * - a removed question or slot drops out: no slot of the current quiz claims its entry, so it
+     *   no longer counts for solves, rewards, quest stages, the HUD or the summary;
+     * - a question used twice in one quiz is told apart by slot: then only the entry stored at
+     *   that very slot counts;
+     * - a slot without a fixed question (a random slot) is identified by its slot number;
+     * - an entry from before qbe was recorded (legacy) counts for the question now at its slot,
+     *   the same rule the 2026121500 upgrade step applies when it backfills the qbe.
      *
      * @param array $progress The decoded progressjson.
      * @param int $cmid The activity's course-module ID.
-     * @return array Slot => entry.
+     * @return array Current slot => entry.
      */
     public static function scene_slots(array $progress, int $cmid): array {
-        $slots = self::node_slots($progress, $cmid);
-        if (!$slots) {
-            return $slots;
+        $stored = self::node_slots($progress, $cmid);
+        if (!$stored) {
+            return [];
         }
         $current = question_map_service::entries_by_slot($cmid);
-        foreach ($slots as $slot => $entry) {
-            if (
-                is_array($entry) && !empty($entry['qbe']) && isset($current[(int)$slot])
-                    && (int)$entry['qbe'] !== $current[(int)$slot]
-            ) {
-                unset($slots[$slot]);
+        $layout = question_map_service::slot_numbers($cmid);
+        $uses = array_count_values($current);
+        // Where each question's entry is stored. Several keys can carry the same qbe after a
+        // reorder: the one stored at the question's current slot is the newest and wins.
+        $byqbe = [];
+        foreach ($stored as $key => $entry) {
+            if (is_array($entry) && !empty($entry['qbe'])) {
+                $byqbe[(int)$entry['qbe']][] = (int)$key;
             }
         }
-        return $slots;
+        $scenes = [];
+        foreach ($layout as $slot) {
+            $qbe = $current[$slot] ?? 0;
+            $here = $stored[(string)$slot] ?? ($stored[$slot] ?? null);
+            if (!$qbe) {
+                // No fixed question in this slot: the slot is the identity.
+                if ($here !== null) {
+                    $scenes[$slot] = $here;
+                }
+                continue;
+            }
+            if (is_array($here) && (int)($here['qbe'] ?? 0) === $qbe) {
+                $scenes[$slot] = $here;
+                continue;
+            }
+            if ($here !== null && (!is_array($here) || empty($here['qbe']))) {
+                // Legacy entry without qbe: attributed to the question now in its slot.
+                $scenes[$slot] = $here;
+                continue;
+            }
+            if (($uses[$qbe] ?? 0) === 1 && !empty($byqbe[$qbe])) {
+                // The question moved: its progress follows it.
+                $scenes[$slot] = $stored[(string)$byqbe[$qbe][0]] ?? $stored[$byqbe[$qbe][0]];
+            }
+        }
+        return $scenes;
+    }
+
+    /**
+     * The key a scene's entry is stored under (issue #22).
+     *
+     * Usually the scene's current slot; after a reorder, until the scene is next written, the slot
+     * the question had before. Writers that update one field of an existing entry - the grant
+     * ledger - must write there, not at the current slot, which may hold another question's entry.
+     *
+     * @param array $progress The decoded progressjson.
+     * @param int $cmid The activity's course-module ID.
+     * @param int $slot The scene's current slot.
+     * @param int $qbe The scene's question bank entry, 0 when unknown.
+     * @return string The storage key.
+     */
+    public static function scene_storage_key(array $progress, int $cmid, int $slot, int $qbe): string {
+        $stored = self::node_slots($progress, $cmid);
+        $here = $stored[(string)$slot] ?? ($stored[$slot] ?? null);
+        if (!$qbe || !is_array($here) || empty($here['qbe']) || (int)$here['qbe'] === $qbe) {
+            return (string)$slot;
+        }
+        foreach ($stored as $key => $entry) {
+            if (is_array($entry) && (int)($entry['qbe'] ?? 0) === $qbe) {
+                return (string)$key;
+            }
+        }
+        return (string)$slot;
+    }
+
+    /**
+     * The current slot of the question an attempt answered in one of its slots (issue #22).
+     *
+     * An attempt keeps the layout it was started with. Submitted after the teacher reordered,
+     * replaced or removed questions, its slot number may point at another question today, so
+     * the game identity is taken from the question the attempt actually holds.
+     *
+     * @param int $cmid The activity's course-module ID.
+     * @param int $attemptslot The slot in the attempt's own layout.
+     * @param int $qbe The question bank entry the attempt holds in that slot, 0 when unknown.
+     * @return int|null The slot that question occupies now, or null when the quiz no longer has it.
+     */
+    public static function current_scene_slot(int $cmid, int $attemptslot, int $qbe): ?int {
+        $current = question_map_service::entries_by_slot($cmid);
+        $layout = question_map_service::slot_numbers($cmid);
+        if (!$qbe) {
+            return in_array($attemptslot, $layout, true) ? $attemptslot : null;
+        }
+        if (($current[$attemptslot] ?? 0) === $qbe) {
+            return $attemptslot;
+        }
+        if (!isset($current[$attemptslot]) && in_array($attemptslot, $layout, true)) {
+            // A random slot today: the attempt drew this question from it.
+            return $attemptslot;
+        }
+        $found = array_keys($current, $qbe, true);
+        return count($found) === 1 ? (int)$found[0] : null;
     }
 
     /**
@@ -313,11 +405,12 @@ class profile_service {
      * @return array Summary with solvedcount, partialcount, trackedslots, levelprogress.
      */
     public static function build_summary(\stdClass $profile): array {
-        // Label-wide: every activity's scenes count, each under its own identity.
+        // Label-wide: every activity's scenes count, each under its own identity and laid out on
+        // the quiz as it is now - removed and replaced questions no longer count (issue #22).
         $progress = self::decode_json_field($profile->progressjson ?? '{}');
         $slots = [];
-        foreach ((array)($progress[self::ACTIVITIES] ?? []) as $activity) {
-            foreach ((array)($activity[self::SLOTS] ?? []) as $entry) {
+        foreach (array_keys((array)($progress[self::ACTIVITIES] ?? [])) as $cmid) {
+            foreach (self::scene_slots($progress, (int)$cmid) as $entry) {
                 $slots[] = $entry;
             }
         }
@@ -490,7 +583,11 @@ class profile_service {
      * @param int   $profileid Profile record ID.
      * @param array $changes   Changes with optional keys: scoredelta, xpdelta,
      *                         softcurrencydelta, hardcurrencydelta, levelno,
-     *                         quizid, designid, progress, flags, stats.
+     *                         quizid, designid, progress, flags, stats, scenes.
+     *                         "progress" is merged into the stored progress; "scenes" is
+     *                         cmid => [slot => entry|null] and replaces whole scene entries (null
+     *                         removes one), for writes that must not inherit another entry's
+     *                         fields.
      * @return \stdClass Updated profile record (re-read after commit).
      * @throws \Throwable Re-thrown after transaction rollback.
      */
@@ -503,6 +600,10 @@ class profile_service {
         // scene solved in parallel with another would vanish, and so would its points. The lock is
         // profile-wide because the row is: two different scenes, two quizzes of the same label,
         // the browser's own state and the server's rewards all write the same record.
+        if (isset(self::$heldlocks[$profileid])) {
+            // This request holds the lock already (lock_profile()); waiting for it would only time out.
+            return self::apply_progress_locked($profileid, $changes);
+        }
         $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_profile')
             ->get_lock('profile' . $profileid, self::LOCK_TIMEOUT);
         if (!$lock) {
@@ -556,10 +657,63 @@ class profile_service {
         }
     }
 
+    /** @var \core\lock\lock[] Profile locks taken by lock_profile(), by profile ID. */
+    private static array $heldlocks = [];
+
     /**
-     * The body of apply_progress(), run while holding the profile's lock.
+     * Apply progress changes while the caller holds the profile's lock (see lock_profile()).
      *
-     * @param int $profileid Profile record ID.
+     * @param int $profileid The profile.
+     * @param array $changes See apply_progress().
+     * @return \stdClass The updated profile record.
+     */
+    public static function apply_progress_holding_lock(int $profileid, array $changes): \stdClass {
+        if (!isset(self::$heldlocks[$profileid])) {
+            throw new \coding_exception('apply_progress_holding_lock() needs lock_profile(' . $profileid . ') first');
+        }
+        return self::apply_progress_locked($profileid, $changes);
+    }
+
+    /**
+     * Take the profile's write lock, for a caller that must hold it until its own commit.
+     *
+     * apply_progress() releases the lock when it returns. A caller that writes the profile inside
+     * its own transaction - the stash grant writes the item and the ledger together - would then
+     * let the next writer read the row before that transaction commits; it takes the lock here,
+     * writes with apply_progress_holding_lock() and calls unlock_profile() after the commit
+     * (issue #24).
+     *
+     * @param int $profileid The profile.
+     * @throws \moodle_exception When the profile is busy.
+     */
+    public static function lock_profile(int $profileid): void {
+        if (isset(self::$heldlocks[$profileid])) {
+            throw new \coding_exception('Profile ' . $profileid . ' is already locked by this request');
+        }
+        $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_profile')
+            ->get_lock('profile' . $profileid, self::LOCK_TIMEOUT);
+        if (!$lock) {
+            throw new \moodle_exception('err_profilebusy', 'local_stackmathgame');
+        }
+        self::$heldlocks[$profileid] = $lock;
+    }
+
+    /**
+     * Release the lock taken by lock_profile().
+     *
+     * @param int $profileid The profile.
+     */
+    public static function unlock_profile(int $profileid): void {
+        if (isset(self::$heldlocks[$profileid])) {
+            self::$heldlocks[$profileid]->release();
+            unset(self::$heldlocks[$profileid]);
+        }
+    }
+
+    /**
+     * Apply progress changes inside the profile lock.
+     *
+     * @param int $profileid The profile.
      * @param array $changes See apply_progress().
      * @return \stdClass The updated profile record.
      */
@@ -603,6 +757,15 @@ class profile_service {
 
             if (array_key_exists('progress', $changes)) {
                 $progress = array_replace_recursive($progress, (array)$changes['progress']);
+            }
+            foreach ((array)($changes['scenes'] ?? []) as $cmid => $scenes) {
+                foreach ((array)$scenes as $key => $entry) {
+                    if ($entry === null) {
+                        unset($progress[self::ACTIVITIES][(string)$cmid][self::SLOTS][(string)$key]);
+                    } else {
+                        $progress[self::ACTIVITIES][(string)$cmid][self::SLOTS][(string)$key] = $entry;
+                    }
+                }
             }
             if (array_key_exists('flags', $changes)) {
                 $flags = array_replace_recursive($flags, (array)$changes['flags']);

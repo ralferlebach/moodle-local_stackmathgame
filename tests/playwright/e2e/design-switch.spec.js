@@ -28,9 +28,14 @@ const ADMIN_PASS = process.env.SMG_ADMIN_PASS || 'Admin!23';
  */
 const DESIGNS = [
   // The guide's bubble stays empty without narrative for the scene; the controlled question is the stage.
-  { name: 'ExitGame Default', mode: 'exitgames', stage: '.que[data-smg-controlled="1"]' },
-  { name: 'WiseWizzard Default', mode: 'wisewizzard', stage: '.smg-ww-chat' },
-  { name: 'RPG Default', mode: 'rpg', stage: '.smg-rpg-stage' },
+  // pkg: the design's own package - after the switch every package asset must come from it, and at
+  // least one must (issue #4): the guide, the mentor's avatar, the RPG's scenery.
+  { name: 'ExitGame Default', mode: 'exitgames', stage: '.que[data-smg-controlled="1"]',
+    pkg: '/mode/exitgames/packages/exitgames_default/', asset: 'assets/ui/guide_' },
+  { name: 'WiseWizzard Default', mode: 'wisewizzard', stage: '.smg-ww-chat',
+    pkg: '/mode/wisewizzard/packages/wisewizzard_default/', asset: 'assets/ui/mentor_' },
+  { name: 'RPG Default', mode: 'rpg', stage: '.smg-rpg-stage',
+    pkg: '/mode/rpg/packages/rpg_default/', asset: 'assets/ui/bg_forest' },
 ];
 
 /**
@@ -68,10 +73,14 @@ async function chooseDesign(page, seed, design) {
  */
 async function playAndCheck(page, seed, expected) {
   const failures = [];
+  const packages = [];
   const onResponse = (response) => {
     const url = response.url();
     if (response.status() >= 400 && url.startsWith(system.BASE_URL) && !url.includes('/lib/ajax/service.php')) {
       failures.push(`${response.status()} ${url}`);
+    }
+    if (url.includes('/local/stackmathgame/mode/') && url.includes('/packages/')) {
+      packages.push(`${response.status()} ${url}`);
     }
   };
   page.on('response', onResponse);
@@ -91,9 +100,27 @@ async function playAndCheck(page, seed, expected) {
     '.smg-runtime-shell img, [class*="smg-"] img'
   )).filter((img) => img.complete && img.naturalWidth === 0 && img.getAttribute('src'))
     .map((img) => img.getAttribute('src')));
+  // Also after a reload (warm cache): the page names its assets through the resource timing,
+  // whether or not the browser asked the server again.
+  let timed = [];
+  if (expected.pkg) {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('body')).toHaveClass(/smg-game-ready/, { timeout: 60000 });
+    await expect.poll(async () => {
+      timed = await page.evaluate(() => performance.getEntriesByType('resource').map((e) => e.name)
+        .filter((name) => name.includes('/packages/')));
+      return timed.some((name) => name.includes(expected.pkg + expected.asset));
+    }, { message: `Warm: no ${expected.asset} from ${expected.pkg}` }).toBe(true);
+  }
   page.off('response', onResponse);
   expect(failures, `Requests failed with ${expected.mode}`).toEqual([]);
   expect(broken, `Broken images with ${expected.mode}`).toEqual([]);
+  if (expected.pkg) {
+    expect(packages.some((line) => line.startsWith('200 ') && line.includes(expected.pkg + expected.asset)),
+      `Cold: no ${expected.asset} from ${expected.pkg}. Seen: ${packages.join(', ')}`).toBe(true);
+    expect(packages.concat(timed).filter((line) => !line.includes(expected.pkg)),
+      `Assets of another design after switching to ${expected.mode}`).toEqual([]);
+  }
 }
 
 test('the design is switched through the settings and every mode renders its assets', async ({ browser }) => {

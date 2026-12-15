@@ -49,6 +49,46 @@ final class stash_bridge_test extends advanced_testcase {
     }
 
     /**
+     * Give a quiz real questions and record a solved scene for one of them in a profile.
+     *
+     * A grant follows a solve: grant_once() checks that the scene still exists, is still that
+     * question and is solved (issue #24), so a fixture has to provide exactly that.
+     *
+     * @param \stdClass $profile The profile.
+     * @param \stdClass $quiz The quiz (create_module() result).
+     * @param int $slots How many questions the quiz gets.
+     * @param int $slot The slot solved.
+     * @return int The question bank entry of the solved slot.
+     */
+    private function solved_scene(\stdClass $profile, \stdClass $quiz, int $slots, int $slot): int {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/quiz/locallib.php');
+        $questiongenerator = $this->getDataGenerator()->get_plugin_generator('core_question');
+        $category = $questiongenerator->create_question_category();
+        for ($i = 0; $i < $slots; $i++) {
+            quiz_add_quiz_question(
+                $questiongenerator->create_question('shortanswer', null, ['category' => $category->id])->id,
+                $quiz
+            );
+        }
+        $qbe = (int)$DB->get_field_sql(
+            "SELECT qr.questionbankentryid
+               FROM {quiz_slots} qs
+               JOIN {question_references} qr ON qr.itemid = qs.id AND qr.component = 'mod_quiz' AND qr.questionarea = 'slot'
+              WHERE qs.quizid = :quizid AND qs.slot = :slot",
+            ['quizid' => $quiz->id, 'slot' => $slot]
+        );
+        \local_stackmathgame\local\service\profile_service::apply_progress((int)$profile->id, [
+            'progress' => \local_stackmathgame\local\service\profile_service::node_patch(
+                (int)$quiz->cmid,
+                $slot,
+                ['state' => 'gradedright', 'solved' => 1, 'fraction' => 1.0, 'qbe' => $qbe]
+            ),
+        ]);
+        return $qbe;
+    }
+
+    /**
      * Without block_stash, dispatch skips when not solved.
      */
     public function test_dispatch_skips_when_not_solved_no_stash(): void {
@@ -201,6 +241,8 @@ final class stash_bridge_test extends advanced_testcase {
             $this->markTestSkipped('block_stash not installed.');
         }
         $this->resetAfterTest();
+        // The grant refuses to run inside a caller's transaction (issue #24); PHPUnit opens one.
+        $this->preventResetByRollback();
         $this->setAdminUser();
 
         $course = $this->getDataGenerator()->create_course();
@@ -240,7 +282,8 @@ final class stash_bridge_test extends advanced_testcase {
             'timemodified' => time(),
         ]);
 
-        $quizid = (int)$this->getDataGenerator()->create_module('quiz', ['course' => $course->id])->id;
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $course->id]);
+        $quizid = (int)$quiz->id;
         $DB->insert_record('local_stackmathgame_stashmap', (object)[
             'quizid' => $quizid,
             'slotnumber' => 3,
@@ -254,12 +297,13 @@ final class stash_bridge_test extends advanced_testcase {
         ]);
 
         $profile = $this->make_profile((int)$user->id);
+        $qbe = $this->solved_scene($profile, $quiz, 3, 3);
         $result = stash_bridge::dispatch(
             $profile,
             $quizid,
             1,
             3,
-            [],
+            ['qbe' => $qbe],
             ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5]
         );
 
@@ -328,10 +372,11 @@ final class stash_bridge_test extends advanced_testcase {
         $user = $this->getDataGenerator()->create_user();
         $profile = $this->make_profile((int)$user->id);
         $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => $this->getDataGenerator()->create_course()->id]);
+        $qbe = $this->solved_scene($profile, $quiz, 2, 2);
         $deltas = ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5];
 
         // A real database fault: an item key longer than its column.
-        $broken = ['config' => ['stashitemkey' => str_repeat('k', 400)]];
+        $broken = ['config' => ['stashitemkey' => str_repeat('k', 400)], 'qbe' => $qbe];
         $result = stash_bridge::dispatch($profile, (int)$quiz->id, 1, 2, $broken, $deltas);
         $this->assertDebuggingCalled();
 
@@ -348,7 +393,7 @@ final class stash_bridge_test extends advanced_testcase {
 
         // The task grants it (with the default key), and a second copy of the task pays nothing.
         $DB->set_field('task_adhoc', 'nextruntime', 0, ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);
-        \local_stackmathgame\task\retry_stash_grant::queue((int)$profile->id, (int)$quiz->cmid, (int)$quiz->id, 2);
+        \local_stackmathgame\task\retry_stash_grant::queue((int)$profile->id, (int)$quiz->cmid, (int)$quiz->id, 2, 1, $qbe);
         $DB->set_field('task_adhoc', 'nextruntime', 0, ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\retry_stash_grant::class);

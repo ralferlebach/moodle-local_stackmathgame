@@ -111,6 +111,20 @@ final class question_map_service {
     }
 
     /**
+     * The slot numbers the quiz has now, in order - with or without a fixed question.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @return int[] Slot numbers; empty when the activity no longer exists.
+     */
+    public static function slot_numbers(int $cmid): array {
+        try {
+            return array_map('intval', array_keys(self::view($cmid)));
+        } catch (\moodle_exception $e) {
+            return [];
+        }
+    }
+
+    /**
      * The request-scoped computed map views (see view()).
      *
      * @return \cache The cache.

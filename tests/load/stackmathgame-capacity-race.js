@@ -83,6 +83,10 @@ const FIELDPREFIX = __ENV.FIELDPREFIX || '';
 // oracle in teardown() now catches.
 const SUBMITFIELD = __ENV.SUBMITFIELD;
 const SEQFIELD = __ENV.SEQFIELD;
+// Fault injection for the negative check of the oracle only (issue #19): "teardown-profile" makes
+// the final profile read fail after a successful setup and race. The run must then fail; a pass
+// would mean an unreadable end state is taken for a result.
+const FAULT = __ENV.FAULT || '';
 
 const WS = `${BASE_URL}/webservice/rest/server.php`;
 
@@ -115,12 +119,13 @@ export const options = {
  *
  * @param {string} fn The function name without the plugin prefix.
  * @param {Object} params Additional POST parameters.
+ * @param {string} [token] Another token than the player's (fault injection only).
  * @returns {Object} The k6 response object.
  */
-function ws(fn, params) {
+function ws(fn, params, token) {
   const body = Object.assign(
     {
-      wstoken: TOKEN,
+      wstoken: token || TOKEN,
       wsfunction: `local_stackmathgame_${fn}`,
       moodlewsrestformat: 'json',
     },
@@ -132,10 +137,11 @@ function ws(fn, params) {
 /**
  * Read the current XP of the seeded player.
  *
- * @returns {number} The XP value, or -1 when it cannot be read.
+ * @param {string} [token] Another token (fault injection only).
+ * @returns {number} The XP value, or NaN when it cannot be read.
  */
-function readXp() {
-  const response = ws('get_profile_state', { quizid: QUIZID });
+function readXp(token) {
+  const response = ws('get_profile_state', { quizid: QUIZID }, token);
   try {
     return readable(JSON.parse(response.body).profile.xp);
   } catch (e) {
@@ -279,7 +285,7 @@ export default function () {
  * @returns {void}
  */
 export function teardown(data) {
-  const finalxp = readXp();
+  const finalxp = readXp(FAULT === 'teardown-profile' ? 'fault-injected-invalid-token' : undefined);
   const gained = finalxp - data.baseline;
   console.log(`XP vorher: ${data.baseline}, nachher: ${finalxp}, Zuwachs: ${gained}`);
   // Exactly one grant (issue #19): more is farming; nothing means the race never solved the
