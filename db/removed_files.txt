@@ -65,3 +65,8 @@ classes/game/mechanic_registry.php
 
 # Playwright run output, versioned by mistake in 2026090258; test output, never part of a release.
 tests/playwright/e2e-artifacts/.last-run.json
+# Placeholder test files that only skipped (2026121600).
+tests/unit/config_manager_test.php
+tests/unit/definitions_test.php
+tests/unit/page_helper_test.php
+tests/unit/quiz_helper_test.php

@@ -97,7 +97,12 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
             '  position: relative;',
             '  background: #fcefdc;',
             '}',
+            // The height is reserved before the image has loaded: without it the question and
+            // everything below jumped down by up to 96px once the sprite arrived (issue #20).
             '.smg-eg-guide {',
+            '  height: 96px;',
+            '  width: auto;',
+            '  max-width: 100%;',
             '  max-height: 96px;',
             '  margin-bottom: .25rem;',
             '}',

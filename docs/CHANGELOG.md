@@ -1,5 +1,88 @@
 # Changelog
 
+## 2026121600
+
+Re-audit of 15 December 2026 on `2d87a383` (open: #5, #9, #14-#16, #18, #20-#24, #27-#30).
+
+### CI, freeze and safe artefacts (#18, #28)
+- **Stale files / PHPUnit red on `2d87a383`.** `tests/playwright/e2e-artifacts/.last-run.json` was
+  declared removed but still committed (the ZIP adoption added files and never deleted one). The
+  deletion is now in the index (`git rm`); the CI also refuses any tracked file that `.gitignore`
+  excludes (`git ls-files -ci --exclude-standard`), against the tracked tree. `.gitignore`'s `ci/`
+  rule is anchored to the root (`/ci/`): it hid `tests/ci/`. Four placeholder unit tests that only
+  skipped are removed (declared in `db/removed_files.txt`); the "block absent" cases switch the
+  block off instead of skipping, as an administrator does.
+- **Checkout HTTP 403 (exit 128).** Every clone in the browser and load workflows goes through
+  `.github/git-clone-retry.sh`: at most three tries for a refused or cut-off anonymous clone
+  (403/429/5xx, reset, early EOF), immediately red for anything else; no credentials; a sibling's
+  default branch only when the requested branch does not exist, and then announced; the SHA of
+  every clone is logged. Self-test: `tests/ci/ci_tools_test.sh` (also a CI step).
+- **E2E games red on editor-on cells.** The workflow installed no STACK Math Editor by default, so
+  the runtime matrix's editor-on cells could not find one. It now installs release 1.3 (`main`) by
+  default; without the editor those cells fail with a clear message instead of passing.
+- **Safe artefacts.** `.github/redact_artifacts.py` removes session cookies, sesskeys, login
+  tokens, web service tokens, passwords and Authorization headers from traces (including their
+  request bodies), reports, results and server logs, then scans everything again - zips and gz
+  included - and refuses the upload if anything, or the job's own token, is left. Server log
+  output in the job log goes through the same redaction; a missing server log is reported as such.
+
+### Group, identity and grant contract (#9, #21, #22, #24)
+- **#9 Node budget.** An alternatives node pays by its own card and `pick` positions: the worth of its
+  `pick` best variants (full, or half for partial credit), minus what its members were paid
+  (`paid` per scene). No reward for switching variant, partial credit counts once, solving after
+  partial credit pays the remainder, repeats pay nothing; a regrouped page brings its members'
+  payments along. The summary counts a node once. Its lock is named by the members' questions.
+- **#9 Validation.** Group settings that normalisation would hide are reported on the flow page and
+  in the prerequisite panel: unknown mode, group of one, a later question's own group setting (after
+  a regroup), a pick larger than the page, non-STACK members, groups across levels, branches to a
+  variant. The flow list draws each group as one unit with its label.
+- **#22 AK04.** Entries without their question are attributed to nobody. Upgrade step 2026121600
+  decides them - and the entries the 2026121500 step had guessed - from the player's own attempts:
+  proven entries get, keep or are corrected to their question; unproven ones (no attempt, ambiguous)
+  are kept apart under `unattributed`, uncounted. Scores and XP are never changed; idempotent.
+- **#22 AK05.** An answer reads, decides and writes its scenes under the profile lock (scene/node
+  lock first, then the profile); bridges run after it. Random slots count only draws from their
+  pool; a question used twice is told apart by slot; a new version is the same scene.
+- **#24.** A grant is decided again under the profile lock, from the row and the quiz as they are
+  then (layout caches dropped): a reset, a replaced question, a deleted profile or a changed reward
+  in between pays nothing and is logged. The owed local reward is bound to its inventory key. A grant
+  paid by the retry task fires `stash_item_granted` once, like one paid at once; a given-up grant is
+  noted only while it is still owed.
+- **Races between real processes.** `tests/race/race_runner.php` interleaves two CLI processes
+  deterministically (`race_barrier`, inert outside that runner): answer/answer after a reorder,
+  answer/ledger, answer/reset, grant/reset, grant/replace, grant/privacy deletion, two scenes with
+  one item, two variants of a node. Run against `2d87a383` with only the pause points added, the
+  first five reproduce lost solves, a lost ledger and a second payment, resurrected progress and
+  paid ghost grants.
+
+### Runtime (#5, #15, #16, #20)
+- New browser cases: closing the tab saved and unsaved (#16), the question's DOM before/after/reload
+  (#15), one answer correlated from the visible input to the result after finishing, and each
+  request after an answer failing on its own (#5), slow optional requests, and a level boundary
+  reached by solving the quest in all three modes (#20). Real browser zoom (Chromium zoom API through
+  a test-only extension) and the browsers' own font size settings, answered by keyboard (#20).
+- Fixed: on a page with several questions (a quest) the STACK Math Editor rewrote the fields of the
+  hidden, already solved stages when one stage was checked (`2* x` became `2x`), and Moodle's own
+  quiz navigation then saved them, so a solved stage fell back to "Not complete". The engine now
+  restores the fields of every question not presented to their last value before each check and
+  before the page is submitted (#5, #15).
+- Fixed: the RPG hid the page header only once the scene was ready, so the page moved up by the
+  header's height afterwards (CLS up to 0.48 on a phone). Hidden from the first paint now (#20).
+- Fixed: the STACK Math Editor loads its library outside Moodle's pending-script tracking; on a slow
+  start its toolbar arrived after the game was shown and pushed the scene down. The frame now lifts
+  once the editor's surface is in the question (where the editor is active for it) and the page has
+  kept its height for 300 ms, at most 3 s (#20). The whole start is announced as a pending page
+  script until then, so nothing that waits for an idle page acts on the hidden one.
+- Fixed: on Moodle 5.x at phone width the quiz's "Back" bar made the attempt page scroll sideways
+  by 4px; clipped on game pages. The exit game reserves its guide's height before the image loads
+  (#20).
+
+### Machine friends (#30, L30a)
+- Tamed encounters, their order, the companions walking with the hero and the hero's stage are
+  decided on the server from the scenes' identity (`companion_service`) and drawn by the RPG. The
+  machine an encounter showed is fixed when it is tamed, its order in milliseconds; a reorder keeps
+  both. Eight encounters in the browser regression, limits 3/5/7 in unit and Jest tests.
+
 ## 2026121500
 
 Re-audit of 15 December 2026 on `8d69cf65` (open: #4, #5, #9, #14-#16, #18-#24, #27-#30).

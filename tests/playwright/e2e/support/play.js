@@ -57,6 +57,9 @@ function helper(...args) {
 async function waitForGame(page) {
   await expect(page.locator('.smg-rpg-stage').first()).toBeVisible({ timeout: 60000 });
   await expect(page.locator('.smg-rpg-panel .formulation').first()).toBeAttached({ timeout: 60000 });
+  // Built is not yet shown: only once the frame has lifted can a player act (the quiz navigation
+  // stays hidden until then).
+  await expect(page.locator('body.smg-game-ready')).toHaveCount(1, { timeout: 60000 });
 }
 
 

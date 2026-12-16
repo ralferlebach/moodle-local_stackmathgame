@@ -39,6 +39,9 @@
 /tests/load         export-ignore
 /tests/playwright   export-ignore
 /tests/jest         export-ignore
+# The race runner creates courses and users and runs paused CLI processes; the CI helper self-test.
+/tests/race         export-ignore
+/tests/ci           export-ignore
 # Only relevant when a repository is updated in place. Moodle's ZIP installation replaces
 # the plugin directory as a whole, so a stale file cannot survive it.
 /db/removed_files.txt export-ignore

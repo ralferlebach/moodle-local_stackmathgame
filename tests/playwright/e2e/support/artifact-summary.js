@@ -30,6 +30,7 @@ function watchForTrouble(page, baseurl) {
     pageErrors: [],
     failedRequests: [],
     badResponses: [],
+    serviceErrors: [],
   };
 
   page.on('console', (message) => {
@@ -83,6 +84,26 @@ function watchForTrouble(page, baseurl) {
     if (response.status() >= 400) {
       collected.badResponses.push(`${response.status()} ${response.url()}`);
     }
+    // A web service call answers 200 with an error in the body. Which call failed, and with what,
+    // is what an uncaught "Invalid parameter value detected" on a page does not say (issue #18).
+    if (/\/lib\/ajax\/service(-nologin)?\.php/.test(response.url())) {
+      let calls = [];
+      try {
+        calls = JSON.parse(response.request().postData() || '[]');
+      } catch (e) {
+        calls = [];
+      }
+      response.json().then((results) => {
+        (Array.isArray(results) ? results : [results]).forEach((result, index) => {
+          if (result && result.error) {
+            const exception = result.exception || {};
+            const call = calls[index] || {};
+            collected.serviceErrors.push(`${call.methodname || '?'}(${JSON.stringify(call.args || {}).slice(0, 200)}): `
+              + `${exception.errorcode || ''} ${exception.message || ''} on ${page.url()}`);
+          }
+        });
+      }).catch(() => null);
+    }
   });
 
   return collected;
@@ -106,6 +127,11 @@ function describeTrouble(collected) {
   add('Console errors', collected.consoleErrors);
   add('Failed requests', collected.failedRequests);
   add('HTTP 4xx/5xx responses', collected.badResponses);
+  // Context, not a failure of its own: a page may handle a refused call itself. When something else
+  // went wrong, the refused calls say which request was behind it.
+  if (parts.length) {
+    add('Web service errors (context)', collected.serviceErrors || []);
+  }
 
   return parts.join('\n\n');
 }

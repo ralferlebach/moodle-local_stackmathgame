@@ -54,7 +54,12 @@ jobs:
           node-version: '22'
 
       - name: Check out Moodle
-        run: git clone --depth 1 --branch "$MOODLE_BRANCH" https://github.com/moodle/moodle.git moodle
+        run: |
+          set -o pipefail
+          # Bounded retry for transient 403/429/5xx refusals of the anonymous clone (issue #18, L18b);
+          # no credentials, no other branch. The SHA lands in the log.
+          bash plugin/.github/git-clone-retry.sh https://github.com/moodle/moodle.git "$MOODLE_BRANCH" moodle \
+            | tee -a "$RUNNER_TEMP/sibling-shas.txt"
 
       - name: Install Maxima and gnuplot
         run: |
@@ -79,14 +84,12 @@ jobs:
           install_plugin () {
             local repo="$1" dest="$2" defbranch="$3" src="/tmp/src_$(basename "$1")"
             rm -rf "$src" "moodle/$dest"
-            git clone --depth 1 --branch "$SIBLING_REF" \
-              "https://github.com/${repo}.git" "$src" \
-              || git clone --depth 1 --branch "$defbranch" \
-                 "https://github.com/${repo}.git" "$src"
-            mkdir -p "$(dirname "moodle/$dest")"
-            # The installed state is part of the evidence: record what was actually tested.
-            echo "$repo $(git -C "$src" rev-parse --abbrev-ref HEAD) $(git -C "$src" rev-parse HEAD)" \
+            # The ref is SIBLING_REF; only when that branch does not exist in the sibling is its
+            # default branch taken, and the script says so. The tested SHA is recorded.
+            bash plugin/.github/git-clone-retry.sh "https://github.com/${repo}.git" "$SIBLING_REF" "$src" "$defbranch" \
               | tee -a "$RUNNER_TEMP/sibling-shas.txt"
+            [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+            mkdir -p "$(dirname "moodle/$dest")"
             cp -a "$src" "moodle/$dest"
             rm -rf "moodle/$dest/.git"
           }
@@ -225,10 +228,16 @@ jobs:
       - name: Show unanswered requests and running CAS processes on failure
         if: failure()
         run: |
-          echo "Angenommene, nie beantwortete Verbindungen:"
-          awk '/Accepted/ {acc[$NF=="Accepted" ? $(NF-1) : $NF]=$0}
-               /Closing/ {delete acc[$(NF-1)]}
-               END {for (k in acc) print "  " acc[k]}' /tmp/moodle-server.log || true
+          # A run that broke off during setup never started the server: say so instead of
+          # printing an empty list, which would read like "no request was left open".
+          if [ ! -e /tmp/moodle-server.log ]; then
+            echo "Kein Serverlog vorhanden: der Lauf brach vor dem Start des Webservers ab - keine Aussage zu offenen Anfragen."
+          else
+            echo "Angenommene, nie beantwortete Verbindungen:"
+            awk '/Accepted/ {acc[$NF=="Accepted" ? $(NF-1) : $NF]=$0}
+                 /Closing/ {delete acc[$(NF-1)]}
+                 END {n=0; for (k in acc) {print "  " acc[k]; n++} if (n==0) print "  keine"}' /tmp/moodle-server.log
+          fi
           echo "Laufende Maxima-Prozesse:"
           ps -eo pid,etime,time,stat,args | grep -i '[m]axima' || echo "  keine"
 
@@ -276,18 +285,41 @@ jobs:
           if [ -s /tmp/moodle-server.log ]; then
             gzip -c /tmp/moodle-server.log > "$dest/moodle-server.log.gz"
             echo "Serverlog beigelegt ($(du -h /tmp/moodle-server.log | cut -f1) unkomprimiert)."
+          elif [ -e /tmp/moodle-server.log ]; then
+            echo "Serverlog leer." | tee "$dest/moodle-server.log.missing"
           else
-            echo "Kein Serverlog vorhanden."
+            echo "Kein Serverlog vorhanden: Abbruch vor dem Start des Webservers." | tee "$dest/moodle-server.log.missing"
           fi
 
-      - name: Upload failures only
+      # The artefacts are public to everybody who can read this repository's Actions. The site is
+      # a throw-away CI installation with synthetic accounts, but traces and the server log still
+      # carry its session cookies, sesskeys and login posts: they are redacted, and the upload is
+      # refused if anything is left - including the job's own token, which is passed in only to
+      # be searched for (issue #18).
+      - name: Redact session data from the failure bundle
+        id: redact
         if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I plugin/.github/redact_artifacts.py --secret-env GITHUB_TOKEN "$RUNNER_TEMP/playwright-failures"
+
+      - name: Upload failures only
+        if: ${{ failure() && steps.redact.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: playwright-failures
           path: ${{ runner.temp }}/playwright-failures
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Redact session data from the report
+        if: success()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I plugin/.github/redact_artifacts.py --secret-env GITHUB_TOKEN \
+            moodle/local/stackmathgame/tests/playwright/playwright-report \
+            moodle/local/stackmathgame/tests/playwright/test-results
 
       - name: Upload full report with videos
         if: success()

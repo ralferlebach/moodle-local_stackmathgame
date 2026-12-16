@@ -193,19 +193,39 @@ class submit_answer extends \core_external\external_api {
         // earlier write - so the guard is a cross-process lock, and the proof lives in
         // tests/load/stackmathgame-capacity-race.js.
         $lockfactory = \core\lock\lock_config::get_lock_factory('local_stackmathgame_reward');
-        // The scene's identity is the activity and the slot (issue #22): slot 3 of one quiz and slot 3
-        // of another quiz of the same label are different scenes and must not wait for each other.
-        // An alternatives page is one node (issue #9): its alternatives share one lock, or two of
-        // them solved in parallel would both see the node's budget unspent.
+        // The scene's identity is the activity and the question (issue #22): slot 3 of one quiz and
+        // slot 3 of another quiz of the same label are different scenes and must not wait for each
+        // other. An alternatives page is one node (issue #9): its variants share one lock, named by
+        // the node's members rather than by its page number, so a reorder of pages does not split it.
         $group = $sceneslot === null ? null
             : \local_stackmathgame\local\service\page_group_resolver::alternatives_group((int)$cm->id, $sceneslot);
-        $lockkey = $group ? '_group' . $group['page'] : '_slot' . ($sceneslot ?? $slot);
+        $lockkey = $group ? '_node' . sha1(implode(',', $group['identity']))
+            : ($qbe ? '_q' . $qbe : '_slot' . ($sceneslot ?? $slot));
         $lock = $lockfactory->get_lock('profile' . (int)$profile->id . '_cm' . (int)$cm->id . $lockkey, 10);
         if (!$lock) {
             // Losing the race is a refusal, not an error: another request is already awarding
             // this scene, and awarding it twice is exactly what must not happen.
             $processed = false;
             $message = get_string('submitanswerbusy', 'local_stackmathgame');
+        }
+
+        // Read, decide and write under the profile's lock as well (issue #22, AK05). The scene lock
+        // keeps two answers to the same scene apart; it does not keep this request's read apart
+        // from another writer of the same profile - an answer to another scene, the stash ledger, a
+        // retry or a reset. Scene writes computed from a read taken before that writer committed,
+        // stored afterwards, put back what it had just changed. Lock order: scene/node lock, then
+        // the profile lock. The bridges run after the profile lock is released, because they take
+        // grant -> item -> profile themselves (issue #24).
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $profilelocked = false;
+        if ($processed && $sceneslot !== null) {
+            try {
+                $ps::lock_profile((int)$profile->id);
+                $profilelocked = true;
+            } catch (\moodle_exception $busy) {
+                $processed = false;
+                $message = get_string('submitanswerbusy', 'local_stackmathgame');
+            }
         }
 
         if ($processed && $sceneslot === null) {
@@ -222,35 +242,27 @@ class submit_answer extends \core_external\external_api {
         }
         if ($processed && $sceneslot !== null) {
             try {
-                // Re-read inside the lock. The value fetched before it was taken may already be
-                // stale, and acting on it is the whole bug.
-                $profile = \local_stackmathgame\local\service\profile_service::get_or_create_for_quiz(
-                    (int)$USER->id,
-                    $quizid
-                );
-                $previousstate = \local_stackmathgame\local\service\profile_service::get_slot_state(
-                    $profile,
-                    $sceneslot,
-                    (int)$cm->id
-                );
+                // Re-read inside the locks. The value fetched before them may already be stale,
+                // and acting on it is the whole bug.
+                $profile = $ps::get_or_create_for_quiz((int)$USER->id, $quizid);
+                $progress = $ps::decode_json_field($profile->progressjson ?? '{}');
+                // Only the entry earned for the question now in this slot counts (issue #22).
+                $slots = $ps::scene_slots($progress, (int)$cm->id);
+                $rawslots = $ps::node_slots($progress, (int)$cm->id);
+                $slotkey = (string)$sceneslot;
+                // The scene's own entry, wherever it is stored: after a reorder it may still sit
+                // under the slot number the question had before (issue #22).
+                $scene = isset($slots[$slotkey]) && is_array($slots[$slotkey]) ? $slots[$slotkey] : [];
+                $previousstate = $ps::get_slot_state($profile, $sceneslot, (int)$cm->id);
                 $slotconfig = \local_stackmathgame\local\service\flow_service::get_slot_config(
                     (int)$cm->id,
                     $sceneslot
                 );
-                $previousfraction = \local_stackmathgame\local\service\profile_service::get_slot_fraction(
-                    $profile,
-                    $sceneslot,
-                    (int)$cm->id
-                );
-                // Read from the profile rather than from a local variable built later in this
-                // function: the flag has to reflect the state before this submission, and tying
-                // it to the order of statements is how it would quietly stop doing that.
-                $wassolved = \local_stackmathgame\local\service\profile_service::is_slot_solved(
-                    $profile,
-                    $sceneslot,
-                    (int)$cm->id
-                );
-                $deltas     = \local_stackmathgame\local\service\profile_service::calculate_submit_deltas(
+                $previousfraction = $ps::get_slot_fraction($profile, $sceneslot, (int)$cm->id);
+                // Read from the stored entry rather than from a local variable built later in this
+                // function: the flag has to reflect the state before this submission.
+                $wassolved = $ps::is_slot_solved($profile, $sceneslot, (int)$cm->id);
+                $deltas = $ps::calculate_submit_deltas(
                     $previousstate,
                     $state,
                     $slotconfig,
@@ -265,37 +277,24 @@ class submit_answer extends \core_external\external_api {
                 // client that treats it as a reward event grants the reward again each time.
                 // firstsolve is true exactly once per scene: on the submission that solved it.
                 $firstsolve = $cannext && !$wassolved;
-                // An alternatives page is one node with a budget of `pick` solves (issue #9). A
-                // retry hands out other alternatives of the same page; solving those is progress for
-                // the attempt, but the node has already paid what it pays - so no second reward.
-                if ($group && $firstsolve) {
-                    $groupsolved = array_intersect_key(
-                        \local_stackmathgame\local\service\profile_service::solved_slots($profile, (int)$cm->id),
-                        array_flip(array_diff($group['slots'], [$sceneslot]))
+                $paid = null;
+                if ($group) {
+                    // An alternatives page is one node (issue #9): it pays by its own card and its
+                    // `pick` positions - partial credit, full solves and repeats on any of its
+                    // variants together - never per variant, and never by switching variant.
+                    $settled = \local_stackmathgame\local\service\group_policy::settle(
+                        $slots,
+                        $group,
+                        $sceneslot,
+                        $fraction,
+                        \local_stackmathgame\local\service\flow_service::get_slot_config((int)$cm->id, $group['slots'][0])
                     );
-                    if (count($groupsolved) >= $group['pick']) {
-                        $scoredelta = 0;
-                        $xpdelta = 0;
-                        $firstsolve = false;
-                    }
+                    $scoredelta = $settled['score'];
+                    $xpdelta = $settled['xp'];
+                    $firstsolve = $settled['firstsolve'];
+                    $paid = $settled['paid'];
                 }
 
-                $progress         = \local_stackmathgame\local\service\profile_service::decode_json_field(
-                    $profile->progressjson ?? '{}'
-                );
-                // Only the entry earned for the question now in this slot counts (issue #22).
-                $slots            = \local_stackmathgame\local\service\profile_service::scene_slots(
-                    $progress,
-                    (int)$cm->id
-                );
-                $rawslots         = \local_stackmathgame\local\service\profile_service::node_slots(
-                    $progress,
-                    (int)$cm->id
-                );
-                $slotkey          = (string)$sceneslot;
-                // The scene's own entry, wherever it is stored: after a reorder it may still sit
-                // under the slot number the question had before (issue #22).
-                $scene = isset($slots[$slotkey]) && is_array($slots[$slotkey]) ? $slots[$slotkey] : [];
                 $slotpayload = array_merge($scene, [
                     'state'         => $state,
                     // The best mark reached so far, which is what get_slot_fraction() reads back
@@ -312,10 +311,25 @@ class submit_answer extends \core_external\external_api {
                     // The question this scene's progress belongs to; scene_slots() compares it.
                     'qbe'           => $qbe,
                 ]);
-                if ($firstsolve) {
+                if ($paid !== null) {
+                    // What this variant has been paid, for the node's later submissions (issue #9).
+                    $slotpayload['paid'] = $paid;
+                }
+                if ($cannext && !$wassolved) {
                     // When the scene was solved, for the order companions join the hero in
-                    // (issue #30): set once, on the first solve, and never moved by repeats.
+                    // (issue #30): set once, on the scene's first solve, and never moved by repeats -
+                    // in milliseconds, so two scenes solved within one second keep their order. The
+                    // machine the encounter showed is fixed with it, so a reorder of the quiz moves
+                    // the encounter with its question and does not change what it was.
                     $slotpayload['solvedat'] = time();
+                    $slotpayload['solvedorder'] = (int)round(microtime(true) * 1000);
+                    $mechanics = \local_stackmathgame\local\service\companion_service::mechanics_for((int)$cm->id);
+                    if ($mechanics) {
+                        $slotpayload['machine'] = (string)\local_stackmathgame\local\service\companion_service::machine_for_slot(
+                            $sceneslot,
+                            $mechanics
+                        );
+                    }
                 }
                 // Written as whole entries, not merged into what the key holds: the key may hold
                 // another question's entry, and merging would hand that question's grant record
@@ -352,7 +366,8 @@ class submit_answer extends \core_external\external_api {
                     }
                 }
                 $scenewrites[$slotkey] = $slotpayload;
-                $profile = \local_stackmathgame\local\service\profile_service::apply_progress(
+                \local_stackmathgame\local\testing\race_barrier::reach('submit_before_write');
+                $profile = $ps::apply_progress_holding_lock(
                     (int)$profile->id,
                     [
                         'quizid'     => $quizid,
@@ -368,6 +383,9 @@ class submit_answer extends \core_external\external_api {
                     ]
                 );
 
+                // The scene is written and committed; the bridges take their own locks.
+                $ps::unlock_profile((int)$profile->id);
+                $profilelocked = false;
                 try {
                     \local_stackmathgame\local\integration\bridge_dispatcher::on_answer_result(
                         $profile,
@@ -399,6 +417,9 @@ class submit_answer extends \core_external\external_api {
                 // Released in a finally block: an exception between taking the lock and here
                 // would otherwise hold it until it times out, and every further submission on
                 // this scene would be refused for no visible reason.
+                if ($profilelocked) {
+                    $ps::unlock_profile((int)$profile->id);
+                }
                 $lock->release();
             }
         } else if ($lock) {

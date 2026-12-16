@@ -28,19 +28,19 @@ on:
         required: false
         default: 'rpg,exitgames,wisewizzard'
       stackmatheditor:
-        # Play the journey with the STACK Math Editor in front of every STACK field. The journey
-        # answers through the editor's documented interface - value into the original field,
-        # input and change events - and taking over such values is new in 1.3 (issue #77), on
-        # the development branch. Release 1.2.2 on main is compatible with the game as well, but
-        # overwrites a value written from outside when the check runs, so it cannot be driven
-        # this way; it is covered by the manual checks recorded in docs/sessions/session-003.md.
-        description: 'STACK Math Editor to install alongside (none, or a branch of ralferlebach/moodle-local_stackmatheditor)'
+        # The STACK Math Editor installed alongside. The runtime matrix has editor-on cells
+        # (issue #20) and switches the editor on and off per cell, so it is installed by default:
+        # release 1.3 on main, which takes over values written into the original field (issue
+        # #77). 'development' tests the next editor release; 'none' leaves it out, and then the
+        # editor-on cells FAIL with "local_stackmatheditor is not installed" instead of passing.
+        description: 'STACK Math Editor to install alongside (main, development, or none)'
         required: false
         type: choice
-        default: 'none'
+        default: 'main'
         options:
-          - 'none'
+          - 'main'
           - 'development'
+          - 'none'
 
 jobs:
   e2e-rpg:
@@ -86,7 +86,12 @@ jobs:
           node-version: '22'
 
       - name: Check out Moodle
-        run: git clone --depth 1 --branch "$MOODLE_BRANCH" https://github.com/moodle/moodle.git moodle
+        run: |
+          set -o pipefail
+          # Bounded retry for transient 403/429/5xx refusals of the anonymous clone (issue #18, L18b);
+          # no credentials, no other branch. The SHA lands in the log.
+          bash plugin/.github/git-clone-retry.sh https://github.com/moodle/moodle.git "$MOODLE_BRANCH" moodle \
+            | tee -a "$RUNNER_TEMP/sibling-shas.txt"
 
       - name: Install Maxima and gnuplot
         run: |
@@ -111,14 +116,12 @@ jobs:
           install_plugin () {
             local repo="$1" dest="$2" defbranch="$3" src="/tmp/src_$(basename "$1")"
             rm -rf "$src" "moodle/$dest"
-            git clone --depth 1 --branch "$SIBLING_REF" \
-              "https://github.com/${repo}.git" "$src" \
-              || git clone --depth 1 --branch "$defbranch" \
-                 "https://github.com/${repo}.git" "$src"
-            mkdir -p "$(dirname "moodle/$dest")"
-            # The installed state is part of the evidence: record what was actually tested.
-            echo "$repo $(git -C "$src" rev-parse --abbrev-ref HEAD) $(git -C "$src" rev-parse HEAD)" \
+            # The ref is SIBLING_REF; only when that branch does not exist in the sibling is its
+            # default branch taken, and the script says so. The tested SHA is recorded.
+            bash plugin/.github/git-clone-retry.sh "https://github.com/${repo}.git" "$SIBLING_REF" "$src" "$defbranch" \
               | tee -a "$RUNNER_TEMP/sibling-shas.txt"
+            [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
+            mkdir -p "$(dirname "moodle/$dest")"
             cp -a "$src" "moodle/$dest"
             rm -rf "moodle/$dest/.git"
           }
@@ -144,10 +147,14 @@ jobs:
           install_plugin FMCorz/moodle-block_stash                    blocks/stash                         master
 
       - name: Install the STACK Math Editor
-        if: ${{ github.event.inputs.stackmatheditor && github.event.inputs.stackmatheditor != 'none' }}
+        if: ${{ (github.event.inputs.stackmatheditor || 'main') != 'none' }}
+        env:
+          SME_BRANCH: ${{ github.event.inputs.stackmatheditor || 'main' }}
         run: |
-          git clone --depth 1 --branch "${{ github.event.inputs.stackmatheditor }}" \
-            https://github.com/ralferlebach/moodle-local_stackmatheditor.git moodle/local/stackmatheditor
+          set -o pipefail
+          bash plugin/.github/git-clone-retry.sh \
+            https://github.com/ralferlebach/moodle-local_stackmatheditor.git "$SME_BRANCH" \
+            moodle/local/stackmatheditor | tee -a "$RUNNER_TEMP/sibling-shas.txt"
           rm -rf moodle/local/stackmatheditor/.git
           echo "STACK Math Editor: $(sed -n "s/.*release *= *'\(.*\)'.*/\1/p" moodle/local/stackmatheditor/version.php)"
 
@@ -235,7 +242,8 @@ jobs:
         working-directory: plugin/tests/playwright
         run: |
           npm ci --no-fund
-          npx playwright install --with-deps chromium
+          # Firefox as well: the real-zoom spec checks the font size setting of both engines (#20).
+          npx playwright install --with-deps chromium firefox
 
       - name: Build the games through the interface and play them
         working-directory: plugin/tests/playwright
@@ -249,6 +257,17 @@ jobs:
           SMG_GAMES: ${{ github.event.inputs.games || 'rpg,exitgames,wisewizzard' }}
         run: npm run e2e:rpg
 
+      # Public artefacts: the throw-away site's cookies, sesskeys and login posts are removed from
+      # traces, report and results, and nothing is uploaded if any is left (issue #18).
+      - name: Redact session data from the artefacts
+        id: redact
+        if: ${{ always() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I plugin/.github/redact_artifacts.py --secret-env GITHUB_TOKEN \
+            plugin/tests/playwright/e2e-artifacts plugin/tests/playwright/e2e-report
+
       - name: Upload the recording and the result
         # always(), not failure(): the green run's video is the deliverable. It shows the finished
         # game being played, which is what you hand to somebody who will never read a report.
@@ -259,7 +278,7 @@ jobs:
         # which is also what real malware looks like. Nothing here is actually unsafe, but a
         # warning on the artefact everybody downloads is a warning everybody learns to ignore.
         # This half is video, screenshots and JSON: no nested archive, no bundled application.
-        if: ${{ always() }}
+        if: ${{ always() && steps.redact.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: e2e-rpg-recording
@@ -275,7 +294,7 @@ jobs:
         # The diagnostic half, downloaded when something needs investigating rather than as a
         # matter of course. If a scanner objects to an artefact, it will be this one - see the
         # note on the step above for why, and tests/playwright/README.md for what to do about it.
-        if: ${{ always() }}
+        if: ${{ always() && steps.redact.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: e2e-rpg-trace
@@ -290,4 +309,11 @@ jobs:
         run: |
           # The browser sees Moodle's rendered error page; this is the other half - the PHP notice
           # or fatal behind it, which the page often does not show.
-          tail -n 300 /tmp/moodle-server.log || true
+          # Through the same redaction as the artefacts: the job log is public as well.
+          if [ -e /tmp/moodle-server.log ]; then
+            tail -n 300 /tmp/moodle-server.log > /tmp/server-tail.log
+            python3 -I plugin/.github/redact_artifacts.py /tmp/server-tail.log > /dev/null || true
+            cat /tmp/server-tail.log
+          else
+            echo "Kein Serverlog vorhanden: Abbruch vor dem Start des Webservers."
+          fi

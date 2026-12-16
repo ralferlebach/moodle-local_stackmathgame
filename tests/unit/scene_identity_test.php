@@ -74,53 +74,6 @@ final class scene_identity_test extends game_quiz_testcase {
     }
 
     /**
-     * The quiz's slot => question bank entry.
-     *
-     * @return array Slot => qbe.
-     */
-    private function layout(): array {
-        global $DB;
-        $rows = $DB->get_records_sql(
-            "SELECT qs.slot, qr.questionbankentryid
-               FROM {quiz_slots} qs
-               JOIN {question_references} qr ON qr.itemid = qs.id AND qr.component = 'mod_quiz' AND qr.questionarea = 'slot'
-              WHERE qs.quizid = :quizid",
-            ['quizid' => $this->fixturequizid]
-        );
-        $layout = [];
-        foreach ($rows as $row) {
-            $layout[(int)$row->slot] = (int)$row->questionbankentryid;
-        }
-        return $layout;
-    }
-
-    /**
-     * Swap the questions of two slots, as a reorder leaves them.
-     *
-     * @param int $a A slot.
-     * @param int $b Another slot.
-     */
-    private function swap(int $a, int $b): void {
-        global $DB;
-        $ida = $DB->get_field('quiz_slots', 'id', ['quizid' => $this->fixturequizid, 'slot' => $a]);
-        $idb = $DB->get_field('quiz_slots', 'id', ['quizid' => $this->fixturequizid, 'slot' => $b]);
-        $DB->set_field('quiz_slots', 'slot', -1, ['id' => $ida]);
-        $DB->set_field('quiz_slots', 'slot', $a, ['id' => $idb]);
-        $DB->set_field('quiz_slots', 'slot', $b, ['id' => $ida]);
-        $this->new_request();
-    }
-
-    /**
-     * Forget the request-scoped map views and the quiz structure, as a new request would.
-     */
-    private function new_request(): void {
-        foreach (['mapview', 'mapentries', 'mapsync'] as $area) {
-            \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', $area)->purge();
-        }
-        \cache_helper::purge_all();
-    }
-
-    /**
      * The student's profile, fresh from the database.
      *
      * @return \stdClass The profile.
@@ -246,36 +199,6 @@ final class scene_identity_test extends game_quiz_testcase {
         $after = $DB->get_record('local_stackmathgame_profile', ['id' => $profile->id], '*', MUST_EXIST);
         $this->assertSame(0, profile_service::build_summary($after)['solvedcount']);
         $this->assertSame((int)$profile->xp, (int)$after->xp, 'Earned XP was taken away.');
-    }
-
-    /**
-     * An entry from before the qbe was stored counts for the question now in its slot, and the
-     * upgrade step writes exactly that attribution into the data.
-     */
-    public function test_legacy_entries_are_attributed_to_the_current_question(): void {
-        global $CFG, $DB;
-        require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
-
-        $profile = $this->profile();
-        profile_service::apply_progress((int)$profile->id, [
-            'progress' => profile_service::node_patch($this->fixturecmid, 2, ['state' => 'gradedright', 'solved' => 1]),
-        ]);
-        $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
-
-        $report = local_stackmathgame_upgrade_backfill_scene_qbe();
-        $this->assertSame(['entries' => 1, 'profiles' => 1], $report);
-        $this->assertSame(['entries' => 0, 'profiles' => 0], local_stackmathgame_upgrade_backfill_scene_qbe(), 'Not idempotent.');
-        $stored = profile_service::node_slots(
-            profile_service::decode_json_field(
-                $DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $profile->id])
-            ),
-            $this->fixturecmid
-        );
-        $this->assertSame($this->layout()[2], (int)$stored[2]['qbe']);
-
-        // From now on the entry follows its question.
-        $this->swap(2, 3);
-        $this->assertSame([3 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
     }
 
     /**

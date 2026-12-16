@@ -79,7 +79,7 @@ final class prerequisite_checker {
         $checks = [];
         $checks[] = self::check_plugin('qbehaviour_stackmathgame', 'prereq_plugin_behaviour');
         $checks[] = self::check_behaviour_archetypal();
-        $checks[] = self::check_one_question_per_page($cmid);
+        $checks[] = self::check_groups($cmid);
         $checks[] = self::check_plugin('qtype_stack', 'prereq_plugin_stack');
         $checks[] = self::check_plugin('filter_shortcodes', 'prereq_plugin_shortcodes');
         $checks[] = self::check_behaviour($cm, $config);
@@ -138,42 +138,31 @@ final class prerequisite_checker {
     }
 
     /**
-     * Warn when a quiz page holds more than one question.
+     * Report group settings that cannot work as stored (issue #9).
      *
-     * The branch resolver navigates between pages, so a page with several questions plays its
-     * first one and silently skips the others - the teacher sees their questions in the quiz and
-     * never in the game, with nothing anywhere saying why.
-     *
-     * A warning rather than an error: the quiz still works, and the remaining questions are
-     * reachable through the ordinary quiz navigation. Issue #9 will give such pages a meaning
-     * (alternatives, or the stages of one quest); until then, saying so is the honest option.
+     * Pages with several questions are played as their group says - a sequence of scenes,
+     * alternatives or a quest. What normalisation would silently change (an unknown mode, a group
+     * of one, a setting on a page's later question after a regroup, a branch to a variant) is named
+     * here. A warning, not an error: the game plays, but not as the author set it.
      *
      * @param int $cmid The course-module ID.
      * @return array The check result.
      */
-    private static function check_one_question_per_page(int $cmid): array {
+    private static function check_groups(int $cmid): array {
         try {
-            $crowded = \local_stackmathgame\local\service\flow_service::get_crowded_pages($cmid);
+            $conflicts = page_group_resolver::conflicts($cmid);
         } catch (\Throwable $e) {
-            return self::result(
-                'questionsperpage',
-                self::STATUS_OK,
-                'prereq_perpage',
-                'prereq_perpage_unknown'
-            );
+            return self::result('groups', self::STATUS_OK, 'prereq_groups', 'prereq_perpage_unknown');
         }
-
-        if (!$crowded) {
-            return self::result('questionsperpage', self::STATUS_OK, 'prereq_perpage', 'prereq_perpage_ok');
+        if (!$conflicts) {
+            return self::result('groups', self::STATUS_OK, 'prereq_groups', 'prereq_groups_ok');
         }
-
-        $pages = implode(', ', array_keys($crowded));
         return self::result(
-            'questionsperpage',
+            'groups',
             self::STATUS_WARNING,
-            'prereq_perpage',
-            'prereq_perpage_crowded',
-            $pages
+            'prereq_groups',
+            'prereq_groups_conflict',
+            implode(' ', array_column($conflicts, 'message'))
         );
     }
 

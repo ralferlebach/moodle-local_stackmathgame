@@ -36,6 +36,9 @@
       * levelheading string The level name from the section heading.
       * page int The zero-based attempt page.
       * sharespage bool Whether other questions sit on the same page.
+      * grouplabel string What the page's group makes of this question, empty for a page of one.
+      * groupstart bool Whether this is the first question of its group.
+      * groupconflict bool Whether a group conflict names this slot.
       * questionname string The question title.
       * questionid int The question id.
       * qtype string The question type.
@@ -53,8 +56,8 @@
     * hasunreachable bool Whether unreachable slots exist.
     * unreachable string Comma-separated slot numbers.
     * hasdeadends bool Whether dead ends exist.
-    * hascrowded bool Whether any page holds several questions.
-    * crowded string Comma-separated page numbers.
+    * hasgroupconflicts bool Whether group settings cannot work as stored.
+    * groupconflicts string[] Their messages.
     * deadends string Comma-separated slot numbers.
     * scenetypes array Options for the bulk scene-type control.
       * value string The stored value.
@@ -72,7 +75,10 @@
                 "startslevel": true,
                 "levelheading": "Level 1",
                 "page": 0,
-                "sharespage": false,
+                "sharespage": true,
+                "grouplabel": "Alternatives: 1 of 3",
+                "groupstart": true,
+                "groupconflict": false,
                 "questionname": "Differentiate a polynomial",
                 "questionid": 77,
                 "qtype": "stack",
@@ -92,8 +98,8 @@
         "hasunreachable": false,
         "unreachable": "",
         "hasdeadends": false,
-        "hascrowded": false,
-        "crowded": "",
+        "hasgroupconflicts": false,
+        "groupconflicts": [],
         "deadends": "",
         "scenetypes": [
             {"value": "challenge", "label": "Challenge"}
@@ -106,7 +112,10 @@
         <p>{{#str}}flow_problems, local_stackmathgame{{/str}}</p>
         {{#hasunreachable}}<p>{{#str}}flow_unreachable, local_stackmathgame{{/str}}: {{unreachable}}</p>{{/hasunreachable}}
         {{#hasdeadends}}<p>{{#str}}flow_deadends, local_stackmathgame{{/str}}: {{deadends}}</p>{{/hasdeadends}}
-        {{#hascrowded}}<p>{{#str}}flow_crowdedpages, local_stackmathgame{{/str}}: {{crowded}}</p>{{/hascrowded}}
+        {{#hasgroupconflicts}}
+        <p>{{#str}}flow_groupconflicts, local_stackmathgame{{/str}}:</p>
+        <ul>{{#groupconflicts}}<li>{{.}}</li>{{/groupconflicts}}</ul>
+        {{/hasgroupconflicts}}
     </div>
 {{/hasproblems}}
 
@@ -139,7 +148,7 @@
                 <th colspan="7" scope="colgroup">{{#str}}flow_level, local_stackmathgame{{/str}}: {{levelheading}}</th>
             </tr>
             {{/startslevel}}
-            <tr data-slot="{{slotnumber}}">
+            <tr data-slot="{{slotnumber}}"{{#grouplabel}} class="smg-flow-grouped{{#groupstart}} smg-flow-groupstart{{/groupstart}}"{{/grouplabel}}>
                 <td>
                     <input type="checkbox" name="slots[]" value="{{slotnumber}}"
                            id="smg-flow-slot-{{slotnumber}}">
@@ -150,7 +159,8 @@
                 <th scope="row" class="font-weight-normal">
                     {{slotnumber}}
                     <div class="small text-muted">{{#str}}flow_page, local_stackmathgame{{/str}} {{page}}</div>
-                    {{#sharespage}}<span class="badge badge-warning">{{#str}}flow_sharespage, local_stackmathgame{{/str}}</span>{{/sharespage}}
+                    {{#grouplabel}}<span class="badge badge-info">{{grouplabel}}</span>{{/grouplabel}}
+                    {{#groupconflict}}<span class="badge badge-warning">{{#str}}flow_groupconflicts, local_stackmathgame{{/str}}</span>{{/groupconflict}}
                 </th>
                 <td>
                     {{questionname}}

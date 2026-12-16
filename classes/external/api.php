@@ -301,10 +301,17 @@ class api {
     public static function export_profile(\stdClass $profile, int $cmid = 0): array {
         $summary = profile_service::build_summary($profile);
         $stored = profile_service::decode_json_field($profile->progressjson ?? '{}');
+        $scenes = $cmid > 0 ? profile_service::scene_slots($stored, $cmid) : [];
         $view = [
-            'slots' => $cmid > 0 ? (object)profile_service::scene_slots($stored, $cmid) : new \stdClass(),
+            'slots' => (object)$scenes,
             client_state::CLIENT_KEY => (object)($stored[client_state::CLIENT_KEY] ?? []),
         ];
+        // The tamed encounters and companions, decided here from the scenes' identity (issue #30):
+        // the browser draws them and decides nothing.
+        $mechanics = $cmid > 0 ? \local_stackmathgame\local\service\companion_service::mechanics_for($cmid) : null;
+        if ($mechanics) {
+            $view['companions'] = \local_stackmathgame\local\service\companion_service::state($scenes, $mechanics);
+        }
         return [
             'id' => (int)$profile->id,
             'userid' => (int)$profile->userid,

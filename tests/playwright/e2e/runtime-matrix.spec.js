@@ -62,9 +62,15 @@ function instrument() {
               return '?';
             }
             const classes = typeof node.className === 'string' ? node.className.trim().split(/\s+/).slice(0, 2) : [];
-            return node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + (classes[0] ? '.' + classes.join('.') : '');
+            // With where it was and where it went, so the cause (what grew above it) can be told.
+            const from = source.previousRect ? Math.round(source.previousRect.top) + '/' + Math.round(source.previousRect.height) : '?';
+            const to = source.currentRect ? Math.round(source.currentRect.top) + '/' + Math.round(source.currentRect.height) : '?';
+            return node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + (classes[0] ? '.' + classes.join('.') : '')
+              + ' top/height ' + from + ' -> ' + to;
           });
-          window.__smg.shifts.push({ at: Math.round(entry.startTime), value: entry.value, moved });
+          // And the scroll position: a scroll by the page itself also shows up as a shift.
+          const scroll = Math.round(window.scrollY);
+          window.__smg.shifts.push({ at: Math.round(entry.startTime), value: entry.value, moved, scroll });
         }
       });
     }).observe({ type: 'layout-shift', buffered: true });
@@ -147,6 +153,8 @@ async function judge(page, where, editor) {
     // Where the game's own surface sits, measured from the top of the document: a question block
     // that grows above it would push it out of the first screen.
     const surfacetop = surfaces[0] ? surfaces[0].getBoundingClientRect().top + window.scrollY : null;
+    const scroll = Math.round(window.scrollY);
+    const surfacename = surfaces[0] ? String(surfaces[0].className).split(' ')[0] : null;
     const checks = Array.from(document.querySelectorAll('.smg-action-check')).filter(visible);
     let covered = null;
     if (checks[0]) {
@@ -169,8 +177,21 @@ async function judge(page, where, editor) {
       lateShift: Math.round(late * 1000) / 1000,
       lateShifts: lateshifts,
       hscroll: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
+      // What sticks out on the right, so a failure names the element (furthest out first, at most five).
+      wide: Array.from(document.querySelectorAll('body *')).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.right + window.scrollX > document.documentElement.clientWidth + 1
+          && !Array.from(el.children).some((c) => c.getBoundingClientRect().right > r.right - 1);
+      }).sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right).slice(0, 5).map((el) => {
+        const classes = typeof el.className === 'string' ? el.className.trim().split(/\s+/).slice(0, 3).join('.') : '';
+        const r = el.getBoundingClientRect();
+        return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (classes ? '.' + classes : '')
+          + ' ' + Math.round(r.left) + '..' + Math.round(r.right) + ' of ' + document.documentElement.clientWidth;
+      }),
       surfaces: surfaces.length,
       surfacetop,
+      scroll,
+      surfacename,
       viewport: window.innerHeight,
       editors,
       nativeinputs,
@@ -189,9 +210,9 @@ async function judge(page, where, editor) {
   // Asserted, not only noted (issue #20): no sideways scrolling, the game's surface on screen and
   // starting within the first screen, and the input the player needs - the editor when it is on,
   // STACK's own field when it is off.
-  expect(seen.hscroll, `${where}: the page scrolls sideways`).toBe(false);
+  expect(seen.hscroll, `${where}: the page scrolls sideways: ${JSON.stringify(seen.wide)}`).toBe(false);
   expect(seen.surfaces, `${where}: the mode's surface is not visible`).toBeGreaterThan(0);
-  expect(seen.surfacetop, `${where}: the surface was pushed below the first screen`).toBeLessThan(seen.viewport);
+  expect(seen.surfacetop, `${where}: the surface was pushed below the first screen (${seen.surfacename} top ${seen.surfacetop}, viewport ${seen.viewport}, scroll ${seen.scroll})`).toBeLessThan(seen.viewport);
   if (editor === 'on') {
     expect(seen.editors, `${where}: the editor is on but not shown in the question`).toBeGreaterThan(0);
   } else {
@@ -235,7 +256,11 @@ for (const mode of MODES) {
       }
       const title = `${mode.name} / ${view.name} / editor ${editor}: first paint and composition across scenes`;
       test(title, async ({ browser, browserName }) => {
-        helper('editor', editor);
+        // The editor is switched site-wide per cell. Without local_stackmatheditor an editor-on cell
+        // cannot be judged, and it fails here instead of passing on a page without the editor.
+        const switched = helper('editor', editor);
+        expect(switched.editor, `local_stackmatheditor is not installed: the editor-${editor} cell cannot run`)
+          .toBe(editor);
         const seed = helper('seed', 'quest', mode.slug);
         expect(seed.blockers).toEqual([]);
         const context = await browser.newContext({

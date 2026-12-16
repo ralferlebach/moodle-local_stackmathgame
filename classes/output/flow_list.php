@@ -76,7 +76,8 @@ class flow_list implements \renderable, \templatable {
                 }
             }
         }
-        $crowded = flow_service::get_crowded_pages($this->cmid);
+        $groups = \local_stackmathgame\local\service\page_group_resolver::group_labels($this->cmid);
+        $conflicts = \local_stackmathgame\local\service\page_group_resolver::conflicts($this->cmid);
         $seenlevel = null;
 
         $rows = [];
@@ -98,6 +99,13 @@ class flow_list implements \renderable, \templatable {
                 // the quiz editor numbers them, from 1 (found by the 10/30-scene overview check, #1).
                 'page' => ($pageofslot[$slotnumber]['page'] ?? 0) + 1,
                 'sharespage' => ($pageofslot[$slotnumber]['shared'] ?? 1) > 1,
+                // What the page's group makes of this question (issue #9), shown on every member so
+                // the group is visible as one unit.
+                'grouplabel' => isset($groups[$slotnumber])
+                    ? get_string('flow_group_' . $groups[$slotnumber]['mode'], 'local_stackmathgame', (object)$groups[$slotnumber])
+                    : '',
+                'groupstart' => isset($groups[$slotnumber]) && $groups[$slotnumber]['position'] === 1,
+                'groupconflict' => in_array($slotnumber, array_column($conflicts, 'slot'), true),
                 'questionname' => $slot['questionname'],
                 'questionid' => $slot['questionid'],
                 'qtype' => $slot['qtype'],
@@ -130,9 +138,9 @@ class flow_list implements \renderable, \templatable {
             'hasrows' => !empty($rows),
             'actionurl' => (new \moodle_url('/local/stackmathgame/flow.php'))->out(false),
             'hasproblems' => !empty($analysis['unreachable']) || !empty($analysis['deadends'])
-                || !empty($crowded),
-            'hascrowded' => !empty($crowded),
-            'crowded' => implode(', ', array_keys($crowded)),
+                || !empty($conflicts),
+            'hasgroupconflicts' => !empty($conflicts),
+            'groupconflicts' => array_column($conflicts, 'message'),
             'unreachable' => implode(', ', $analysis['unreachable']),
             'hasunreachable' => !empty($analysis['unreachable']),
             'deadends' => implode(', ', $analysis['deadends']),

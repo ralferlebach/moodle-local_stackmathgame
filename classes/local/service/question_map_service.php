@@ -125,6 +125,64 @@ final class question_map_service {
     }
 
     /**
+     * Whether a random slot of the quiz can draw a given question (issue #22).
+     *
+     * An attempt answering in a slot that is random today counts for that slot only if the question
+     * it holds belongs to the slot's pool - the category (and, when the slot includes them, the
+     * subcategories) the slot draws from. A question that sat in this slot as a fixed question
+     * before the teacher made the slot random, and that the pool does not contain, is not a draw of
+     * this slot: its progress is not attributed to it.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @param int $slot The slot number.
+     * @param int $qbe The question bank entry.
+     * @return bool True when the slot is random and its pool contains the question.
+     */
+    public static function random_slot_draws(int $cmid, int $slot, int $qbe): bool {
+        global $DB;
+
+        if ($qbe <= 0 || !$DB->get_manager()->table_exists('question_set_references')) {
+            return false;
+        }
+        $cm = get_coursemodule_from_id('quiz', $cmid, 0, false, IGNORE_MISSING);
+        if (!$cm) {
+            return false;
+        }
+        $filter = $DB->get_field_sql(
+            "SELECT qsr.filtercondition
+               FROM {quiz_slots} qs
+               JOIN {question_set_references} qsr ON qsr.itemid = qs.id
+                    AND qsr.component = 'mod_quiz' AND qsr.questionarea = 'slot'
+              WHERE qs.quizid = :quizid AND qs.slot = :slot",
+            ['quizid' => (int)$cm->instance, 'slot' => $slot]
+        );
+        if ($filter === false) {
+            return false;
+        }
+        $condition = json_decode((string)$filter, true);
+        $category = (array)($condition['filter']['category'] ?? []);
+        $poolcats = array_map('intval', (array)($category['values'] ?? []));
+        $withsub = !empty($category['filteroptions']['includesubcategories']);
+        if (!$poolcats && !empty($condition['questioncategoryid'])) {
+            // The shape before Moodle 4.3.
+            $poolcats = [(int)$condition['questioncategoryid']];
+            $withsub = !empty($condition['includingsubcategories']);
+        }
+        $catid = (int)$DB->get_field('question_bank_entries', 'questioncategoryid', ['id' => $qbe]);
+        if (!$poolcats || $catid <= 0) {
+            return false;
+        }
+        // Walk up from the question's category; stop at a pool category (a hit) or at the top.
+        for ($depth = 0; $catid > 0 && $depth < 50; $depth++) {
+            if (in_array($catid, $poolcats, true)) {
+                return $depth === 0 || $withsub;
+            }
+            $catid = (int)$DB->get_field('question_categories', 'parent', ['id' => $catid]);
+        }
+        return false;
+    }
+
+    /**
      * The request-scoped computed map views (see view()).
      *
      * @return \cache The cache.

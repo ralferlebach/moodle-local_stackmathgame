@@ -52,6 +52,8 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             questionrefreshed: true
         },
         activeInput: null,
+        // Answer field key => the last value the player wrote (input/change events).
+        uservalues: {},
         submitting: false,
         // True once the page is being left; a pending re-initialisation must not reload it then.
         leaving: false,
@@ -404,6 +406,64 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         status.textContent = M.util.get_string(key, 'local_stackmathgame');
     }
 
+    // ── Fields of the questions not presented ─────────────────────────────
+
+    /**
+     * Remember what the player (or an input surface acting for them) wrote into an answer field.
+     *
+     * Typing raises input and change events, and so does an input surface such as the STACK Math
+     * Editor when it writes the player's answer into STACK's field. A value written without such an
+     * event - an editor's "flush" of every editor on the page before a check - is not the player's.
+     *
+     * @param {Event} event The input or change event.
+     * @returns {void}
+     */
+    function recordUserValue(event) {
+        const node = event && event.target;
+        if (node && isAnswerField(node)) {
+            state.uservalues[fieldKey(node)] = fieldValue(node);
+        }
+    }
+
+    /**
+     * Put back what an input surface wrote, silently, into a question that is not presented.
+     *
+     * On a page with several questions - the stages of a quest, alternatives - only one is shown;
+     * the others are hidden and nobody can type into them. The STACK Math Editor nevertheless writes
+     * every editor on the page into its STACK field before any check or submission, and an editor
+     * re-initialised from a stored answer can write it back in another form ("2* x" becomes "2x").
+     * Moodle's quiz navigation submits the whole page: the other question's stored answer would
+     * then change without the player doing anything - its graded state becomes "todo", and when the
+     * attempt is finished the altered answer is graded (issue #5: "0,00 / Unvollständig" for a
+     * question solved in the game; #15). So before a check and before the form is submitted, a field
+     * of a question that is not presented gets back its last value from the player or the server.
+     * The presented question is never touched: there the editor's write is the player's answer.
+     *
+     * @returns {number} How many fields were put back.
+     */
+    function protectHiddenQuestions() {
+        const presented = answerFields(questionRoots());
+        let restored = 0;
+        answerFields(pageRoots()).forEach(function(node) {
+            if (presented.indexOf(node) !== -1) {
+                return;
+            }
+            const key = fieldKey(node);
+            // The player's own last value first, else what the server holds.
+            let known = null;
+            if (Object.prototype.hasOwnProperty.call(state.uservalues, key)) {
+                known = state.uservalues[key];
+            } else if (Object.prototype.hasOwnProperty.call(state.baseline, key)) {
+                known = state.baseline[key];
+            }
+            if (known !== null && fieldValue(node) !== known) {
+                setFieldValue(node, known);
+                restored++;
+            }
+        });
+        return restored;
+    }
+
     // ── Unsaved-changes state ──────────────────────────────────────────────
 
     /**
@@ -420,6 +480,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * @returns {boolean} True when the form is clean.
      */
     function syncDirtyState() {
+        protectHiddenQuestions();
         const form = document.getElementById('responseform');
         const clean = unsavedFields().length === 0;
         if (form) {
@@ -843,6 +904,104 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         shell.insertBefore(banner, shell.firstChild);
     }
 
+    /** Longest wait for the editor's surface and a quiet layout before the frame lifts (ms). */
+    var SETTLE_MAX_MS = 3000;
+
+    /** How long the page has to keep its height before the frame lifts (ms). */
+    var SETTLE_QUIET_MS = 300;
+
+    /**
+     * Whether the STACK Math Editor will enhance the presented question.
+     *
+     * Read from the editor's own runtime data, with its own rule: the slot's switch, else its
+     * default. No runtime data - the editor is not installed or not active here - means no.
+     *
+     * @returns {boolean} True when an editor surface is to be expected.
+     */
+    function editorExpected() {
+        const element = document.getElementById('sme-runtime');
+        const runtime = element ? parseJson(element.textContent, null) : null;
+        if (!runtime) {
+            return false;
+        }
+        const slot = String(slotOfQuestion(getCurrentQuestion()) || '');
+        if (runtime.slotEnabled && Object.prototype.hasOwnProperty.call(runtime.slotEnabled, slot)) {
+            return !!runtime.slotEnabled[slot];
+        }
+        return runtime.defaultEnabled !== false;
+    }
+
+    /**
+     * Wait, behind the frame, until the page has stopped growing (issue #20).
+     *
+     * The editor loads its own library outside Moodle's pending-script tracking; on a slow start
+     * (going back on a phone, a busy server) its toolbar arrived after the stage was shown and
+     * pushed the scene down by its height. So the frame stays until the editor's surface is in the
+     * presented question - when one is to be expected - and the page's height has held for
+     * SETTLE_QUIET_MS, at most SETTLE_MAX_MS. A page without layout (no height) is not waited for.
+     *
+     * @returns {Promise<void>} Resolves when the page is settled or the wait is over.
+     */
+    function waitForSettledPage() {
+        const form = document.getElementById('responseform');
+        if (!form || !form.getBoundingClientRect().height) {
+            return Promise.resolve();
+        }
+        const expected = editorExpected();
+        const surfaced = function() {
+            return questionRoots().some(function(root) {
+                return !!root.querySelector('[class^="sme-"], [class*=" sme-"]');
+            });
+        };
+        const height = function() {
+            return document.documentElement.scrollHeight + ':' + form.getBoundingClientRect().height;
+        };
+        return new Promise(function(resolve) {
+            const started = Date.now();
+            let last = height();
+            let quietsince = started;
+            const poll = function() {
+                const now = height();
+                if (now !== last) {
+                    last = now;
+                    quietsince = Date.now();
+                }
+                const ready = (!expected || surfaced()) && Date.now() - quietsince >= SETTLE_QUIET_MS;
+                if (ready || state.frameOutcome || Date.now() - started >= SETTLE_MAX_MS) {
+                    resolve();
+                    return;
+                }
+                window.setTimeout(poll, 50);
+            };
+            window.setTimeout(poll, 50);
+        });
+    }
+
+    /** The key under which the start is announced as a pending page script. */
+    var BOOT_PENDING = 'local_stackmathgame/boot';
+
+    /**
+     * Announce the start as a pending page script, from the first call until the frame is lifted.
+     *
+     * The page is hidden behind the frame all that time; anything that waits for the page to be
+     * idle - Moodle's Behat runs, other scripts - must not act on it before. Between the web
+     * service calls nothing else was pending, and a run clicked the hidden quiz navigation.
+     *
+     * @param {boolean} on True to announce, false when the frame is lifted.
+     */
+    function bootPending(on) {
+        if (typeof M === 'undefined' || !M.util || typeof M.util.js_pending !== 'function') {
+            return;
+        }
+        if (on && !state.bootpending) {
+            state.bootpending = true;
+            M.util.js_pending(BOOT_PENDING);
+        } else if (!on && state.bootpending) {
+            state.bootpending = false;
+            M.util.js_complete(BOOT_PENDING);
+        }
+    }
+
     /** When styles.css shows the native page by itself if no engine has answered (ms). */
     var CSS_REVEAL_MS = 8000;
 
@@ -907,6 +1066,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
                 ? M.util.get_string('gamestatusready', 'local_stackmathgame')
                 : M.util.get_string('gamefailed', 'local_stackmathgame');
         }
+        bootPending(false);
     }
 
     // ── Answer submission ──────────────────────────────────────────────────
@@ -1029,6 +1189,8 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         if (!flow.attemptid || !flow.slot) {
             return Promise.resolve(null);
         }
+        // The editor has just written every editor on the page; the hidden questions keep theirs.
+        protectHiddenQuestions();
         // The fields as they are sent. Edits made while the request runs differ from this, and
         // that difference is what keeps them unsaved.
         flow.sent = snapshotFields(questionRoots());
@@ -1255,6 +1417,8 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             var modecomponent = (state.store.design && state.store.design.modecomponent) || '';
             return loadGameModule(modecomponent);
         }).then(function() {
+            return waitForSettledPage();
+        }).then(function() {
             setFrameState('ready');
             // The promise resolves to the frame state so callers and tests can tell a started
             // game from a fallback without reading the body classes.
@@ -1282,6 +1446,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             return Promise.resolve();
         }
         holdFrame(parseInt(state.config.bootlimit || 0, 10) || BOOT_LIMIT_MS);
+        bootPending(true);
         markActiveQuestion(parseInt(state.config.activeslot || 0, 10) || 0);
         // Once the page is being left, nothing may reload it any more.
         if (typeof window.addEventListener === 'function') {
@@ -1294,6 +1459,14 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         }
         // The page as the server rendered it is the saved state of every field on it.
         state.baseline = snapshotFields(pageRoots());
+        const responseform = document.getElementById('responseform');
+        if (responseform && typeof responseform.addEventListener === 'function') {
+            responseform.addEventListener('input', recordUserValue, true);
+            responseform.addEventListener('change', recordUserValue, true);
+            // On the form, in the capture phase: after an editor's document-level flush, before the
+            // browser builds the data the quiz navigation or the finish submits.
+            responseform.addEventListener('submit', protectHiddenQuestions, true);
+        }
         return bootstrapData().catch(function(error) {
             setFrameState('failed');
             Notification.exception(error);

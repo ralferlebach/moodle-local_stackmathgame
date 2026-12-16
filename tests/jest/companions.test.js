@@ -157,3 +157,35 @@ describe('sprite sequences', () => {
     expect(style.animation).toBe('');
   });
 });
+
+describe('the server decides, the browser draws (L30a)', () => {
+  const server = (count, limit) => {
+    const tamed = Array.from({ length: count }, (_, i) => ({
+      encounter: 'q' + (100 + i), slot: i + 1, machine: TYPES[i % TYPES.length], order: 1000 + i,
+    }));
+    return { limit, count, tamed, visible: tamed.slice(Math.max(0, count - limit)), stage: count >= 6 ? 'expert' : 'advanced' };
+  };
+  test.each([3, 5, 7])('limit %i: the server\'s last n are drawn, oldest first, with their machines', (limit) => {
+    const decided = Companions.fromServer(server(9, limit), mechanics(limit));
+    expect(decided.count).toBe(9);
+    expect(decided.limit).toBe(limit);
+    expect(decided.visible.map((t) => t.slot)).toEqual(Array.from({ length: limit }, (_, i) => 10 - limit + i));
+    expect(decided.visible.every((t) => t.machine && t.machine.sequences.companion)).toBe(true);
+    // Eight or more distinct encounters, machine types repeating.
+    expect(new Set(decided.tamed.map((t) => t.encounter)).size).toBe(9);
+    expect(decided.tamed.filter((t) => t.machine.id === 'excavator').length).toBe(2);
+    expect(decided.stage.id).toBe('expert');
+  });
+  test('an encounter whose machine the design no longer has is not drawn', () => {
+    const state = server(2, 3);
+    state.tamed[0].machine = 'gone';
+    state.visible[0].machine = 'gone';
+    const decided = Companions.fromServer(state, mechanics(3));
+    expect(decided.visible.map((t) => t.slot)).toEqual([2]);
+    expect(decided.count).toBe(2);
+  });
+  test('nothing from the server, or a legacy design: no decision here', () => {
+    expect(Companions.fromServer(null, mechanics(3))).toBeNull();
+    expect(Companions.fromServer(server(2, 3), {})).toBeNull();
+  });
+});

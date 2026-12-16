@@ -475,9 +475,9 @@ function local_stackmathgame_upgrade_withdraw_guessed_progress(): array {
  *
  * Scenes are identified by the question bank entry they were earned for ("qbe"); entries written
  * before that was recorded carry none. They are attributed to the question the quiz holds in that
- * slot at upgrade time - the same rule profile_service::scene_slots() applies when it reads an
- * entry without qbe, so nothing a player sees changes by this step; it only makes the rule
- * explicit in the data, which lets a later reorder move the progress with its question.
+ * slot at upgrade time. That is a guess where the question was replaced or the quiz reordered
+ * before the entry's upgrade; local_stackmathgame_upgrade_attribute_scene_qbe() (2026121600)
+ * re-decides every entry given a qbe here from the player's attempts (issue #22, AK04).
  * Entries of slots the quiz no longer has, of random slots and of deleted activities are left as
  * they are: scene_slots() does not count them. Scores, XP and currencies are not changed. Each
  * profile touched gets a line in progressjson.migrations; the step is idempotent.
@@ -547,6 +547,195 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
             ['id' => $profile->id]
         );
         $report['entries'] += count($given);
+        $report['profiles']++;
+    }
+    $rs->close();
+    return $report;
+}
+
+/**
+ * Give scene entries without a proven question identity the question the player's attempts prove,
+ * and keep the others apart (issue #22, AK04).
+ *
+ * Which question a scene entry was earned for cannot be read from its slot number: before the
+ * entry was written the teacher may have replaced the question or reordered the quiz. The
+ * 2026121500 step nevertheless gave every entry without "qbe" the question in its slot at upgrade
+ * time. This step replaces that guess with evidence:
+ *
+ * - Candidates are entries without qbe, and entries the 2026121500 step gave a qbe ("given" in its
+ *   migration line) that were not written by a submission since (lastsubmitted before that step).
+ * - Evidence is the player's own attempts at the activity: the question bank entries of the
+ *   questions those attempts hold in that slot. One entry among them is proof. Several are proof
+ *   only when the scene was solved and exactly one of them was answered right in some attempt.
+ * - Proven: the entry gets (or keeps, or is corrected to) that qbe; it then follows its question
+ *   through any reorder, and drops out when the question is gone.
+ * - Not proven (no attempt left, or the attempts held different questions): the entry leaves the
+ *   active progress and is kept under progressjson.unattributed[cmid][slot] with its reason. It no
+ *   longer counts for solves, rewards, quest stages or the HUD. Nothing is deleted.
+ * - Random slots keep their slot identity, entries of activities that no longer exist are left as
+ *   they are (nothing counts them), and score, XP and currencies are never changed.
+ *
+ * Every profile touched gets one migration line listing each decision; a profile that has the line
+ * is not looked at again, so a second run changes nothing.
+ *
+ * @return array Counts: attributed, confirmed, corrected, unattributed (entries), profiles (changed).
+ */
+function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
+    global $DB;
+
+    $report = ['attributed' => 0, 'confirmed' => 0, 'corrected' => 0, 'unattributed' => 0, 'profiles' => 0];
+    $activities = [];
+    $activity = static function (int $cmid) use ($DB, &$activities): ?array {
+        if (!array_key_exists($cmid, $activities)) {
+            $cm = $DB->get_record_sql(
+                "SELECT cm.id, cm.instance
+                   FROM {course_modules} cm
+                   JOIN {modules} m ON m.id = cm.module AND m.name = 'quiz'
+                  WHERE cm.id = :cmid",
+                ['cmid' => $cmid]
+            );
+            if (!$cm) {
+                $activities[$cmid] = null;
+            } else {
+                $slots = $DB->get_records_menu('quiz_slots', ['quizid' => $cm->instance], 'slot', 'slot, id');
+                $fixed = $DB->get_records_sql_menu(
+                    "SELECT qs.slot, qr.questionbankentryid
+                       FROM {quiz_slots} qs
+                       JOIN {question_references} qr ON qr.itemid = qs.id
+                            AND qr.component = 'mod_quiz' AND qr.questionarea = 'slot'
+                      WHERE qs.quizid = :quizid",
+                    ['quizid' => $cm->instance]
+                );
+                $activities[$cmid] = [
+                    'quizid' => (int)$cm->instance,
+                    'slots' => array_map('intval', array_keys($slots)),
+                    'fixed' => array_map('intval', $fixed),
+                ];
+            }
+        }
+        return $activities[$cmid];
+    };
+    // The questions a player's attempts hold in one slot, with the best mark reached on each.
+    $evidence = static function (int $quizid, int $userid, int $slot) use ($DB): array {
+        $rows = $DB->get_records_sql(
+            "SELECT qa.id, qv.questionbankentryid AS qbe, MAX(qas.fraction) AS best
+               FROM {quiz_attempts} quiza
+               JOIN {question_attempts} qa ON qa.questionusageid = quiza.uniqueid AND qa.slot = :slot
+               JOIN {question_versions} qv ON qv.questionid = qa.questionid
+          LEFT JOIN {question_attempt_steps} qas ON qas.questionattemptid = qa.id
+              WHERE quiza.quiz = :quizid AND quiza.userid = :userid
+           GROUP BY qa.id, qv.questionbankentryid",
+            ['quizid' => $quizid, 'userid' => $userid, 'slot' => $slot]
+        );
+        $result = [];
+        foreach ($rows as $row) {
+            $qbe = (int)$row->qbe;
+            $result[$qbe] = max($result[$qbe] ?? 0.0, (float)($row->best ?? 0.0));
+        }
+        return $result;
+    };
+
+    $like = $DB->sql_like('progressjson', ':needle');
+    $rs = $DB->get_recordset_select(
+        'local_stackmathgame_profile',
+        $like,
+        ['needle' => '%"activities"%'],
+        'id',
+        'id, userid, progressjson'
+    );
+    foreach ($rs as $profile) {
+        $progress = json_decode((string)$profile->progressjson, true);
+        if (!is_array($progress) || empty($progress['activities']) || !is_array($progress['activities'])) {
+            continue;
+        }
+        $migrations = (array)($progress['migrations'] ?? []);
+        if (in_array('attribute_scene_qbe', array_column($migrations, 'step'), true)) {
+            continue;
+        }
+        $guessed = [];
+        foreach ($migrations as $line) {
+            if (($line['step'] ?? '') === 'backfill_scene_qbe') {
+                foreach ((array)($line['given'] ?? []) as $key) {
+                    $guessed[(string)$key] = (int)($line['time'] ?? 0);
+                }
+            }
+        }
+        $decisions = ['attributed' => [], 'confirmed' => [], 'corrected' => [], 'unattributed' => []];
+        foreach ($progress['activities'] as $cmid => $data) {
+            $act = $activity((int)$cmid);
+            if ($act === null) {
+                continue;
+            }
+            foreach ((array)($data['slots'] ?? []) as $slot => $entry) {
+                $key = $cmid . ':' . $slot;
+                $isguess = isset($guessed[$key]) && is_array($entry)
+                    && (int)($entry['lastsubmitted'] ?? 0) < $guessed[$key];
+                if (is_array($entry) && !empty($entry['qbe']) && !$isguess) {
+                    continue;
+                }
+                if (in_array((int)$slot, $act['slots'], true) && !isset($act['fixed'][(int)$slot])) {
+                    // A random slot: its identity is the slot.
+                    continue;
+                }
+                $held = $evidence($act['quizid'], (int)$profile->userid, (int)$slot);
+                $proven = 0;
+                $reason = '';
+                if (!$held) {
+                    $reason = 'noattempt';
+                } else if (count($held) === 1) {
+                    $proven = (int)array_key_first($held);
+                } else {
+                    $solved = is_array($entry) && !empty($entry['solved']);
+                    $right = array_keys(array_filter($held, static fn($best) => $best >= 0.999));
+                    if ($solved && count($right) === 1) {
+                        $proven = (int)$right[0];
+                    } else {
+                        $reason = 'ambiguous';
+                    }
+                }
+                if ($proven) {
+                    $entry = is_array($entry) ? $entry : ['state' => (string)$entry];
+                    $before = (int)($entry['qbe'] ?? 0);
+                    $entry['qbe'] = $proven;
+                    $progress['activities'][$cmid]['slots'][$slot] = $entry;
+                    if (!$before) {
+                        $decisions['attributed'][$key] = $proven;
+                    } else if ($before === $proven) {
+                        $decisions['confirmed'][$key] = $proven;
+                    } else {
+                        $decisions['corrected'][$key] = ['from' => $before, 'to' => $proven];
+                    }
+                    continue;
+                }
+                $kept = is_array($entry) ? $entry : ['state' => (string)$entry];
+                if ($isguess) {
+                    // The guessed qbe is not evidence; it is kept for tracing only.
+                    $kept['guessedqbe'] = (int)$kept['qbe'];
+                    unset($kept['qbe']);
+                }
+                $kept['reason'] = $reason;
+                $progress['unattributed'][(string)$cmid][(string)$slot] = $kept;
+                unset($progress['activities'][$cmid]['slots'][$slot]);
+                $decisions['unattributed'][$key] = $reason;
+            }
+        }
+        if (!array_filter($decisions)) {
+            continue;
+        }
+        $progress['migrations'][] = [
+            'step' => 'attribute_scene_qbe',
+            'version' => 2026121600,
+            'time' => time(),
+        ] + array_filter($decisions);
+        $DB->set_field(
+            'local_stackmathgame_profile',
+            'progressjson',
+            json_encode($progress, JSON_UNESCAPED_UNICODE),
+            ['id' => $profile->id]
+        );
+        foreach ($decisions as $kind => $list) {
+            $report[$kind] += count($list);
+        }
         $report['profiles']++;
     }
     $rs->close();

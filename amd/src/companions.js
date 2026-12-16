@@ -209,7 +209,49 @@ define([], function() {
         };
     }
 
+    /**
+     * The server's decision about tamed encounters, with the machine definitions to draw them.
+     *
+     * The server decides which encounters are tamed, in which order, which walk with the hero and
+     * which stage the hero has reached (companion_service, issue #30): this only looks up the
+     * definitions the drawing needs. An encounter whose machine the design no longer declares is
+     * left out of the drawing - it stays tamed on the server.
+     *
+     * @param {Object|null} state The "companions" part of the profile export.
+     * @param {Object} mechanics The design's mechanics.
+     * @returns {Object|null} tamed, visible (each {slot, machine, since, encounter}), count, limit,
+     *     stage (definition or null); null when the server sent nothing.
+     */
+    function fromServer(state, mechanics) {
+        var enc = encountersOf(mechanics);
+        if (!enc || !state || !Array.isArray(state.tamed)) {
+            return null;
+        }
+        var byid = {};
+        enc.machines.forEach(function(machine) {
+            byid[machine.id] = machine;
+        });
+        var map = function(list) {
+            return (list || []).filter(function(t) {
+                return byid[t.machine];
+            }).map(function(t) {
+                return {slot: Number(t.slot), machine: byid[t.machine], since: Number(t.order), encounter: String(t.encounter)};
+            });
+        };
+        var stages = Array.isArray(mechanics.stages) ? mechanics.stages : [];
+        return {
+            tamed: map(state.tamed),
+            visible: map(state.visible),
+            count: Number(state.count) || 0,
+            limit: LIMITS.indexOf(Number(state.limit)) === -1 ? DEFAULT_LIMIT : Number(state.limit),
+            stage: stages.filter(function(stage) {
+                return stage.id === state.stage;
+            })[0] || null,
+        };
+    }
+
     return {
+        fromServer: fromServer,
         LIMITS: LIMITS,
         DEFAULT_LIMIT: DEFAULT_LIMIT,
         encountersOf: encountersOf,

@@ -906,8 +906,18 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
      * @returns {Object} Slot => entry.
      */
     function sceneSlots(profile) {
+        return profileView(profile).slots || {};
+    }
+
+    /**
+     * The activity's view of the profile, as the server exports it.
+     *
+     * @param {Object|null} profile The server's profile export.
+     * @returns {Object} slots, client and - for designs with encounters - companions.
+     */
+    function profileView(profile) {
         try {
-            return (JSON.parse((profile && profile.progressjson) || '{}') || {}).slots || {};
+            return JSON.parse((profile && profile.progressjson) || '{}') || {};
         } catch (e) {
             return {};
         }
@@ -973,12 +983,11 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
      * Draw the companions that follow the hero: the last n tamed encounters (issue #30).
      *
      * @param {Element} stage The stage.
-     * @param {Array} tamed The tamed encounters, oldest first.
-     * @param {number} limit How many follow.
+     * @param {Object} decided The server's decision (Companions.fromServer()): visible, count, limit.
      * @param {Object} assets Assets by key.
      * @returns {void}
      */
-    function drawCompanions(stage, tamed, limit, assets) {
+    function drawCompanions(stage, decided, assets) {
         var row = stage.querySelector('.smg-rpg-companions');
         if (!row) {
             row = document.createElement('div');
@@ -986,16 +995,60 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             row.setAttribute('aria-hidden', 'true');
             stage.appendChild(row);
         }
-        row.setAttribute('data-smg-limit', String(limit));
+        row.setAttribute('data-smg-limit', String(decided.limit));
         row.replaceChildren();
-        Companions.visibleCompanions(tamed, limit).forEach(function(encounter) {
+        decided.visible.forEach(function(encounter) {
             var friend = makeSprite(null, 'smg-rpg-companion', 1);
             friend.setAttribute('data-smg-machine', encounter.machine.id);
             friend.setAttribute('data-slot', String(encounter.slot));
+            if (encounter.encounter) {
+                friend.setAttribute('data-smg-encounter', encounter.encounter);
+            }
             drawSequence(friend, encounter.machine.sequences.companion, assets, 'companion');
             row.appendChild(friend);
         });
-        stage.setAttribute('data-smg-tamed', String(tamed.length));
+        stage.setAttribute('data-smg-tamed', String(decided.count));
+    }
+
+    /**
+     * The companions as the server decided them; only an older server without a decision leaves
+     * them to the shared rules (issue #30).
+     *
+     * @param {Object|null} profile The server's profile export.
+     * @param {Object} slots The scenes by slot.
+     * @param {Object} mechanics The design's mechanics.
+     * @returns {Object} tamed, visible, count, limit and stage.
+     */
+    function decideCompanions(profile, slots, mechanics) {
+        var decided = Companions.fromServer(profileView(profile).companions, mechanics);
+        if (decided) {
+            return decided;
+        }
+        var tamed = Companions.tamedEncounters(slots, mechanics);
+        var limit = Companions.limitOf(mechanics);
+        return {tamed: tamed, visible: Companions.visibleCompanions(tamed, limit), count: tamed.length,
+            limit: limit, stage: Companions.stageFor(tamed.length, mechanics)};
+    }
+
+    /**
+     * The machine a scene shows. A tamed encounter keeps the machine it showed when it was tamed
+     * (stored by the server); otherwise the design's machine for the slot.
+     *
+     * @param {Object|null} tamedentry The scene's entry when it is solved, else null.
+     * @param {number} slot The scene's slot.
+     * @param {Object} mechanics The design's mechanics.
+     * @returns {Object|null} The machine.
+     */
+    function machineOf(tamedentry, slot, mechanics) {
+        if (tamedentry && tamedentry.machine) {
+            var kept = Companions.encountersOf(mechanics).machines.filter(function(m) {
+                return m.id === tamedentry.machine;
+            })[0];
+            if (kept) {
+                return kept;
+            }
+        }
+        return Companions.machineForSlot(slot, mechanics);
     }
 
     /**
@@ -1015,8 +1068,9 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             return;
         }
         var slots = sceneSlots(profile);
-        var tamed = Companions.tamedEncounters(slots, mechanics);
-        var solvedhere = !!(slots[String(slot)] && Number(slots[String(slot)].solved) === 1);
+        var decided = decideCompanions(profile, slots, mechanics);
+        var entryhere = slots[String(slot)];
+        var solvedhere = !!(entryhere && Number(entryhere.solved) === 1);
 
         applyWorld(parts.stage, Companions.worldFor(levelindex, mechanics), assets, slot);
 
@@ -1027,7 +1081,7 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             drawSequence(parts.player, hero.idle, assets, 'idle');
         }
 
-        var machine = Companions.machineForSlot(slot, mechanics);
+        var machine = machineOf(solvedhere ? entryhere : null, slot, mechanics);
         if (machine && parts.enemy) {
             parts.enemy.classList.add('smg-rpg-machine');
             parts.enemy.setAttribute('data-smg-machine', machine.id);
@@ -1035,9 +1089,9 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             drawSequence(parts.enemy, machine.sequences[solvedhere ? 'tamed' : 'idle'], assets, solvedhere ? 'tamed' : 'idle');
         }
 
-        drawCompanions(parts.stage, tamed, Companions.limitOf(mechanics), assets);
+        drawCompanions(parts.stage, decided, assets);
 
-        var stage = Companions.stageFor(tamed.length, mechanics);
+        var stage = decided.stage;
         if (stage && parts.player) {
             parts.player.setAttribute('data-smg-stage', stage.id);
             if (stage.asset && assets[stage.asset]) {

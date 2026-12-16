@@ -126,9 +126,13 @@ class profile_service {
      *   no longer counts for solves, rewards, quest stages, the HUD or the summary;
      * - a question used twice in one quiz is told apart by slot: then only the entry stored at
      *   that very slot counts;
-     * - a slot without a fixed question (a random slot) is identified by its slot number;
-     * - an entry from before qbe was recorded (legacy) counts for the question now at its slot,
-     *   the same rule the 2026121500 upgrade step applies when it backfills the qbe.
+     * - a slot without a fixed question (a random slot) is identified by its slot number; what is
+     *   written there passed current_scene_slot(), which admits only draws from the slot's pool;
+     * - a new version of a question is the same question bank entry, so the same scene;
+     * - an entry without qbe (written before qbe was recorded) is attributed to nobody: from the
+     *   slot alone it cannot be told which question was solved there. The 2026121600 upgrade step
+     *   gives such entries their question where the player's own attempts prove it, and keeps the
+     *   others apart as "unattributed" (issue #22, AK04).
      *
      * @param array $progress The decoded progressjson.
      * @param int $cmid The activity's course-module ID.
@@ -162,11 +166,6 @@ class profile_service {
                 continue;
             }
             if (is_array($here) && (int)($here['qbe'] ?? 0) === $qbe) {
-                $scenes[$slot] = $here;
-                continue;
-            }
-            if ($here !== null && (!is_array($here) || empty($here['qbe']))) {
-                // Legacy entry without qbe: attributed to the question now in its slot.
                 $scenes[$slot] = $here;
                 continue;
             }
@@ -227,8 +226,10 @@ class profile_service {
             return $attemptslot;
         }
         if (!isset($current[$attemptslot]) && in_array($attemptslot, $layout, true)) {
-            // A random slot today: the attempt drew this question from it.
-            return $attemptslot;
+            // A random slot today. The attempt's question counts for it only if the slot can have
+            // drawn it: a question that was fixed here before the slot was made random, and is not
+            // in its pool, is no draw of this slot (issue #22).
+            return question_map_service::random_slot_draws($cmid, $attemptslot, $qbe) ? $attemptslot : null;
         }
         $found = array_keys($current, $qbe, true);
         return count($found) === 1 ? (int)$found[0] : null;
@@ -237,12 +238,22 @@ class profile_service {
     /**
      * A progress patch that writes one scene's entry, for apply_progress().
      *
+     * The entry is for the question the slot holds now: unless the caller names another, the
+     * question bank entry of that question is stored with it, as every scene entry carries its
+     * question (issue #22).
+     *
      * @param int $cmid The activity's course-module ID.
      * @param int $slot The slot number.
      * @param array $entry The entry.
      * @return array The patch.
      */
     public static function node_patch(int $cmid, int $slot, array $entry): array {
+        if (!array_key_exists('qbe', $entry)) {
+            $qbe = (int)(question_map_service::entries_by_slot($cmid)[$slot] ?? 0);
+            if ($qbe) {
+                $entry['qbe'] = $qbe;
+            }
+        }
         return [self::ACTIVITIES => [(string)$cmid => [self::SLOTS => [(string)$slot => $entry]]]];
     }
 
@@ -407,27 +418,47 @@ class profile_service {
     public static function build_summary(\stdClass $profile): array {
         // Label-wide: every activity's scenes count, each under its own identity and laid out on
         // the quiz as it is now - removed and replaced questions no longer count (issue #22).
+        // An alternatives node counts as one node with `pick` positions, not once per variant played
+        // (issue #9): three variants solved over three attempts of a pick-1 node are one solve.
         $progress = self::decode_json_field($profile->progressjson ?? '{}');
-        $slots = [];
-        foreach (array_keys((array)($progress[self::ACTIVITIES] ?? [])) as $cmid) {
-            foreach (self::scene_slots($progress, (int)$cmid) as $entry) {
-                $slots[] = $entry;
-            }
-        }
         $solved   = 0;
         $partial  = 0;
-        foreach ($slots as $slot) {
-            $state = is_array($slot) ? (string)($slot['state'] ?? '') : (string)$slot;
-            if (in_array($state, ['gradedright', 'complete'], true)) {
-                $solved++;
-            } else if ($state === 'gradedpartial') {
-                $partial++;
+        $tracked  = 0;
+        foreach (array_keys((array)($progress[self::ACTIVITIES] ?? [])) as $cmid) {
+            $scenes = self::scene_slots($progress, (int)$cmid);
+            if (!$scenes) {
+                continue;
+            }
+            $nodes = [];
+            try {
+                $nodes = page_group_resolver::alternatives_groups((int)$cmid);
+            } catch (\Throwable $e) {
+                // The activity is gone: scene_slots() has already dropped its scenes.
+                $nodes = [];
+            }
+            foreach ($nodes as $node) {
+                $counts = group_policy::node_counts($scenes, $node);
+                $solved += $counts['solved'];
+                $partial += $counts['partial'];
+                $tracked += $counts['tracked'];
+                foreach ($node['slots'] as $member) {
+                    unset($scenes[$member]);
+                }
+            }
+            foreach ($scenes as $slot) {
+                $tracked++;
+                $state = is_array($slot) ? (string)($slot['state'] ?? '') : (string)$slot;
+                if (in_array($state, ['gradedright', 'complete'], true)) {
+                    $solved++;
+                } else if ($state === 'gradedpartial') {
+                    $partial++;
+                }
             }
         }
         return [
             'solvedcount'   => $solved,
             'partialcount'  => $partial,
-            'trackedslots'  => count($slots),
+            'trackedslots'  => $tracked,
             'levelprogress' => (int)$profile->xp % 100,
         ];
     }

@@ -41,6 +41,18 @@ use local_stackmathgame\local\integration\stash_bridge;
  */
 final class bridge_dispatcher_test extends advanced_testcase {
     /**
+     * Switch an integration block off, as an administrator does under Manage blocks: for the
+     * plugin, an installed but disabled block is the same as an absent one (availability).
+     *
+     * @param string $name The block name (xp, stash).
+     */
+    private function switch_block_off(string $name): void {
+        global $DB;
+        $this->resetAfterTest();
+        $DB->set_field('block', 'visible', 0, ['name' => $name]);
+    }
+
+    /**
      * Build a minimal profile stdClass for testing.
      *
      * @param int $userid
@@ -69,9 +81,7 @@ final class bridge_dispatcher_test extends advanced_testcase {
      */
     public function test_has_block_xp_false_when_not_installed(): void {
         // Block_xp is not installed in a standard CI run.
-        if (availability::has_block_xp()) {
-            $this->markTestSkipped('block_xp is installed; this test requires it absent.');
-        }
+        $this->switch_block_off('xp');
         $this->assertFalse(availability::has_block_xp());
     }
 
@@ -79,9 +89,7 @@ final class bridge_dispatcher_test extends advanced_testcase {
      * Availability check returns false when block_stash is not installed.
      */
     public function test_has_block_stash_false_when_not_installed(): void {
-        if (availability::has_block_stash()) {
-            $this->markTestSkipped('block_stash is installed; this test requires it absent.');
-        }
+        $this->switch_block_off('stash');
         $this->assertFalse(availability::has_block_stash());
     }
 
@@ -90,9 +98,7 @@ final class bridge_dispatcher_test extends advanced_testcase {
      * without throwing when block_xp is not installed.
      */
     public function test_xp_bridge_silent_fail_without_block_xp(): void {
-        if (availability::has_block_xp()) {
-            $this->markTestSkipped('block_xp is installed; this test requires it absent.');
-        }
+        $this->switch_block_off('xp');
         $profile = $this->make_profile();
         $result = xp_bridge::dispatch($profile, 10, 1, 3, ['state' => 'gradedright'], [
             'score' => 10,
@@ -109,11 +115,14 @@ final class bridge_dispatcher_test extends advanced_testcase {
      * when block_stash is not installed and the slot was solved.
      */
     public function test_stash_bridge_falls_back_to_local_inventory_without_block_stash(): void {
-        if (availability::has_block_stash()) {
-            $this->markTestSkipped('block_stash is installed; this test requires it absent.');
-        }
+        $this->switch_block_off('stash');
         $this->resetAfterTest();
-        $profile = $this->make_profile();
+        // A stored profile: a grant is recorded in the profile it pays into (issue #24), so one that
+        // exists only in memory receives nothing.
+        $profile = \local_stackmathgame\local\service\profile_service::get_or_create(
+            (int)$this->getDataGenerator()->create_user()->id,
+            \local_stackmathgame\game\quiz_configurator::ensure_default_label()
+        );
         $result = stash_bridge::dispatch($profile, 10, 1, 3, ['state' => 'gradedright'], [
             'score' => 10,
             'xp' => 5,
@@ -151,9 +160,8 @@ final class bridge_dispatcher_test extends advanced_testcase {
      * 'xp' and 'stash' keys, never throws, even when both plugins are absent.
      */
     public function test_dispatcher_returns_structured_result_without_plugins(): void {
-        if (availability::has_block_xp() || availability::has_block_stash()) {
-            $this->markTestSkipped('One or both integration plugins are installed.');
-        }
+        $this->switch_block_off('xp');
+        $this->switch_block_off('stash');
         $this->resetAfterTest();
         $profile = $this->make_profile();
         $result = bridge_dispatcher::on_answer_result(

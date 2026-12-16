@@ -81,11 +81,75 @@ abstract class game_quiz_testcase extends advanced_testcase {
      * @return array The submit result.
      */
     protected function solve_slot(\stdClass $user, \mod_quiz\quiz_attempt $attemptobj, int $slot): array {
+        return $this->answer_slot($user, $attemptobj, $slot, 'frog');
+    }
+
+    /**
+     * The quiz's slot => question bank entry.
+     *
+     * @return array Slot => qbe.
+     */
+    protected function layout(): array {
+        global $DB;
+        $rows = $DB->get_records_sql(
+            "SELECT qs.slot, qr.questionbankentryid
+               FROM {quiz_slots} qs
+               JOIN {question_references} qr ON qr.itemid = qs.id AND qr.component = 'mod_quiz' AND qr.questionarea = 'slot'
+              WHERE qs.quizid = :quizid",
+            ['quizid' => $this->fixturequizid]
+        );
+        $layout = [];
+        foreach ($rows as $row) {
+            $layout[(int)$row->slot] = (int)$row->questionbankentryid;
+        }
+        return $layout;
+    }
+
+    /**
+     * Swap the questions of two slots, as a reorder leaves them.
+     *
+     * @param int $a A slot.
+     * @param int $b Another slot.
+     */
+    protected function swap(int $a, int $b): void {
+        global $DB;
+        $ida = $DB->get_field('quiz_slots', 'id', ['quizid' => $this->fixturequizid, 'slot' => $a]);
+        $idb = $DB->get_field('quiz_slots', 'id', ['quizid' => $this->fixturequizid, 'slot' => $b]);
+        $DB->set_field('quiz_slots', 'slot', -1, ['id' => $ida]);
+        $DB->set_field('quiz_slots', 'slot', $a, ['id' => $idb]);
+        $DB->set_field('quiz_slots', 'slot', $b, ['id' => $ida]);
+        $this->new_request();
+    }
+
+    /**
+     * Forget the request-scoped map views and the quiz structure, as a new request would.
+     */
+    protected function new_request(): void {
+        foreach (['mapview', 'mapentries', 'mapsync'] as $area) {
+            \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', $area)->purge();
+        }
+        \cache_helper::purge_all();
+    }
+
+    /**
+     * Answer a shortanswer slot through the production submit path.
+     *
+     * The generator's shortanswer question takes "frog" as right, "toad" for 80 % and anything
+     * else as wrong.
+     *
+     * @param \stdClass $user The player.
+     * @param \mod_quiz\quiz_attempt $attemptobj The attempt (re-read for the current sequence).
+     * @param int $slot The slot.
+     * @param string $answer The answer.
+     * @return array submit_answer's result.
+     */
+    protected function answer_slot(\stdClass $user, \mod_quiz\quiz_attempt $attemptobj, int $slot, string $answer): array {
         $this->setUser($user);
         $_POST['sesskey'] = sesskey();
+        $attemptobj = \mod_quiz\quiz_attempt::create((int)$attemptobj->get_attemptid());
         $qa = $attemptobj->get_question_attempt($slot);
         return \local_stackmathgame\external\submit_answer::execute((int)$attemptobj->get_attemptid(), $slot, [
-            ['name' => $qa->get_qt_field_name('answer'), 'value' => 'frog'],
+            ['name' => $qa->get_qt_field_name('answer'), 'value' => $answer],
             ['name' => $qa->get_control_field_name('sequencecheck'), 'value' => (string)$qa->get_sequence_check_count()],
         ]);
     }

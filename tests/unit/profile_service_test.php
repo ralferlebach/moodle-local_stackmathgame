@@ -240,19 +240,14 @@ final class profile_service_test extends advanced_testcase {
         // Two activities of the label: the summary counts both, each scene once.
         [$a] = $this->quiz_with_questions(3);
         [$b] = $this->quiz_with_questions(2);
-        $progress = [
-            profile_service::ACTIVITIES => [
-                (string)$a => [profile_service::SLOTS => [
-                    '1' => ['state' => 'gradedright'],
-                    '2' => ['state' => 'gradedwrong'],
-                    '3' => ['state' => 'gradedpartial'],
-                ]],
-                (string)$b => [profile_service::SLOTS => [
-                    '1' => ['state' => 'gradedright'],
-                    '2' => 'complete',
-                ]],
-            ],
-        ];
+        // Each entry carries its question (node_patch() adds the qbe of the slot's question).
+        $progress = array_replace_recursive(
+            profile_service::node_patch($a, 1, ['state' => 'gradedright']),
+            profile_service::node_patch($a, 2, ['state' => 'gradedwrong']),
+            profile_service::node_patch($a, 3, ['state' => 'gradedpartial']),
+            profile_service::node_patch($b, 1, ['state' => 'gradedright']),
+            profile_service::node_patch($b, 2, ['state' => 'complete'])
+        );
         $profile = (object)[
             'progressjson' => json_encode($progress),
             'xp' => 150,
@@ -282,6 +277,20 @@ final class profile_service_test extends advanced_testcase {
         $this->assertSame([], profile_service::solved_slots($profile, $b));
         $this->assertSame(1.0, profile_service::get_slot_fraction($profile, 3, $a));
         $this->assertNull(profile_service::get_slot_fraction($profile, 3, $b));
+    }
+
+    /**
+     * An entry without its question is attributed to nobody (issue #22, AK04): from the slot alone
+     * it cannot be told which question was solved there.
+     */
+    public function test_an_entry_without_its_question_is_not_counted(): void {
+        [$a] = $this->quiz_with_questions(2);
+        $progress = [profile_service::ACTIVITIES => [(string)$a => [profile_service::SLOTS => [
+            '1' => ['state' => 'complete', 'solved' => 1, 'fraction' => 1.0],
+        ]]]];
+        $profile = (object)['progressjson' => json_encode($progress), 'xp' => 0];
+        $this->assertFalse(profile_service::is_slot_solved($profile, 1, $a));
+        $this->assertSame(0, profile_service::build_summary($profile)['solvedcount']);
     }
 
     /**

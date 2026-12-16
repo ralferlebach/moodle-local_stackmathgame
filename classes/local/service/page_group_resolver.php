@@ -223,8 +223,13 @@ final class page_group_resolver {
      *
      * @param int $cmid The quiz course-module ID.
      * @param int $slot A slot in the quiz's current layout.
-     * @return array|null ['slots' => int[], 'pick' => int, 'page' => int], or null when the slot is
-     *     not part of an alternatives group.
+     * The node's identity is the set of its members' questions ("identity": sorted question bank
+     * entries, a slot number for a member without one). It names the node's lock; a regrouped page
+     * is another node. What a node has paid is recorded with its members (group_policy), so a
+     * regrouped page neither inherits nor repeats a reward.
+     *
+     * @return array|null ['slots' => int[], 'pick' => int, 'page' => int, 'identity' => string[]], or
+     *     null when the slot is not part of an alternatives group.
      */
     public static function alternatives_group(int $cmid, int $slot): ?array {
         foreach (flow_service::get_structure($cmid) as $level) {
@@ -241,14 +246,193 @@ final class page_group_resolver {
                 if ((string)($group['mode'] ?? '') !== slot_config_schema::GROUP_MODE_ALTERNATIVES) {
                     return null;
                 }
+                $entries = question_map_service::entries_by_slot($cmid);
+                $identity = array_map(
+                    static fn(int $s): string => !empty($entries[$s]) ? 'q' . (int)$entries[$s] : 's' . $s,
+                    array_map('intval', $slots)
+                );
+                sort($identity);
                 return [
-                    'slots' => $slots,
+                    'slots' => array_map('intval', $slots),
                     'pick' => max(1, min(count($slots), (int)($group['pick'] ?? 1))),
                     'page' => (int)$page,
+                    'identity' => $identity,
                 ];
             }
         }
         return null;
+    }
+
+    /**
+     * What the page groups of an activity are, for the editor (issue #9).
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @return array Slot => ['mode' => string, 'position' => int (1-based in the page), 'size' => int,
+     *     'pick' => int], for slots on pages with more than one question.
+     */
+    public static function group_labels(int $cmid): array {
+        $labels = [];
+        foreach (flow_service::get_structure($cmid) as $level) {
+            foreach ($level['pages'] as $slots) {
+                $slots = array_map('intval', $slots);
+                sort($slots);
+                if (count($slots) < 2) {
+                    continue;
+                }
+                $config = flow_service::get_slot_config($cmid, $slots[0]) ?? slot_config_schema::defaults();
+                $group = (array)($config['group'] ?? []);
+                $mode = (string)($group['mode'] ?? slot_config_schema::GROUP_MODE_SCENES);
+                foreach ($slots as $index => $slot) {
+                    $labels[$slot] = [
+                        'mode' => $mode,
+                        'position' => $index + 1,
+                        'size' => count($slots),
+                        'pick' => max(1, min(count($slots), (int)($group['pick'] ?? 1))),
+                    ];
+                }
+            }
+        }
+        return $labels;
+    }
+
+    /**
+     * Group settings that cannot work as stored (issue #9: validation and rebuild conflicts).
+     *
+     * Reading a card normalises it: an unknown group mode is read as "scenes", a pick larger than
+     * the page as the page, a group setting on a page's later question is ignored. That keeps the
+     * game running, but it must not make the author's setting disappear unnoticed - so what the
+     * normalisation would hide is reported here, for the flow page and the prerequisite panel:
+     *
+     * - mode: the stored group mode is unknown;
+     * - single: an alternatives or quest group on a page with one question;
+     * - ignored: a later question of a page carries a group setting of its own (after a regroup,
+     *   say) - only the first question's card decides;
+     * - pick: an alternatives pick larger than the page;
+     * - qtype: a group member that is not a STACK question;
+     * - target: a branch target that is a variant of an alternatives node other than its first
+     *   question - the variant may not be the one a player gets;
+     * - level: a group whose questions belong to different levels.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @return array[] Each: code, slot, a (the message's parameters), message.
+     */
+    public static function conflicts(int $cmid): array {
+        $conflicts = [];
+        $view = question_map_service::view($cmid);
+        $slotinfo = flow_service::get_slots($cmid);
+        $raw = static function (int $slot) use ($view): array {
+            $json = isset($view[$slot]) ? (string)($view[$slot]->configjson ?? '') : '';
+            $decoded = $json !== '' ? json_decode($json, true) : null;
+            return is_array($decoded) ? (array)($decoded['group'] ?? []) : [];
+        };
+        $levelof = [];
+        $pages = [];
+        foreach (flow_service::get_structure($cmid) as $index => $level) {
+            foreach ($level['pages'] as $page => $slots) {
+                foreach ($slots as $slot) {
+                    $levelof[(int)$slot] = $index;
+                    $pages[(int)$page][] = (int)$slot;
+                }
+            }
+        }
+        $variants = [];
+        foreach ($pages as $slots) {
+            sort($slots);
+            $first = $slots[0];
+            $group = $raw($first);
+            $mode = (string)($group['mode'] ?? slot_config_schema::GROUP_MODE_SCENES);
+            if (!in_array($mode, slot_config_schema::GROUP_MODES, true)) {
+                $conflicts[] = ['code' => 'mode', 'slot' => $first, 'a' => (object)['slot' => $first, 'mode' => s($mode)]];
+                $mode = slot_config_schema::GROUP_MODE_SCENES;
+            }
+            $grouped = $mode !== slot_config_schema::GROUP_MODE_SCENES;
+            if ($grouped && count($slots) < 2) {
+                $conflicts[] = ['code' => 'single', 'slot' => $first, 'a' => (object)['slot' => $first]];
+            }
+            foreach (array_slice($slots, 1) as $member) {
+                $own = (string)($raw($member)['mode'] ?? slot_config_schema::GROUP_MODE_SCENES);
+                if ($own !== slot_config_schema::GROUP_MODE_SCENES && $own !== $mode) {
+                    $conflicts[] = ['code' => 'ignored', 'slot' => $member, 'a' => (object)['slot' => $member]];
+                }
+            }
+            if (count($slots) < 2 || !$grouped) {
+                continue;
+            }
+            if ($mode === slot_config_schema::GROUP_MODE_ALTERNATIVES && (int)($group['pick'] ?? 1) > count($slots)) {
+                $conflicts[] = ['code' => 'pick', 'slot' => $first, 'a' => (object)['slot' => $first,
+                    'pick' => (int)$group['pick'], 'size' => count($slots)]];
+            }
+            foreach ($slots as $member) {
+                if (isset($slotinfo[$member]) && empty($slotinfo[$member]['isstack'])) {
+                    $conflicts[] = ['code' => 'qtype', 'slot' => $member, 'a' => (object)['slot' => $member]];
+                }
+            }
+            if (count(array_unique(array_map(static fn($s) => $levelof[$s] ?? -1, $slots))) > 1) {
+                $conflicts[] = ['code' => 'level', 'slot' => $first,
+                    'a' => (object)['slot' => $first, 'slots' => implode(', ', $slots)]];
+            }
+            if ($mode === slot_config_schema::GROUP_MODE_ALTERNATIVES) {
+                foreach (array_slice($slots, 1) as $member) {
+                    $variants[$member] = $first;
+                }
+            }
+        }
+        foreach ($slotinfo as $slot => $info) {
+            foreach ((array)($info['config']['branching'] ?? []) as $rule) {
+                $target = (int)($rule['target'] ?? 0);
+                if (($rule['mode'] ?? '') === slot_config_schema::BRANCH_MODE_SLOT && isset($variants[$target])) {
+                    $conflicts[] = ['code' => 'target', 'slot' => (int)$slot, 'a' => (object)['slot' => (int)$slot,
+                        'target' => $target, 'node' => $variants[$target]]];
+                }
+            }
+        }
+        $unique = [];
+        foreach ($conflicts as $conflict) {
+            $conflict['message'] = get_string('group_conflict_' . $conflict['code'], 'local_stackmathgame', $conflict['a']);
+            $unique[$conflict['code'] . ':' . $conflict['slot'] . ':' . $conflict['message']] = $conflict;
+        }
+        return array_values($unique);
+    }
+
+    /**
+     * Every alternatives node of an activity.
+     *
+     * @param int $cmid The quiz course-module ID.
+     * @return array[] The nodes, as alternatives_group() returns them.
+     */
+    public static function alternatives_groups(int $cmid): array {
+        // One pass over the structure: a node per alternatives page, without resolving each page
+        // through alternatives_group(), which reads the structure again (issue #27: the summary in
+        // every submit response must not cost queries per page).
+        $nodes = [];
+        $entries = null;
+        foreach (flow_service::get_structure($cmid) as $level) {
+            foreach ($level['pages'] as $page => $slots) {
+                $slots = array_values(array_unique(array_map('intval', $slots)));
+                sort($slots);
+                if (count($slots) < 2) {
+                    continue;
+                }
+                $config = flow_service::get_slot_config($cmid, $slots[0]) ?? slot_config_schema::defaults();
+                $group = (array)($config['group'] ?? []);
+                if ((string)($group['mode'] ?? '') !== slot_config_schema::GROUP_MODE_ALTERNATIVES) {
+                    continue;
+                }
+                $entries = $entries ?? question_map_service::entries_by_slot($cmid);
+                $identity = array_map(
+                    static fn(int $s): string => !empty($entries[$s]) ? 'q' . (int)$entries[$s] : 's' . $s,
+                    $slots
+                );
+                sort($identity);
+                $nodes[] = [
+                    'slots' => $slots,
+                    'pick' => max(1, min(count($slots), (int)($group['pick'] ?? 1))),
+                    'page' => (int)$page,
+                    'identity' => $identity,
+                ];
+            }
+        }
+        return $nodes;
     }
 
     /**

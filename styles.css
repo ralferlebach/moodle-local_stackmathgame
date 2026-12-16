@@ -80,6 +80,28 @@ body.jsenabled.smg-game-pending #responseform::after {
     animation: smg-frame-pulse 1.2s ease-in-out infinite, smg-frame-out 0s 8s forwards;
 }
 
+/*
+ * The RPG puts its scene directly under the site bar and hides the page header while it runs. Hidden
+ * from the first paint, not only once the scene is ready: hiding it then moved the whole page up by
+ * the header's height (125px on a phone) after the game was already shown (issue #20, late layout
+ * shift on going back). A game that cannot start drops "smg-game-pending" and the header returns.
+ */
+body.jsenabled.smg-game-pending.smg-mode-rpg #page-header,
+body.jsenabled.smg-game-pending.smg-mode-rpg .activity-header,
+body.jsenabled.smg-game-pending.smg-mode-rpg .tertiary-navigation {
+    display: none;
+}
+
+/*
+ * Moodle 5.x (Bootstrap 5) on a narrow window: the quiz's "Back" bar is a .row whose -12px gutters
+ * reach 4px past the 8px page padding, and the whole attempt page scrolls sideways (issue #20, found
+ * by the runtime matrix on Moodle 5.2 at 390px). On game pages the empty gutter is clipped; clip does
+ * not make a scroll container, and the button keeps its place.
+ */
+body[class*="smg-mode-"] .tertiary-navigation {
+    overflow-x: clip;
+}
+
 body.jsenabled.smg-game-pending.smg-mode-rpg #responseform::before {
     background: radial-gradient(ellipse at 50% 30%, #4a5d3a 0%, #1f2a1a 72%);
 }
@@ -111,4 +133,14 @@ body.jsenabled.smg-game-pending.smg-game-booting #responseform::after {
     body.jsenabled.smg-game-pending.smg-game-booting #responseform::after {
         animation: none;
     }
+}
+
+/* The questions of one page group, drawn as one unit in the flow list (issue #9). */
+.local-stackmathgame-flow tr.smg-flow-grouped > td:first-child {
+    border-left: 4px solid #0f6cbf;
+}
+
+.local-stackmathgame-flow tr.smg-flow-groupstart > td,
+.local-stackmathgame-flow tr.smg-flow-groupstart > th {
+    border-top: 2px solid #0f6cbf;
 }

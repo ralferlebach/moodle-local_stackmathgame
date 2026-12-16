@@ -19,7 +19,7 @@ vendor/
 composer.lock
 
 # moodle-plugin-ci working directories
-ci/
+/ci/
 moodle/
 
 # PHPUnit / coverage

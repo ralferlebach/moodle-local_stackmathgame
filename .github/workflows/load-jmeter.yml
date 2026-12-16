@@ -77,8 +77,7 @@ jobs:
         id: selfcontained
         if: ${{ github.event.inputs.mode == 'selfcontained' }}
         run: |
-          git clone --depth 1 --branch "$MOODLE_BRANCH" \
-            https://github.com/moodle/moodle.git moodle
+          bash plugin/.github/git-clone-retry.sh https://github.com/moodle/moodle.git "$MOODLE_BRANCH" moodle
           mkdir -p moodle/local && cp -a plugin moodle/local/stackmathgame
           rm -rf moodle/local/stackmathgame/.git
           # local_stackmathgame has hard version.php dependencies, so the site cannot install
@@ -87,9 +86,7 @@ jobs:
           clone_dep() {
             repo="$1"; dest="$2"; defbranch="$3"
             ref="${DEP_REF:-$defbranch}"
-            git clone --depth 1 --branch "$ref" "https://github.com/${repo}.git" /tmp/dep \
-              || git clone --depth 1 --branch "$defbranch" "https://github.com/${repo}.git" /tmp/dep
-            echo "$repo $(git -C /tmp/dep rev-parse --abbrev-ref HEAD) $(git -C /tmp/dep rev-parse HEAD)"
+            bash plugin/.github/git-clone-retry.sh "https://github.com/${repo}.git" "$ref" /tmp/dep "$defbranch" || return 1
             mkdir -p "$(dirname "moodle/${dest}")"
             cp -a /tmp/dep "moodle/${dest}"
             rm -rf "moodle/${dest}/.git" /tmp/dep
@@ -178,6 +175,7 @@ jobs:
           done
           if [ "$ready" != "1" ]; then
             echo "Der Moodle-Testserver ist nicht erreichbar geworden (letzter HTTP-Status: $code)."
+            python3 -I plugin/.github/redact_artifacts.py /tmp/moodle-server.log > /dev/null || true
             cat /tmp/moodle-server.log || true
             exit 1
           fi
@@ -187,6 +185,7 @@ jobs:
             "${{ steps.params.outputs.base_url }}/login/index.php" || true)
           if [ "$code" != "200" ]; then
             echo "Ziel ist nicht erreichbar (HTTP $code): ${{ steps.params.outputs.base_url }}"
+            python3 -I plugin/.github/redact_artifacts.py /tmp/moodle-server.log > /dev/null || true
             cat /tmp/moodle-server.log || true
             exit 1
           fi

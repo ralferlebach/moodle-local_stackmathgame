@@ -111,11 +111,16 @@ final class lifecycle {
             // Read, change and write under one lock, so a submit on another quiz of the same label
             // that lands meanwhile is not overwritten (issue #22).
             $wrote = profile_service::modify_progress($profileid, static function (array $progress) use ($cmids): ?array {
-                $before = count((array)($progress[profile_service::ACTIVITIES] ?? []));
+                $before = count((array)($progress[profile_service::ACTIVITIES] ?? []))
+                    + count((array)($progress['unattributed'] ?? []));
                 foreach ($cmids as $cmid) {
                     unset($progress[profile_service::ACTIVITIES][(string)$cmid], $progress[profile_service::ACTIVITIES][$cmid]);
+                    // Entries the 2026121600 upgrade could not attribute belong to the activity as well.
+                    unset($progress['unattributed'][(string)$cmid], $progress['unattributed'][$cmid]);
                 }
-                return count((array)($progress[profile_service::ACTIVITIES] ?? [])) !== $before ? $progress : null;
+                $after = count((array)($progress[profile_service::ACTIVITIES] ?? []))
+                    + count((array)($progress['unattributed'] ?? []));
+                return $after !== $before ? $progress : null;
             });
             if ($wrote) {
                 $changed++;

@@ -43,7 +43,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
      * Queue a retry for one scene, unless one is queued already.
      *
      * The task carries the grant's identity (issue #24): the question the scene was solved for and
-     * the item that was owed, not only where it was. grant_once() checks both again before paying.
+     * the item that was owed - the block_stash item, or the local inventory key - not only where
+     * it was. grant_once() checks all of it again, under the profile's lock, before paying.
      *
      * @param int $profileid The profile.
      * @param int $cmid The quiz course-module ID.
@@ -52,6 +53,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
      * @param int $attempt Which try this will be, from 1.
      * @param int $qbe The question bank entry the scene was solved for.
      * @param int $stashitemid The block_stash item owed, 0 for the local inventory.
+     * @param string $itemkey The local inventory key owed, '' when a block_stash item is owed.
      */
     public static function queue(
         int $profileid,
@@ -60,7 +62,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
         int $slot,
         int $attempt = 1,
         int $qbe = 0,
-        int $stashitemid = 0
+        int $stashitemid = 0,
+        string $itemkey = ''
     ): void {
         $task = new self();
         $task->set_custom_data((object)[
@@ -70,6 +73,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
             'slot' => $slot,
             'qbe' => $qbe,
             'stashitemid' => $stashitemid,
+            'itemkey' => $itemkey,
             'attempt' => $attempt,
         ]);
         $task->set_next_run_time(time() + self::DELAY);
@@ -78,6 +82,11 @@ class retry_stash_grant extends \core\task\adhoc_task {
 
     /**
      * Try the grant once more.
+     *
+     * A grant this task pays is announced exactly like one paid at the answer: one
+     * stash_item_granted event (stash_bridge::announce()). It changes no score or XP and fires no
+     * question event - those belong to the answer, which happened once. A second copy of the task
+     * finds the ledger entry and does nothing.
      */
     public function execute() {
         global $DB;
@@ -85,33 +94,31 @@ class retry_stash_grant extends \core\task\adhoc_task {
         $data = $this->get_custom_data();
         $profile = $DB->get_record('local_stackmathgame_profile', ['id' => (int)$data->profileid]);
         if (!$profile) {
+            // Deleted or reset since: nothing is owed, and nothing is written.
+            mtrace('stash grant: profile gone, nothing owed');
             return;
         }
         $qbe = (int)($data->qbe ?? 0);
         $item = (int)($data->stashitemid ?? 0);
+        $itemkey = (string)($data->itemkey ?? '');
+        $designid = (int)($DB->get_field('local_stackmathgame', 'designid', ['cmid' => (int)$data->cmid]) ?: 0);
         try {
             $result = stash_bridge::grant_once(
                 $profile,
                 (int)$data->cmid,
                 (int)$data->quizid,
                 (int)$data->slot,
-                ['qbe' => $qbe],
+                // The local key owed is the one planned again: a changed key is refused, not paid.
+                ['qbe' => $qbe] + ($itemkey !== '' ? ['config' => ['stashitemkey' => $itemkey]] : []),
                 $qbe,
-                $item
+                $item,
+                $itemkey
             );
+            stash_bridge::announce($profile, (int)$data->quizid, $designid, (int)$data->slot, $result, 'task.retry_stash_grant');
             if ($result === null) {
-                mtrace('stash grant: already granted');
+                mtrace('stash grant: already decided');
             } else if (!empty($result['refused'])) {
                 // Not paid, and not retried: the scene or its reward is no longer what was owed.
-                \local_stackmathgame\external\api::log_event(
-                    $profile,
-                    (int)$data->quizid,
-                    0,
-                    'grant_refused',
-                    'task.retry_stash_grant',
-                    ['cmid' => (int)$data->cmid, 'slot' => (int)$data->slot, 'qbe' => $qbe,
-                        'stashitemid' => (int)($result['stashitemid'] ?? 0), 'reason' => (string)$result['refused']]
-                );
                 mtrace('stash grant: refused (' . $result['refused'] . ')');
             } else {
                 mtrace('stash grant: granted ' . $result['itemkey']);
@@ -126,37 +133,73 @@ class retry_stash_grant extends \core\task\adhoc_task {
                     (int)$data->slot,
                     $attempt + 1,
                     $qbe,
-                    $item
+                    $item,
+                    $itemkey
                 );
                 mtrace('stash grant: failed again (' . $e->getMessage() . '), try ' . ($attempt + 1) . ' queued');
                 return;
             }
-            $key = profile_service::scene_storage_key(
-                profile_service::decode_json_field($profile->progressjson),
-                (int)$data->cmid,
-                (int)$data->slot,
-                $qbe
-            );
-            profile_service::apply_progress((int)$profile->id, [
-                'progress' => profile_service::node_patch((int)$data->cmid, (int)$key, [
-                    'pendinggrant' => [
-                        'qbe' => $qbe,
-                        'stashitemid' => $item,
-                        'bridge' => 'stash',
-                        'gaveup' => time(),
-                        'error' => \core_text::substr($e->getMessage(), 0, 200),
-                    ],
-                ]),
-            ]);
+            $noted = self::note_given_up($data, $qbe, $item, $itemkey, $e->getMessage());
             \local_stackmathgame\external\api::log_event(
                 $profile,
                 (int)$data->quizid,
-                0,
+                $designid,
                 'grant_failed',
                 'task.retry_stash_grant',
-                ['cmid' => (int)$data->cmid, 'slot' => (int)$data->slot, 'attempts' => $attempt]
+                ['cmid' => (int)$data->cmid, 'slot' => (int)$data->slot, 'attempts' => $attempt, 'noted' => $noted]
             );
-            mtrace('stash grant: given up after ' . $attempt . ' tries; owed grant left recorded');
+            mtrace('stash grant: given up after ' . $attempt . ' tries; '
+                . ($noted ? 'owed grant left recorded' : 'nothing owed any more'));
         }
+    }
+
+    /**
+     * Mark an owed grant as given up - only if it is still owed (issue #24, L24a).
+     *
+     * Decided under the profile's lock on the row as it is then: the scene must still exist with
+     * this question, be solved, carry no ledger entry and still owe this grant. After a reset, a
+     * deletion, a remap or a grant paid by another copy of this task nothing is written - a note
+     * there would be a ghost record of a grant nobody owes.
+     *
+     * @param \stdClass $data The task's data.
+     * @param int $qbe The question.
+     * @param int $item The block_stash item owed.
+     * @param string $itemkey The local inventory key owed.
+     * @param string $error The last error.
+     * @return bool True when the note was written.
+     */
+    private static function note_given_up(\stdClass $data, int $qbe, int $item, string $itemkey, string $error): bool {
+        $cmid = (int)$data->cmid;
+        $slot = (int)$data->slot;
+        $written = false;
+        try {
+            profile_service::modify_progress(
+                (int)$data->profileid,
+                static function (array $progress) use ($cmid, $slot, $qbe, $item, $itemkey, $error, &$written): ?array {
+                    $sceneslot = profile_service::current_scene_slot($cmid, $slot, $qbe);
+                    $scene = $sceneslot === null ? null : (profile_service::scene_slots($progress, $cmid)[$sceneslot] ?? null);
+                    if (
+                        !is_array($scene) || empty($scene['solved']) || ($qbe && (int)($scene['qbe'] ?? 0) !== $qbe)
+                            || !empty($scene['grants']['stash']) || empty($scene['pendinggrant'])
+                    ) {
+                        return null;
+                    }
+                    $key = profile_service::scene_storage_key($progress, $cmid, $sceneslot, $qbe);
+                    $progress[profile_service::ACTIVITIES][(string)$cmid][profile_service::SLOTS][$key]['pendinggrant'] = [
+                        'qbe' => $qbe,
+                        'stashitemid' => $item,
+                        'itemkey' => $itemkey,
+                        'bridge' => 'stash',
+                        'gaveup' => time(),
+                        'error' => \core_text::substr($error, 0, 200),
+                    ];
+                    $written = true;
+                    return $progress;
+                }
+            );
+        } catch (\Throwable $e) {
+            mtrace('stash grant: could not note the given-up grant: ' . $e->getMessage());
+        }
+        return $written;
     }
 }

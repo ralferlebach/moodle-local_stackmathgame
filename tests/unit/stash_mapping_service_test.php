@@ -30,6 +30,18 @@ use local_stackmathgame\local\service\stash_mapping_service;
  */
 final class stash_mapping_service_test extends advanced_testcase {
     /**
+     * Switch an integration block off, as an administrator does under Manage blocks: for the
+     * plugin, an installed but disabled block is the same as an absent one (availability).
+     *
+     * @param string $name The block name (xp, stash).
+     */
+    private function switch_block_off(string $name): void {
+        global $DB;
+        $this->resetAfterTest();
+        $DB->set_field('block', 'visible', 0, ['name' => $name]);
+    }
+
+    /**
      * get_for_quiz returns empty array when no mappings exist.
      *
      * @group local_stackmathgame_db
@@ -168,9 +180,7 @@ final class stash_mapping_service_test extends advanced_testcase {
      * get_stash_items_for_course returns empty array without block_stash.
      */
     public function test_get_stash_items_empty_without_block_stash(): void {
-        if (availability::has_block_stash()) {
-            $this->markTestSkipped('block_stash installed; this test requires it absent.');
-        }
+        $this->switch_block_off('stash');
         $result = stash_mapping_service::get_stash_items_for_course(1);
         $this->assertIsArray($result);
         $this->assertEmpty($result);

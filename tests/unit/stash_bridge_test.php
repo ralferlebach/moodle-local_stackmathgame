@@ -35,6 +35,18 @@ use local_stackmathgame\local\integration\stash_bridge;
  */
 final class stash_bridge_test extends advanced_testcase {
     /**
+     * Switch an integration block off, as an administrator does under Manage blocks: for the
+     * plugin, an installed but disabled block is the same as an absent one (availability).
+     *
+     * @param string $name The block name (xp, stash).
+     */
+    private function switch_block_off(string $name): void {
+        global $DB;
+        $this->resetAfterTest();
+        $DB->set_field('block', 'visible', 0, ['name' => $name]);
+    }
+
+    /**
      * Build a minimal profile object for testing.
      *
      * @param int $userid
@@ -92,9 +104,7 @@ final class stash_bridge_test extends advanced_testcase {
      * Without block_stash, dispatch skips when not solved.
      */
     public function test_dispatch_skips_when_not_solved_no_stash(): void {
-        if (availability::has_block_stash()) {
-            $this->markTestSkipped('block_stash installed; this test requires it absent.');
-        }
+        $this->switch_block_off('stash');
         $profile = $this->make_profile(2);
         $result = stash_bridge::dispatch(
             $profile,
@@ -115,9 +125,7 @@ final class stash_bridge_test extends advanced_testcase {
      */
     public function test_dispatch_writes_local_inventory_without_block_stash(): void {
         global $DB;
-        if (availability::has_block_stash()) {
-            $this->markTestSkipped('block_stash installed; this test requires it absent.');
-        }
+        $this->switch_block_off('stash');
         $this->resetAfterTest();
         $user = $this->getDataGenerator()->create_user();
         $profile = $this->make_profile((int)$user->id);
@@ -150,9 +158,7 @@ final class stash_bridge_test extends advanced_testcase {
      */
     public function test_dispatch_grants_local_inventory_once(): void {
         global $DB;
-        if (availability::has_block_stash()) {
-            $this->markTestSkipped('block_stash installed; this test requires it absent.');
-        }
+        $this->switch_block_off('stash');
         $this->resetAfterTest();
         $user = $this->getDataGenerator()->create_user();
         $profile = $this->make_profile((int)$user->id);
@@ -172,9 +178,7 @@ final class stash_bridge_test extends advanced_testcase {
      * @group local_stackmathgame_db
      */
     public function test_event_fires_on_local_inventory_dispatch(): void {
-        if (availability::has_block_stash()) {
-            $this->markTestSkipped('block_stash installed; this test requires it absent.');
-        }
+        $this->switch_block_off('stash');
         $this->resetAfterTest();
         $sink = $this->redirectEvents();
         $user = $this->getDataGenerator()->create_user();
@@ -375,9 +379,14 @@ final class stash_bridge_test extends advanced_testcase {
         $qbe = $this->solved_scene($profile, $quiz, 2, 2);
         $deltas = ['solved' => true, 'firstsolve' => true, 'score' => 10, 'xp' => 5];
 
-        // A real database fault: an item key longer than its column.
-        $broken = ['config' => ['stashitemkey' => str_repeat('k', 400)], 'qbe' => $qbe];
-        $result = stash_bridge::dispatch($profile, (int)$quiz->id, 1, 2, $broken, $deltas);
+        // A database fault on the first try only (a dropped connection, say), after the item was
+        // written: the transaction rolls the item back with everything else.
+        stash_bridge::$faultbeforeledger = static function (): void {
+            stash_bridge::$faultbeforeledger = null;
+            throw new \dml_write_exception('simulated fault on the first try');
+        };
+        $result = stash_bridge::dispatch($profile, (int)$quiz->id, 1, 2, ['qbe' => $qbe], $deltas);
+        stash_bridge::$faultbeforeledger = null;
         $this->assertDebuggingCalled();
 
         $this->assertFalse($result['dispatched']);
@@ -391,7 +400,7 @@ final class stash_bridge_test extends advanced_testcase {
         $this->assertArrayNotHasKey('grants', $node);
         $this->assertSame(1, $DB->count_records('task_adhoc', ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']));
 
-        // The task grants it (with the default key), and a second copy of the task pays nothing.
+        // The task grants it (the key it was owed for), and a second copy of the task pays nothing.
         $DB->set_field('task_adhoc', 'nextruntime', 0, ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);
         \local_stackmathgame\task\retry_stash_grant::queue((int)$profile->id, (int)$quiz->cmid, (int)$quiz->id, 2, 1, $qbe);
         $DB->set_field('task_adhoc', 'nextruntime', 0, ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);

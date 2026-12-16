@@ -343,4 +343,160 @@ final class grant_ledger_test extends game_quiz_testcase {
         provider::delete_data_for_user(new approved_contextlist($this->student, 'local_stackmathgame', [$system->id]));
         $this->assertSame(0, $DB->count_records('task_adhoc', ['classname' => '\\' . retry_stash_grant::class]));
     }
+    /**
+     * A failing first try, injected before the ledger entry.
+     */
+    private function fail_first_try(): void {
+        stash_bridge::$faultbeforeledger = static function (): void {
+            throw new \moodle_exception('error', 'moodle', '', null, 'injected fault before the ledger entry');
+        };
+    }
+
+    /**
+     * The stash_item_granted events in a sink.
+     *
+     * @param \phpunit_event_sink $sink The sink.
+     * @return \core\event\base[] The events.
+     */
+    private function granted(\phpunit_event_sink $sink): array {
+        return array_values(array_filter(
+            $sink->get_events(),
+            static fn($event) => $event instanceof \local_stackmathgame\event\stash_item_granted
+        ));
+    }
+
+    /**
+     * The two payment paths.
+     *
+     * @return array[] Path names.
+     */
+    public static function payment_paths(): array {
+        return ['block_stash' => ['stash'], 'local inventory' => ['local']];
+    }
+
+    /**
+     * A grant paid by the retry is announced like one paid at once: one event, no XP, no second
+     * event or item from a second copy of the task (issue #24, AK04 / L24b) - block_stash and the
+     * local inventory alike.
+     *
+     * @dataProvider payment_paths
+     * @param string $path stash or local.
+     */
+    public function test_a_retried_grant_is_announced_exactly_once(string $path): void {
+        global $DB;
+        if ($path === 'stash') {
+            $item = $this->stash_item();
+            $this->reward(1, $item, 1);
+        } else {
+            if (availability::has_block_stash()) {
+                $this->disable_stash_block();
+            }
+            $item = 0;
+        }
+        $this->fail_first_try();
+        $sink = $this->redirectEvents();
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student), 1);
+        $this->assertDebuggingCalled();
+        stash_bridge::$faultbeforeledger = null;
+        $this->assertCount(0, $this->granted($sink), "$path: an event for a grant that was rolled back");
+        $xp = (int)$DB->get_field('local_stackmathgame_profile', 'xp', ['userid' => $this->student->id]);
+        $owed = $this->stored()[1]['pendinggrant'];
+        $this->assertSame($path === 'local' ? 'smg_q' . $this->fixturequizid . '_slot_1' : '', (string)$owed['itemkey']);
+
+        $this->run_retries();
+        $events = $this->granted($sink);
+        $this->assertCount(1, $events, "$path: the retry's grant is not announced once");
+        $this->assertSame($this->fixturequizid, (int)$events[0]->other['quizid']);
+        $this->assertSame(1, (int)$events[0]->other['slot']);
+
+        // A second copy of the task.
+        retry_stash_grant::queue(
+            (int)$DB->get_field('local_stackmathgame_profile', 'id', ['userid' => $this->student->id]),
+            $this->fixturecmid,
+            $this->fixturequizid,
+            1,
+            1,
+            (int)$this->stored()[1]['qbe'],
+            $item,
+            (string)$owed['itemkey']
+        );
+        $this->run_retries();
+        $this->assertCount(1, $this->granted($sink), "$path: a second task copy announced again");
+        $sink->close();
+        if ($path === 'stash') {
+            $this->assertSame(1, $this->held($item));
+        } else {
+            $this->assertSame(1, (int)$DB->get_field('local_stackmathgame_inventory', 'quantity', ['itemkey' => $owed['itemkey']]));
+        }
+        $this->assertSame(
+            $xp,
+            (int)$DB->get_field('local_stackmathgame_profile', 'xp', ['userid' => $this->student->id]),
+            "$path: the retry changed XP"
+        );
+        $this->assertSame(1, $DB->count_records_select(
+            'local_stackmathgame_eventlog',
+            'eventtype = ? AND userid = ?',
+            ['answer_submitted', $this->student->id]
+        ), "$path: the retry logged a second answer");
+    }
+
+    /**
+     * An owed local reward is bound to its key: when the scene's reward changes to a block_stash
+     * item meanwhile, the retry pays neither (L24a).
+     */
+    public function test_an_owed_local_reward_is_bound_to_its_key(): void {
+        global $DB;
+        if (!availability::has_block_stash()) {
+            $this->markTestSkipped('block_stash is not installed: no other reward to change to.');
+        }
+        $this->disable_stash_block();
+        $this->fail_first_try();
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student), 1);
+        $this->assertDebuggingCalled();
+        stash_bridge::$faultbeforeledger = null;
+        $owed = $this->stored()[1]['pendinggrant'];
+        $this->assertNotSame('', (string)$owed['itemkey']);
+
+        $DB->set_field('block', 'visible', 1, ['name' => 'stash']);
+        $item = $this->stash_item();
+        $this->reward(1, $item, 1);
+        $this->run_retries();
+        $this->assertSame(0, $this->held($item), 'A reward that was never earned was paid.');
+        $this->assertSame(0, $DB->count_records('local_stackmathgame_inventory', ['itemkey' => $owed['itemkey']]));
+        $this->assertSame('itemchanged', $this->stored()[1]['grants']['stash']['refused']);
+    }
+
+    /**
+     * A grant given up after the last try is noted only while it is still owed: after a reset the
+     * task writes no ghost record (L24a).
+     */
+    public function test_a_given_up_grant_is_noted_only_while_owed(): void {
+        global $DB;
+        stash_bridge::$faultbeforeledger = static function (): void {
+            throw new \moodle_exception('error', 'moodle', '', null, 'permanent fault');
+        };
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student), 1);
+        $this->assertDebuggingCalled();
+        $profileid = (int)$DB->get_field('local_stackmathgame_profile', 'id', ['userid' => $this->student->id]);
+        $qbe = (int)$this->stored()[1]['qbe'];
+        $DB->delete_records('task_adhoc', ['classname' => '\\' . retry_stash_grant::class]);
+
+        $task = new retry_stash_grant();
+        $task->set_custom_data((object)['profileid' => $profileid, 'cmid' => $this->fixturecmid, 'quizid' => $this->fixturequizid,
+            'slot' => 1, 'qbe' => $qbe, 'stashitemid' => 0, 'itemkey' => '', 'attempt' => retry_stash_grant::MAX_ATTEMPTS]);
+        ob_start();
+        $task->execute();
+        ob_end_clean();
+        $this->assertNotEmpty($this->stored()[1]['pendinggrant']['gaveup'], 'The given-up grant is not noted.');
+
+        // Reset, then the last try of another copy: nothing is written.
+        profile_service::modify_progress($profileid, static function (array $progress): array {
+            unset($progress[profile_service::ACTIVITIES]);
+            return $progress;
+        });
+        ob_start();
+        $task->execute();
+        ob_end_clean();
+        $this->assertSame([], $this->stored(), 'A ghost record of a grant nobody owes.');
+    }
 }

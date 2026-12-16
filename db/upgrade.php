@@ -286,5 +286,22 @@ function xmldb_local_stackmathgame_upgrade(int $oldversion): bool {
         upgrade_plugin_savepoint(true, 2026121500, 'local', 'stackmathgame');
     }
 
+    if ($oldversion < 2026121600) {
+        // The 2026121500 step gave entries without a question identity the question in their slot
+        // at upgrade time - a guess (issue #22, AK04). This one gives them the question the
+        // player's attempts prove, and keeps unproven ones apart as unattributed. See the helper.
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        mtrace(sprintf(
+            'local_stackmathgame: scene identity from attempts - %d attributed, %d confirmed, %d corrected, '
+                . '%d kept apart as unattributed, in %d profiles',
+            $report['attributed'],
+            $report['confirmed'],
+            $report['corrected'],
+            $report['unattributed'],
+            $report['profiles']
+        ));
+        upgrade_plugin_savepoint(true, 2026121600, 'local', 'stackmathgame');
+    }
+
     return true;
 }

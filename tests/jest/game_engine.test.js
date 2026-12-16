@@ -425,7 +425,9 @@ describe('the unsaved-changes state (re-audit N04)', () => {
     // Scenes mode with two questions on one page: slot 1 presented, slot 2 also on the page.
     await h.engine.init({ quizid: 3 });
     field('q9:1_ans1').value = 'x^3';
+    // Typed: the browser raises an input event for it.
     field('q9:2_ans1').value = 'y^2';
+    field('q9:2_ans1').dispatchEvent(new Event('input', { bubbles: true }));
     form.dataset.formDirty = 'true';
 
     await h.engine.check();
@@ -642,6 +644,50 @@ describe('the unsaved-changes state (re-audit N04)', () => {
   });
 });
 
+describe('the questions a page holds but does not present (issues #5, #15)', () => {
+  test('an editor\'s silent rewrite of a hidden question is put back before the check', async () => {
+    const form = page(questionHtml(1, { ans1: '' }) + questionHtml(2, { ans1: 'x^2+2* x+1' }));
+    const h = startEngine({
+      handlers: {
+        local_stackmathgame_submit_answer: () => Promise.resolve(processed()),
+        local_stackmathgame_get_question_fragment: () => fragment(questionHtml(1, { ans1: '27' })),
+      },
+    });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:1_ans1').value = '27';
+    field('q9:1_ans1').dispatchEvent(new Event('input', { bubbles: true }));
+    // The editor's flush before a check: every editor written, the hidden one in another form.
+    field('q9:2_ans1').value = 'x^2+2x+1';
+
+    await h.engine.check();
+    await settle();
+
+    expect(field('q9:2_ans1').value).toBe('x^2+2* x+1');
+    expect(h.submits()[0].args.answers.map((a) => a.name)).not.toContain('q9:2_ans1');
+    expect(status().getAttribute('data-smg-status')).toBe('status_saved');
+    expect(form.dataset.formDirty).toBe('false');
+  });
+
+  test('and before the quiz navigation submits the page', async () => {
+    const form = page(questionHtml(1, { ans1: '5' }) + questionHtml(2, { ans1: 'x^2+2* x+1' }));
+    const h = startEngine();
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:2_ans1').value = 'x^2+2x+1';
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(field('q9:2_ans1').value).toBe('x^2+2* x+1');
+    expect(h.calls.length).toBeGreaterThan(0);
+  });
+
+  test('the presented question is never put back: there the editor writes the player\'s answer', async () => {
+    const form = page(questionHtml(1, { ans1: '' }) + questionHtml(2, { ans1: '' }));
+    startEngine();
+    await (startEngine().engine.init({ quizid: 3, activeslot: 1 }));
+    field('q9:1_ans1').value = '27';
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    expect(field('q9:1_ans1').value).toBe('27');
+  });
+});
+
 describe('the refreshed question\'s own scripts (re-audit N09)', () => {
   test('run once the refreshed question is on the page', async () => {
     page(questionHtml(1, { ans1: '' }));
@@ -787,6 +833,67 @@ describe('the early game frame (issue #20)', () => {
     expect(document.body.classList.contains('smg-game-pending')).toBe(false);
     expect(document.body.classList.contains('smg-game-ready')).toBe(true);
     expect(document.getElementById('smg-early-status').textContent).toBe('gamestatusready');
+  });
+
+  test('with the editor expected, the frame stays until its surface is in the question and the page holds still', async () => {
+    const form = page(questionHtml(1, { ans1: '' }));
+    frame();
+    const runtime = document.createElement('script');
+    runtime.type = 'application/json';
+    runtime.id = 'sme-runtime';
+    runtime.textContent = JSON.stringify({ slotEnabled: {}, defaultEnabled: true });
+    document.body.appendChild(runtime);
+    // A laid-out page (jsdom has no layout of its own).
+    form.getBoundingClientRect = () => ({ top: 0, left: 0, width: 390, height: 400, right: 390, bottom: 400 });
+    const h = startEngine();
+    const started = h.engine.init({ quizid: 3, activeslot: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(h.mode.init).toHaveBeenCalled();
+    // The mode is built, but the editor has not arrived: the frame holds.
+    expect(document.body.classList.contains('smg-game-pending')).toBe(true);
+    const surface = document.createElement('div');
+    surface.className = 'sme-mq-container';
+    document.querySelector('.que').appendChild(surface);
+    expect(await started).toBe('ready');
+    expect(document.body.classList.contains('smg-game-ready')).toBe(true);
+  });
+
+  test('the start is a pending page script until the frame is lifted, so idle-waiting runs do not act on the hidden page', async () => {
+    const form = page(questionHtml(1, { ans1: '' }));
+    frame();
+    form.getBoundingClientRect = () => ({ top: 0, left: 0, width: 390, height: 400, right: 390, bottom: 400 });
+    const pending = [];
+    M.util.js_pending = (key) => pending.push(key);
+    M.util.js_complete = (key) => pending.splice(pending.indexOf(key), 1);
+    try {
+      const h = startEngine();
+      const started = h.engine.init({ quizid: 3, activeslot: 1 });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // Mode built, layout still settling: hidden, and announced as busy.
+      expect(document.body.classList.contains('smg-game-pending')).toBe(true);
+      expect(pending).toEqual(['local_stackmathgame/boot']);
+      expect(await started).toBe('ready');
+      expect(pending).toEqual([]);
+    } finally {
+      delete M.util.js_pending;
+      delete M.util.js_complete;
+    }
+  });
+
+  test('without the editor on this slot the frame does not wait for one', async () => {
+    const form = page(questionHtml(1, { ans1: '' }));
+    frame();
+    const runtime = document.createElement('script');
+    runtime.type = 'application/json';
+    runtime.id = 'sme-runtime';
+    runtime.textContent = JSON.stringify({ slotEnabled: { 1: false }, defaultEnabled: true });
+    document.body.appendChild(runtime);
+    form.getBoundingClientRect = () => ({ top: 0, left: 0, width: 390, height: 400, right: 390, bottom: 400 });
+    const h = startEngine();
+    const before = Date.now();
+    expect(await h.engine.init({ quizid: 3, activeslot: 1 })).toBe('ready');
+    // Only the quiet window, not the editor's three seconds.
+    expect(Date.now() - before).toBeLessThan(2000);
   });
 
   test('gives way to the standard view when the configuration cannot be read', async () => {

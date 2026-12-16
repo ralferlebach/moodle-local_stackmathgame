@@ -630,6 +630,24 @@ jobs:
           fi
           echo "Keine veralteten Dateien gefunden."
 
+      - name: No ignored artefact is tracked
+        run: |
+          # A file that .gitignore excludes but the repository still tracks is a leftover of a test
+          # run that was committed (issue #18: tests/playwright/e2e-artifacts/.last-run.json). The
+          # check runs against the tracked tree, not the working directory.
+          tracked=$(git ls-files -ci --exclude-standard)
+          if [ -n "$tracked" ]; then
+            echo "Getrackte, aber ignorierte Dateien (mit git rm entfernen):"
+            echo "$tracked"
+            exit 1
+          fi
+          echo "Keine ignorierten Dateien im getrackten Baum."
+
+      - name: Self-test of the CI helpers
+        # Clone retry and artefact redaction decide what a browser run means; their behaviour is
+        # tested here offline, so a broken helper shows up before it hides a real result.
+        run: bash tests/ci/ci_tools_test.sh
+
   ci-complete:
     name: CI complete
     needs: [lint-php, codeanalysis, lint-js, quality, phpunit, behat, stale-files]

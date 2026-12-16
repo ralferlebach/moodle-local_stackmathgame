@@ -37,6 +37,9 @@ module.exports = {
       page.locator('.smg-ww-chat').first(),
       'The tutor never appeared, although the shell is there'
     ).toBeVisible({ timeout: 60000 });
+    // Built is not yet shown: the frame lifts once the page has settled (editor, layout), and only
+    // then can a player act - the quiz navigation, for one, stays hidden until then.
+    await expect(page.locator('body.smg-game-ready'), 'The game frame was never lifted').toHaveCount(1, { timeout: 60000 });
   },
 
   /**

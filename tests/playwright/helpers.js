@@ -25,7 +25,7 @@
  * fillStable() and chooseCourse() in particular.
  */
 
-const { expect } = require('@playwright/test');
+const { expect, test } = require('@playwright/test');
 
 /**
  * Fill a field and make sure the value survives.
@@ -244,9 +244,10 @@ function trackPendingRequests(page) {
  *
  * @param {import('@playwright/test').Page} page The page under test.
  * @param {string} cmid The quiz course-module id.
+ * @param {boolean} retried Internal: the second try after a concurrent start of the same attempt.
  * @returns {Promise<void>}
  */
-async function startGameAttempt(page, cmid) {
+async function startGameAttempt(page, cmid, retried = false) {
   await open(page, `/mod/quiz/view.php?id=${cmid}`);
 
   // Addressed through the form that starts an attempt, not through button text. The label is
@@ -276,6 +277,16 @@ async function startGameAttempt(page, cmid) {
       await confirm.click();
       await page.waitForURL(/\/mod\/quiz\/attempt\.php/, { timeout: ATTEMPT_START_TIMEOUT }).catch(() => {});
     }
+    if (!/\/mod\/quiz\/attempt\.php/.test(page.url()) && !retried
+        && /quiuseatt|duplicate key|Duplicate entry/i.test(await page.content().catch(() => ''))) {
+      // Two workers sign in as the same seeded student and start the same quiz at the same moment:
+      // Moodle numbers both attempts 1 and the second insert fails on the unique key (core, not the
+      // game). The attempt exists now; the student would open the quiz again and continue it.
+      pending.stop();
+      test.info().annotations.push({ type: 'attempt start', description: 'concurrent start by another worker; continued' });
+      await startGameAttempt(page, cmid, true);
+      return;
+    }
     if (!/\/mod\/quiz\/attempt\.php/.test(page.url())) {
       throw new Error(`The quiz attempt did not open within ${ATTEMPT_START_TIMEOUT / 1000} s. Still at ${page.url()}; `
         + `open or failed requests: ${pending.describe() || 'none'}. A pending POST /mod/quiz/startattempt.php `
@@ -293,6 +304,8 @@ async function startGameAttempt(page, cmid) {
   await page.locator(
     '.smg-rpg-stage:visible, .smg-eg-bubble:visible, .smg-ww-chat:visible, .que[data-smg-controlled="1"]:visible'
   ).first().waitFor({ state: 'visible', timeout: 60000 });
+  // And shown: the frame lifts once the page has settled; until then nothing can be used.
+  await page.locator('body.smg-game-ready').waitFor({ state: 'attached', timeout: 60000 });
 }
 
 /**
