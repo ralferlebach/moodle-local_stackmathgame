@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Self-test of the two CI helpers that decide what a workflow run means (issue #18):
+# Self-test of the CI helpers that decide what a workflow run means (issue #18):
 #   .github/git-clone-retry.sh   bounded retry for transient refusals, explicit fallback, no retry on fatal
 #   .github/redact_artifacts.py  removes session data from artefacts, refuses an unclean upload
-# Runs offline: git is replaced by a stub and the repository is a local bare repository.
+#   .github/start-db.sh          database from the first registry that serves it, ready before use
+# Runs offline: git and docker are replaced by stubs, the repository is a local bare repository.
 #   bash tests/ci/ci_tools_test.sh
 set -u
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -72,4 +73,35 @@ echo "job token value-1234" > "$work/art/leak.txt"
 LEAK='value-1234' python3 -I "$red" --scan-only --secret-env LEAK "$work/art" > /dev/null; check $? 1 "Wert eines Job-Geheimnisses wird erkannt"
 rm "$work/art/leak.txt"
 LEAK='value-1234' python3 -I "$red" --scan-only --secret-env LEAK "$work/art" > /dev/null; check $? 0 "ohne Geheimnis sauber"
+# Database start: docker is a stub. Registries listed in $REFUSE answer like Docker Hub did on
+# 16.12.2026; the database answers after $READY_AFTER readiness probes.
+cat > "$work/bin/docker" <<'STUB'
+#!/bin/bash
+log="$STUBDIR/docker.log"; echo "$*" >> "$log"
+case "$1" in
+  pull) for r in $REFUSE; do case "$2" in "$r"/*) echo "Error response from daemon: unauthorized: incorrect username or password" >&2; exit 1;; esac; done; exit 0 ;;
+  image) ref="${!#}"; echo "${ref%:*}@sha256:0000"; exit 0 ;;
+  run|rm|logs) exit 0 ;;
+  exec) n=$(cat "$STUBDIR/probes" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUBDIR/probes"; [ "$n" -ge "${READY_AFTER:-0}" ]; exit $? ;;
+esac
+exit 0
+STUB
+chmod +x "$work/bin/docker"
+db () { rm -f "$work/docker.log" "$work/probes"; STUBDIR="$work" PATH="$work/bin:$PATH" SMG_DB_PAUSE=0 SMG_DB_WAIT=4 \
+  SMG_DB_REGISTRIES="one.example/library two.example/library hub.example/library" bash "$here/.github/start-db.sh" "$@" > "$work/dbout" 2>&1; echo $?; }
+check "$(REFUSE='one.example/library' db postgres)" 0 "erste Registry verweigert, zweite liefert"
+check "$(grep -c '^pull one.example' "$work/docker.log")" 2 "verweigernde Registry genau zweimal versucht"
+grep -q "^using two.example/library/postgres:16 (two.example/library/postgres@sha256:0000)" "$work/dbout"; check $? 0 "verwendetes Image steht mit Digest seiner Registry im Log"
+grep -q -- "-e POSTGRES_HOST_AUTH_METHOD=trust two.example/library/postgres:16" "$work/docker.log"; check $? 0 "PostgreSQL wie der Service-Container (trust)"
+check "$(REFUSE='one.example/library two.example/library hub.example/library' db mariadb)" 1 "keine Registry liefert: rot"
+grep -q "No registry served mariadb:10.11" "$work/dbout"; check $? 0 "rot mit Benennung des Images"
+check "$(grep -c '^run' "$work/docker.log")" 0 "ohne Image wird nichts gestartet"
+check "$(READY_AFTER=1 db mariadb)" 0 "wartet, bis die Datenbank antwortet"
+check "$(cat "$work/probes")" 2 "genau so lange wie noetig"
+check "$(READY_AFTER=99 db postgres)" 1 "antwortet nie: rot nach dem Limit"
+check "$(SMG_DB_USER=moodle SMG_DB_PASSWORD=moodle SMG_DB_NAME=moodle db postgres)" 0 "eigener Login (Browser-Workflows)"
+grep -q -- "-e POSTGRES_USER=moodle -e POSTGRES_PASSWORD=moodle -e POSTGRES_DB=moodle" "$work/docker.log"; check $? 0 "Login und Datenbank uebergeben"
+check "$(db postgres postgres@sha256:6efd)" 0 "Digest-gepinntes Image"
+grep -q "^pull one.example/library/postgres@sha256:6efd" "$work/docker.log"; check $? 0 "Digest bleibt erhalten"
+check "$(db oracle)" 2 "unbekannte Datenbank: Aufruf falsch"
 exit $fail

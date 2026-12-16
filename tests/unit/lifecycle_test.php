@@ -19,6 +19,7 @@ namespace local_stackmathgame\unit;
 use local_stackmathgame\local\integration\availability;
 use local_stackmathgame\local\service\flow_service;
 use local_stackmathgame\local\service\profile_service;
+use local_stackmathgame\tests\course_actions;
 use local_stackmathgame\tests\game_quiz_testcase;
 
 /**
@@ -329,7 +330,7 @@ final class lifecycle_test extends game_quiz_testcase {
      */
     public function test_duplicate_activity(): void {
         $cm = get_coursemodule_from_id('quiz', $this->a['cmid'], 0, false, MUST_EXIST);
-        $newcm = duplicate_module(get_course($this->fixturecourse->id), $cm);
+        $newcm = course_actions::duplicate_module(get_course($this->fixturecourse->id), $cm);
 
         $config = $this->config_like_a((int)$this->fixturecourse->id, $this->a['cmid']);
         $this->assertSame((int)$newcm->id, (int)$config->cmid);
@@ -360,7 +361,7 @@ final class lifecycle_test extends game_quiz_testcase {
             'stashcourseid' => $this->fixturecourse->id, 'stashitemid' => 1, 'grantquantity' => 1, 'mode' => 'firstsolve',
             'enabled' => 1, 'timecreated' => time(), 'timemodified' => time()]);
 
-        course_delete_module($this->a['cmid']);
+        course_actions::delete_module($this->a['cmid']);
 
         $this->assertFalse($DB->record_exists('local_stackmathgame', ['cmid' => $this->a['cmid']]));
         $this->assertFalse($DB->record_exists('local_stackmathgame_questionmap', ['cmid' => $this->a['cmid']]));

@@ -36,18 +36,6 @@ jobs:
     # Pinned like the moodle-plugin-ci jobs. ubuntu-latest moved to 26.04, whose Maxima 5.49 (GCL 2.7)
     # hangs on STACK calls from Moodle - every attempt start timed out (issue #18, L18b).
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: moodle
-          POSTGRES_PASSWORD: moodle
-          POSTGRES_DB: moodle
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready" --health-interval=10s
-          --health-timeout=5s --health-retries=5
 
     env:
       MOODLE_BRANCH: MOODLE_405_STABLE
@@ -58,6 +46,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: plugin
+      - name: Start the database (mirrored registries, not Docker Hub only)
+        # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
+        # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
+        env:
+          SMG_DB_USER: moodle
+          SMG_DB_PASSWORD: moodle
+          SMG_DB_NAME: moodle
+        run: bash plugin/.github/start-db.sh postgres
       - name: Set up PHP
         if: ${{ github.event.inputs.mode == 'selfcontained' }}
         uses: shivammathur/setup-php@v2

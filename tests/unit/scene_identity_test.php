@@ -20,6 +20,7 @@ use local_stackmathgame\local\service\flow_service;
 use local_stackmathgame\local\service\page_group_resolver;
 use local_stackmathgame\local\service\profile_service;
 use local_stackmathgame\local\service\slot_config_schema;
+use local_stackmathgame\tests\course_actions;
 use local_stackmathgame\tests\game_quiz_testcase;
 
 /**
@@ -194,7 +195,7 @@ final class scene_identity_test extends game_quiz_testcase {
         $this->assertSame(1, profile_service::build_summary($profile)['solvedcount']);
 
         $this->setAdminUser();
-        course_delete_module($this->fixturecmid);
+        course_actions::delete_module($this->fixturecmid);
         $this->new_request();
         $after = $DB->get_record('local_stackmathgame_profile', ['id' => $profile->id], '*', MUST_EXIST);
         $this->assertSame(0, profile_service::build_summary($after)['solvedcount']);

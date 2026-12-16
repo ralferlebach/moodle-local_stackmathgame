@@ -27,23 +27,6 @@ jobs:
   test:
     name: "CI / ${{ matrix.moodle }} / PHP ${{ matrix.php }} / ${{ matrix.database }}"
     runs-on: ubuntu-22.04
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: 'postgres'
-          POSTGRES_HOST_AUTH_METHOD: 'trust'
-        ports:
-          - 5432:5432
-        options: --health-cmd pg_isready --health-interval 10s --health-timeout 5s --health-retries 3
-      mariadb:
-        image: mariadb:10.11
-        env:
-          MYSQL_USER: 'root'
-          MYSQL_ALLOW_EMPTY_PASSWORD: "true"
-        ports:
-          - 3306:3306
-        options: --health-cmd="mysqladmin ping" --health-interval 10s --health-timeout 5s --health-retries 3
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +47,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: plugin
+      - name: Start the database (mirrored registries, not Docker Hub only)
+        # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
+        # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
+        run: bash plugin/.github/start-db.sh ${{ matrix.database == 'pgsql' && 'postgres' || 'mariadb' }}
       - name: Prepare log directory
         run: mkdir -p ci-logs
       - name: Setup PHP ${{ matrix.php }}
@@ -116,6 +103,10 @@ jobs:
         env:
           DB: ${{ matrix.database }}
           MOODLE_BRANCH: ${{ matrix.moodle }}
+          # Behat drives the runner's own Chrome through its chromedriver, not a Selenium container
+          # from Docker Hub (see .github/start-behat-browser.sh); these go into config.php.
+          MOODLE_BEHAT_WDHOST: http://localhost:4444
+          MOODLE_BEHAT_CHROME_CAPABILITIES: "['extra_capabilities' => ['goog:chromeOptions' => ['args' => ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--window-size=1366,968']]]]"
       - name: PHP Lint
         if: ${{ always() }}
         run: set -o pipefail; moodle-plugin-ci phplint 2>&1 | tee ci-logs/phplint.log
@@ -220,7 +211,12 @@ jobs:
       - name: Behat features
         id: behat
         if: ${{ always() }}
-        run: set -o pipefail; moodle-plugin-ci behat --profile chrome --tags "@local_stackmathgame&&~@broken" --dump 2>&1 | tee ci-logs/behat.log
+        run: |
+          set -o pipefail
+          # Started here instead of by moodle-plugin-ci, which would pull Selenium from Docker Hub.
+          export MOODLE_START_BEHAT_SERVERS=NO
+          bash plugin/.github/start-behat-browser.sh "$GITHUB_WORKSPACE/moodle"
+          moodle-plugin-ci behat --profile chrome --tags "@local_stackmathgame&&~@broken" --dump 2>&1 | tee ci-logs/behat.log
       - name: Collect error summary
         if: ${{ always() }}
         run: |
@@ -307,20 +303,15 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-22.04
-    services:
-      postgres:
-        image: postgres@sha256:6efd0df010dc3cb40d5e33e3ef84acecc5e73161bd3df06029ee8698e5e12c60
-        env:
-          POSTGRES_USER: 'postgres'
-          POSTGRES_HOST_AUTH_METHOD: 'trust'
-        ports:
-          - 5432:5432
-        options: --health-cmd=pg_isready --health-interval=10s --health-timeout=5s --health-retries=3
     steps:
       - name: Check out plugin
         uses: actions/checkout@v4
         with:
           path: plugin
+      - name: Start the database (mirrored registries, not Docker Hub only)
+        # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
+        # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
+        run: bash plugin/.github/start-db.sh postgres postgres@sha256:6efd0df010dc3cb40d5e33e3ef84acecc5e73161bd3df06029ee8698e5e12c60
 
       - name: Set up PHP with a coverage driver
         uses: shivammathur/setup-php@v2

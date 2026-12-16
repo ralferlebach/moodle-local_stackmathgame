@@ -26,6 +26,18 @@ Re-audit of 15 December 2026 on `2d87a383` (open: #5, #9, #14-#16, #18, #20-#24,
   included - and refuses the upload if anything, or the job's own token, is left. Server log
   output in the job log goes through the same redaction; a missing server log is reported as such.
 
+- **Docker Hub refused every container pull (CI run on `e7ddbeb7`, 16.12.2026).** All jobs with a
+  database died in "Initialize containers" with `docker pull postgres:16 -> unauthorized: incorrect
+  username or password` before their first step; no test ran. GitHub service containers pull from
+  Docker Hub only, once. Each job now starts its database in a step, `.github/start-db.sh`, from the
+  first registry that serves the official image: `mirror.gcr.io`, then `public.ecr.aws`, then Docker
+  Hub, two tries each, the image used logged with its digest, ready-checked before Moodle installs.
+  Behat drives the runner's own Chrome through its chromedriver (`.github/start-behat-browser.sh`)
+  instead of a Selenium container from Docker Hub. Both covered by the CI self-test.
+- **Moodle 5.2 deprecations in tests.** `course_delete_module()` and `duplicate_module()` are
+  deprecated in 5.2 (MDL-86856) and raised notices on the MOODLE_502_STABLE cell; tests use the
+  course format actions there (`local_stackmathgame\tests\course_actions`).
+
 ### Group, identity and grant contract (#9, #21, #22, #24)
 - **#9 Node budget.** An alternatives node pays by its own card and `pick` positions: the worth of its
   `pick` best variants (full, or half for partial credit), minus what its members were paid
