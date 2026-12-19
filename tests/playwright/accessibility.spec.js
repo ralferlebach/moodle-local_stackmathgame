@@ -27,13 +27,12 @@
 
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
-const { loginAs, open, startGameAttempt } = require('./helpers');
+const { loginAs, open, startGameAttempt, studentAccount } = require('./helpers');
 
 const CMID = process.env.SMG_CMID;
 const MANAGER = process.env.SMG_MANAGER_USER;
 const MANAGER_PASS = process.env.SMG_MANAGER_PASS;
 const STUDENT = process.env.SMG_STUDENT_USER;
-const STUDENT_PASS = process.env.SMG_STUDENT_PASS;
 
 test.skip(!CMID || !MANAGER, 'Nicht geseedet - tests/playwright/seed.php ausfuehren.');
 
@@ -78,7 +77,7 @@ test.describe('Accessibility', () => {
 
   test('the injected game shell is accessible', async ({ page }) => {
     test.skip(!STUDENT, 'Kein Lernenden-Account geseedet.');
-    await loginAs(page, STUDENT, STUDENT_PASS);
+    await loginAs(page, studentAccount().username, studentAccount().password);
     await startGameAttempt(page, CMID);
     // Only the plugin's own shell: the surrounding attempt page belongs to mod_quiz.
     await expectAccessible(page, '.smg-runtime-shell');

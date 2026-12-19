@@ -54,6 +54,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
      * @param int $qbe The question bank entry the scene was solved for.
      * @param int $stashitemid The block_stash item owed, 0 for the local inventory.
      * @param string $itemkey The local inventory key owed, '' when a block_stash item is owed.
+     * @param string $pendingid The owed note this task is for; '' when no note could be written.
      */
     public static function queue(
         int $profileid,
@@ -63,7 +64,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
         int $attempt = 1,
         int $qbe = 0,
         int $stashitemid = 0,
-        string $itemkey = ''
+        string $itemkey = '',
+        string $pendingid = ''
     ): void {
         $task = new self();
         $task->set_custom_data((object)[
@@ -74,6 +76,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
             'qbe' => $qbe,
             'stashitemid' => $stashitemid,
             'itemkey' => $itemkey,
+            'pendingid' => $pendingid,
             'attempt' => $attempt,
         ]);
         $task->set_next_run_time(time() + self::DELAY);
@@ -101,6 +104,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
         $qbe = (int)($data->qbe ?? 0);
         $item = (int)($data->stashitemid ?? 0);
         $itemkey = (string)($data->itemkey ?? '');
+        // Tasks queued before notes had an identity carry none, and bind none.
+        $pendingid = (string)($data->pendingid ?? '');
         $designid = (int)($DB->get_field('local_stackmathgame', 'designid', ['cmid' => (int)$data->cmid]) ?: 0);
         try {
             $result = stash_bridge::grant_once(
@@ -112,7 +117,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
                 ['qbe' => $qbe] + ($itemkey !== '' ? ['config' => ['stashitemkey' => $itemkey]] : []),
                 $qbe,
                 $item,
-                $itemkey
+                $itemkey,
+                $pendingid
             );
             stash_bridge::announce($profile, (int)$data->quizid, $designid, (int)$data->slot, $result, 'task.retry_stash_grant');
             if ($result === null) {
@@ -134,12 +140,13 @@ class retry_stash_grant extends \core\task\adhoc_task {
                     $attempt + 1,
                     $qbe,
                     $item,
-                    $itemkey
+                    $itemkey,
+                    $pendingid
                 );
                 mtrace('stash grant: failed again (' . $e->getMessage() . '), try ' . ($attempt + 1) . ' queued');
                 return;
             }
-            $noted = self::note_given_up($data, $qbe, $item, $itemkey, $e->getMessage());
+            $noted = self::note_given_up($data, $qbe, $item, $itemkey, $pendingid, $e->getMessage());
             \local_stackmathgame\external\api::log_event(
                 $profile,
                 (int)$data->quizid,
@@ -157,35 +164,52 @@ class retry_stash_grant extends \core\task\adhoc_task {
      * Mark an owed grant as given up - only if it is still owed (issue #24, L24a).
      *
      * Decided under the profile's lock on the row as it is then: the scene must still exist with
-     * this question, be solved, carry no ledger entry and still owe this grant. After a reset, a
-     * deletion, a remap or a grant paid by another copy of this task nothing is written - a note
-     * there would be a ghost record of a grant nobody owes.
+     * this question, be solved, carry no ledger entry and still owe this very grant: the note's
+     * identity must be the one this task was queued for. After a reset, a deletion, a remap, a
+     * grant paid by another copy of this task, or a new debt with a note of its own, nothing is
+     * written - a note there would be a ghost record of a grant this task does not stand for.
      *
      * @param \stdClass $data The task's data.
      * @param int $qbe The question.
      * @param int $item The block_stash item owed.
      * @param string $itemkey The local inventory key owed.
+     * @param string $pendingid The owed note this task was queued for; '' for an unbound task.
      * @param string $error The last error.
      * @return bool True when the note was written.
      */
-    private static function note_given_up(\stdClass $data, int $qbe, int $item, string $itemkey, string $error): bool {
+    private static function note_given_up(
+        \stdClass $data,
+        int $qbe,
+        int $item,
+        string $itemkey,
+        string $pendingid,
+        string $error
+    ): bool {
         $cmid = (int)$data->cmid;
         $slot = (int)$data->slot;
         $written = false;
+        // The layout is read inside the lock, not from what this request cached before it.
+        \local_stackmathgame\local\service\question_map_service::reset_request_cache($cmid);
         try {
             profile_service::modify_progress(
                 (int)$data->profileid,
-                static function (array $progress) use ($cmid, $slot, $qbe, $item, $itemkey, $error, &$written): ?array {
+                static function (array $progress) use ($cmid, $slot, $qbe, $item, $itemkey, $pendingid, $error, &$written): ?array {
                     $sceneslot = profile_service::current_scene_slot($cmid, $slot, $qbe);
                     $scene = $sceneslot === null ? null : (profile_service::scene_slots($progress, $cmid)[$sceneslot] ?? null);
                     if (
-                        !is_array($scene) || empty($scene['solved']) || ($qbe && (int)($scene['qbe'] ?? 0) !== $qbe)
+                        !is_array($scene) || profile_service::entry_status($scene) !== 'solved'
+                            || ($qbe && (int)($scene['qbe'] ?? 0) !== $qbe)
                             || !empty($scene['grants']['stash']) || empty($scene['pendinggrant'])
+                            || ($pendingid !== '' && (string)($scene['pendinggrant']['id'] ?? '') !== $pendingid)
                     ) {
                         return null;
                     }
-                    $key = profile_service::scene_storage_key($progress, $cmid, $sceneslot, $qbe);
+                    $key = profile_service::scene_entry_key($progress, $cmid, $sceneslot, $qbe);
+                    if ($key === null) {
+                        return null;
+                    }
                     $progress[profile_service::ACTIVITIES][(string)$cmid][profile_service::SLOTS][$key]['pendinggrant'] = [
+                        'id' => (string)($scene['pendinggrant']['id'] ?? ''),
                         'qbe' => $qbe,
                         'stashitemid' => $item,
                         'itemkey' => $itemkey,

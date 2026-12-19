@@ -28,7 +28,9 @@ namespace local_stackmathgame\local\service;
  * Resolves narrative text from a design's narrativejson for a given scene key.
  *
  * Canonical scene keys (defined as class constants) are the only slots that
- * GameDesigners should populate. Lehrende cannot edit narrativejson directly;
+ * GameDesigners should populate. A scene holds a line, a list of lines, or - for a design that
+ * speaks more than one language - a map of such by language code ({"en": [...], "de": [...]}),
+ * shown in the user's language with English as the fallback (issue #30). Lehrende cannot edit narrativejson directly;
  * the design_edit_form guards the field behind the managenarratives capability.
  *
  * Usage:
@@ -106,9 +108,10 @@ final class narrative_resolver {
      * Resolve narrative lines for a scene from a design record.
      *
      * Returns an array of non-empty strings. The value stored in narrativejson
-     * may be a string (returned as a single-element array) or an array of
-     * strings (filtered for empty values). Returns an empty array when the
-     * scene is not defined in the design.
+     * may be a string (returned as a single-element array), an array of
+     * strings (filtered for empty values) or a map of either by language (the
+     * user's language, else English, else the first given). Returns an empty
+     * array when the scene is not defined in the design.
      *
      * @param \stdClass|null $design The design record (must have narrativejson).
      * @param string         $scene  The scene key to resolve.
@@ -126,7 +129,71 @@ final class narrative_resolver {
         if ($raw === null) {
             return [];
         }
+        return self::lines_of($raw);
+    }
+
+    /**
+     * Whether a scene's value is given per language: {"en": [...], "de": [...]} (issue #30).
+     *
+     * @param mixed $raw The scene's stored value.
+     * @return bool True for a map keyed by language codes.
+     */
+    public static function is_localised($raw): bool {
+        if (!is_array($raw) || $raw === [] || array_is_list($raw)) {
+            return false;
+        }
+        foreach (array_keys($raw) as $key) {
+            if (!preg_match('/^[a-z]{2,3}(_[a-z0-9]+)*$/', (string)$key)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The language a localised scene is shown in: the user's language, then its parents (de_du,
+     * de), then English, then the first one the design has. Null for a scene not given per language.
+     *
+     * @param mixed $raw The scene's stored value.
+     * @param string|null $lang The language; the current one when null.
+     * @return string|null The language key used.
+     */
+    public static function language_of($raw, ?string $lang = null): ?string {
+        if (!self::is_localised($raw)) {
+            return null;
+        }
+        $lang = $lang ?? current_language();
+        $chain = [$lang];
+        for ($code = $lang; ($cut = strrpos($code, '_')) !== false;) {
+            $code = substr($code, 0, $cut);
+            $chain[] = $code;
+        }
+        $chain[] = 'en';
+        foreach ($chain as $code) {
+            if (array_key_exists($code, $raw)) {
+                return $code;
+            }
+        }
+        return (string)array_key_first($raw);
+    }
+
+    /**
+     * The lines of a scene's stored value: a string, a list, or a map by language (issue #30).
+     *
+     * @param mixed $raw The scene's stored value.
+     * @param string|null $lang The language; the current one when null.
+     * @return string[] Non-empty lines.
+     */
+    public static function lines_of($raw, ?string $lang = null): array {
+        $code = self::language_of($raw, $lang);
+        if ($code !== null) {
+            $raw = $raw[$code];
+        }
+        if ($raw === null || (is_array($raw) && !array_is_list($raw))) {
+            return [];
+        }
         $lines = is_array($raw) ? $raw : [$raw];
+        $lines = array_filter($lines, static fn($line): bool => is_scalar($line));
         return array_values(array_filter(
             array_map('strval', $lines),
             static function (string $line): bool {

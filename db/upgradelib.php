@@ -560,29 +560,43 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
  * Which question a scene entry was earned for cannot be read from its slot number: before the
  * entry was written the teacher may have replaced the question or reordered the quiz. The
  * 2026121500 step nevertheless gave every entry without "qbe" the question in its slot at upgrade
- * time. This step replaces that guess with evidence:
+ * time. This step replaces that guess with evidence of the very event that earned the entry:
  *
- * - Candidates are entries without qbe, and entries the 2026121500 step gave a qbe ("given" in its
- *   migration line) that were not written by a submission since (lastsubmitted before that step).
- * - Evidence is the player's own attempts at the activity: the question bank entries of the
- *   questions those attempts hold in that slot. One entry among them is proof. Several are proof
- *   only when the scene was solved and exactly one of them was answered right in some attempt.
+ * - Candidates are entries without qbe; entries the 2026121500 step gave a qbe ("given" in its
+ *   migration line) that were not written by a submission since; and entries an earlier run of
+ *   this step decided without time-bound evidence (its 2026121600 form) that were not written since.
+ * - The entry's time is when it was earned: solvedat for a solved entry, otherwise lastsubmitted.
+ *   An entry without either cannot be tied to an attempt ("notime").
+ * - Evidence is the player's own attempts at the activity, as they stood at that time (steps
+ *   created up to two minutes after it, for the request's own duration): which questions those
+ *   attempts held in that slot, which of them had been answered by then, and their unpenalised mark
+ *   then (answer_mark). A later attempt - also a later attempt with another question - is no
+ *   evidence for an earlier entry.
+ * - A solved entry is proven by exactly one question answered right by then ("nosolve" when none
+ *   was, "ambiguous" when several were). An entry not solved is proven by exactly one question
+ *   answered by then ("noattempt" when none, "later" when only later answers exist, "ambiguous").
+ * - Random slots are decided the same way; the question proven is kept, and it counts for the slot
+ *   only while the slot's pool holds it (profile_service::scene_keys()).
  * - Proven: the entry gets (or keeps, or is corrected to) that qbe; it then follows its question
  *   through any reorder, and drops out when the question is gone.
- * - Not proven (no attempt left, or the attempts held different questions): the entry leaves the
- *   active progress and is kept under progressjson.unattributed[cmid][slot] with its reason. It no
- *   longer counts for solves, rewards, quest stages or the HUD. Nothing is deleted.
- * - Random slots keep their slot identity, entries of activities that no longer exist are left as
- *   they are (nothing counts them), and score, XP and currencies are never changed.
+ * - Not proven: the entry leaves the active progress and is kept under
+ *   progressjson.unattributed[cmid][slot] with its reason. It no longer counts for solves, rewards,
+ *   quest stages or the HUD. Nothing is deleted; score, XP and currencies are never changed.
+ * - Entries of activities that no longer exist are left as they are (nothing counts them).
  *
- * Every profile touched gets one migration line listing each decision; a profile that has the line
- * is not looked at again, so a second run changes nothing.
+ * Every profile touched gets one migration line listing each decision, marked as time-bound
+ * ("evidence": "attempttime"); a profile whose last decision carries that mark is not looked at
+ * again, so a second run changes nothing.
  *
+ * @param int $version The upgrade step running this.
  * @return array Counts: attributed, confirmed, corrected, unattributed (entries), profiles (changed).
  */
-function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
-    global $DB;
+function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 2026121700): array {
+    global $CFG, $DB;
+    require_once($CFG->dirroot . '/question/engine/lib.php');
 
+    // A submission's steps are created within its request; the entry is written at its end.
+    $tolerance = 120;
     $report = ['attributed' => 0, 'confirmed' => 0, 'corrected' => 0, 'unattributed' => 0, 'profiles' => 0];
     $activities = [];
     $activity = static function (int $cmid) use ($DB, &$activities): ?array {
@@ -594,43 +608,44 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
                   WHERE cm.id = :cmid",
                 ['cmid' => $cmid]
             );
-            if (!$cm) {
-                $activities[$cmid] = null;
-            } else {
-                $slots = $DB->get_records_menu('quiz_slots', ['quizid' => $cm->instance], 'slot', 'slot, id');
-                $fixed = $DB->get_records_sql_menu(
-                    "SELECT qs.slot, qr.questionbankentryid
-                       FROM {quiz_slots} qs
-                       JOIN {question_references} qr ON qr.itemid = qs.id
-                            AND qr.component = 'mod_quiz' AND qr.questionarea = 'slot'
-                      WHERE qs.quizid = :quizid",
-                    ['quizid' => $cm->instance]
-                );
-                $activities[$cmid] = [
-                    'quizid' => (int)$cm->instance,
-                    'slots' => array_map('intval', array_keys($slots)),
-                    'fixed' => array_map('intval', $fixed),
-                ];
-            }
+            $activities[$cmid] = $cm ? ['quizid' => (int)$cm->instance] : null;
         }
         return $activities[$cmid];
     };
-    // The questions a player's attempts hold in one slot, with the best mark reached on each.
-    $evidence = static function (int $quizid, int $userid, int $slot) use ($DB): array {
-        $rows = $DB->get_records_sql(
-            "SELECT qa.id, qv.questionbankentryid AS qbe, MAX(qas.fraction) AS best
-               FROM {quiz_attempts} quiza
-               JOIN {question_attempts} qa ON qa.questionusageid = quiza.uniqueid AND qa.slot = :slot
-               JOIN {question_versions} qv ON qv.questionid = qa.questionid
-          LEFT JOIN {question_attempt_steps} qas ON qas.questionattemptid = qa.id
-              WHERE quiza.quiz = :quizid AND quiza.userid = :userid
-           GROUP BY qa.id, qv.questionbankentryid",
-            ['quizid' => $quizid, 'userid' => $userid, 'slot' => $slot]
-        );
-        $result = [];
-        foreach ($rows as $row) {
-            $qbe = (int)$row->qbe;
-            $result[$qbe] = max($result[$qbe] ?? 0.0, (float)($row->best ?? 0.0));
+    // What the player's attempts held in one slot and had reached by a time: qbe => [touched, mark].
+    $evidence = static function (int $quizid, int $userid, int $slot, int $until): array {
+        global $DB;
+        $result = ['before' => [], 'after' => false];
+        $attempts = $DB->get_records('quiz_attempts', ['quiz' => $quizid, 'userid' => $userid], 'attempt', 'id, uniqueid');
+        foreach ($attempts as $attempt) {
+            try {
+                $quba = question_engine::load_questions_usage_by_activity((int)$attempt->uniqueid);
+                $qa = $quba->get_question_attempt($slot);
+            } catch (\Throwable $e) {
+                // An attempt the question engine cannot read (a question type gone, a slot that
+                // attempt never had) is no evidence either way.
+                continue;
+            }
+            $qbe = (int)($qa->get_question(false)->questionbankentryid ?? 0);
+            if (!$qbe) {
+                continue;
+            }
+            $answeredbefore = false;
+            foreach ($qa->get_step_iterator() as $seq => $step) {
+                if ($seq === 0) {
+                    // The step that started the attempt: nothing was answered there.
+                    continue;
+                }
+                if ((int)$step->get_timecreated() <= $until) {
+                    $answeredbefore = true;
+                } else {
+                    $result['after'] = true;
+                }
+            }
+            if ($answeredbefore) {
+                $mark = (float)(\local_stackmathgame\local\service\answer_mark::raw_fraction($qa, $until) ?? 0.0);
+                $result['before'][$qbe] = max($result['before'][$qbe] ?? 0.0, $mark);
+            }
         }
         return $result;
     };
@@ -649,16 +664,29 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
             continue;
         }
         $migrations = (array)($progress['migrations'] ?? []);
-        if (in_array('attribute_scene_qbe', array_column($migrations, 'step'), true)) {
-            continue;
-        }
         $guessed = [];
+        $recheck = [];
+        $timebound = false;
         foreach ($migrations as $line) {
-            if (($line['step'] ?? '') === 'backfill_scene_qbe') {
+            $step = $line['step'] ?? '';
+            if ($step === 'backfill_scene_qbe') {
                 foreach ((array)($line['given'] ?? []) as $key) {
                     $guessed[(string)$key] = (int)($line['time'] ?? 0);
                 }
+            } else if ($step === 'attribute_scene_qbe') {
+                if (($line['evidence'] ?? '') === 'attempttime') {
+                    $timebound = true;
+                    continue;
+                }
+                foreach (['attributed', 'confirmed', 'corrected'] as $kind) {
+                    foreach (array_keys((array)($line[$kind] ?? [])) as $key) {
+                        $recheck[(string)$key] = (int)($line['time'] ?? 0);
+                    }
+                }
             }
+        }
+        if ($timebound) {
+            continue;
         }
         $decisions = ['attributed' => [], 'confirmed' => [], 'corrected' => [], 'unattributed' => []];
         foreach ($progress['activities'] as $cmid => $data) {
@@ -668,36 +696,37 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
             }
             foreach ((array)($data['slots'] ?? []) as $slot => $entry) {
                 $key = $cmid . ':' . $slot;
-                $isguess = isset($guessed[$key]) && is_array($entry)
-                    && (int)($entry['lastsubmitted'] ?? 0) < $guessed[$key];
+                $since = $guessed[$key] ?? ($recheck[$key] ?? null);
+                $isguess = $since !== null && is_array($entry) && (int)($entry['lastsubmitted'] ?? 0) < $since;
                 if (is_array($entry) && !empty($entry['qbe']) && !$isguess) {
                     continue;
                 }
-                if (in_array((int)$slot, $act['slots'], true) && !isset($act['fixed'][(int)$slot])) {
-                    // A random slot: its identity is the slot.
-                    continue;
-                }
-                $held = $evidence($act['quizid'], (int)$profile->userid, (int)$slot);
+                $kept = is_array($entry) ? $entry : ['state' => (string)$entry];
+                $solved = !empty($kept['solved']) || (string)($kept['state'] ?? '') === 'gradedright';
+                $time = (int)($solved && !empty($kept['solvedat']) ? $kept['solvedat'] : ($kept['lastsubmitted'] ?? 0));
                 $proven = 0;
                 $reason = '';
-                if (!$held) {
-                    $reason = 'noattempt';
-                } else if (count($held) === 1) {
-                    $proven = (int)array_key_first($held);
+                if ($time <= 0) {
+                    $reason = 'notime';
                 } else {
-                    $solved = is_array($entry) && !empty($entry['solved']);
-                    $right = array_keys(array_filter($held, static fn($best) => $best >= 0.999));
-                    if ($solved && count($right) === 1) {
-                        $proven = (int)$right[0];
-                    } else {
+                    $held = $evidence($act['quizid'], (int)$profile->userid, (int)$slot, $time + $tolerance);
+                    $candidates = $solved
+                        ? array_keys(array_filter($held['before'], static fn($mark) => $mark >= 0.999))
+                        : array_keys($held['before']);
+                    if (count($candidates) === 1) {
+                        $proven = (int)$candidates[0];
+                    } else if (count($candidates) > 1) {
                         $reason = 'ambiguous';
+                    } else if ($held['before']) {
+                        $reason = 'nosolve';
+                    } else {
+                        $reason = $held['after'] ? 'later' : 'noattempt';
                     }
                 }
                 if ($proven) {
-                    $entry = is_array($entry) ? $entry : ['state' => (string)$entry];
-                    $before = (int)($entry['qbe'] ?? 0);
-                    $entry['qbe'] = $proven;
-                    $progress['activities'][$cmid]['slots'][$slot] = $entry;
+                    $before = (int)($kept['qbe'] ?? 0);
+                    $kept['qbe'] = $proven;
+                    $progress['activities'][$cmid]['slots'][$slot] = $kept;
                     if (!$before) {
                         $decisions['attributed'][$key] = $proven;
                     } else if ($before === $proven) {
@@ -707,9 +736,8 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
                     }
                     continue;
                 }
-                $kept = is_array($entry) ? $entry : ['state' => (string)$entry];
-                if ($isguess) {
-                    // The guessed qbe is not evidence; it is kept for tracing only.
+                if ($isguess && !empty($kept['qbe'])) {
+                    // A qbe given without this evidence is no evidence; it is kept for tracing only.
                     $kept['guessedqbe'] = (int)$kept['qbe'];
                     unset($kept['qbe']);
                 }
@@ -724,7 +752,8 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
         }
         $progress['migrations'][] = [
             'step' => 'attribute_scene_qbe',
-            'version' => 2026121600,
+            'version' => $version,
+            'evidence' => 'attempttime',
             'time' => time(),
         ] + array_filter($decisions);
         $DB->set_field(
@@ -736,6 +765,94 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(): array {
         foreach ($decisions as $kind => $list) {
             $report[$kind] += count($list);
         }
+        $report['profiles']++;
+    }
+    $rs->close();
+    return $report;
+}
+
+/**
+ * Give scenes solved before acquisition numbers existed their number, once (issue #30).
+ *
+ * Since 2026121700 the server numbers first solves per profile under the profile's lock
+ * ("tameseq"); that number is the companions' identity and order. Older solved entries get numbers
+ * here, in the order they were solved: "solvedorder" (ms), else "solvedat", else "lastsubmitted".
+ * Where two entries share that time their real order was never recorded; they are numbered in
+ * storage order, and the migration line lists them as "ties", so the guess is visible. Entries
+ * that already have a number keep it; the profile's counter continues after the highest number.
+ * A profile with the migration line is not looked at again.
+ *
+ * @return array Counts: numbered (entries), ties (entries in a tie), profiles (changed).
+ */
+function local_stackmathgame_upgrade_number_tamed(): array {
+    global $DB;
+
+    $report = ['numbered' => 0, 'ties' => 0, 'profiles' => 0];
+    $like = $DB->sql_like('progressjson', ':needle');
+    $rs = $DB->get_recordset_select(
+        'local_stackmathgame_profile',
+        $like,
+        ['needle' => '%"activities"%'],
+        'id',
+        'id, progressjson'
+    );
+    foreach ($rs as $profile) {
+        $progress = json_decode((string)$profile->progressjson, true);
+        if (!is_array($progress) || empty($progress['activities']) || !is_array($progress['activities'])) {
+            continue;
+        }
+        if (in_array('number_tamed', array_column((array)($progress['migrations'] ?? []), 'step'), true)) {
+            continue;
+        }
+        $highest = (int)($progress['tameseq'] ?? 0);
+        $open = [];
+        foreach ($progress['activities'] as $cmid => $data) {
+            foreach ((array)($data['slots'] ?? []) as $slot => $entry) {
+                if (!is_array($entry) || \local_stackmathgame\local\service\profile_service::entry_status($entry) !== 'solved') {
+                    continue;
+                }
+                if (!empty($entry['tameseq'])) {
+                    $highest = max($highest, (int)$entry['tameseq']);
+                    continue;
+                }
+                $time = (int)($entry['solvedorder'] ?? 0)
+                    ?: ((int)($entry['solvedat'] ?? 0) ?: (int)($entry['lastsubmitted'] ?? 0)) * 1000;
+                $open[] = ['cmid' => (string)$cmid, 'slot' => (string)$slot, 'time' => $time];
+            }
+        }
+        if (!$open) {
+            continue;
+        }
+        // Stable: equal times keep storage order.
+        usort($open, static fn(array $a, array $b): int => $a['time'] <=> $b['time']);
+        $times = array_count_values(array_map(static fn(array $o): string => (string)$o['time'], $open));
+        $numbered = [];
+        $ties = [];
+        foreach ($open as $item) {
+            $highest++;
+            $progress['activities'][$item['cmid']]['slots'][$item['slot']]['tameseq'] = $highest;
+            $key = $item['cmid'] . ':' . $item['slot'];
+            $numbered[$key] = $highest;
+            if ($times[(string)$item['time']] > 1) {
+                $ties[] = $key;
+            }
+        }
+        $progress['tameseq'] = $highest;
+        $progress['migrations'][] = array_filter([
+            'step' => 'number_tamed',
+            'version' => 2026121700,
+            'time' => time(),
+            'numbered' => $numbered,
+            'ties' => $ties,
+        ]);
+        $DB->set_field(
+            'local_stackmathgame_profile',
+            'progressjson',
+            json_encode($progress, JSON_UNESCAPED_UNICODE),
+            ['id' => $profile->id]
+        );
+        $report['numbered'] += count($numbered);
+        $report['ties'] += count($ties);
         $report['profiles']++;
     }
     $rs->close();

@@ -160,6 +160,19 @@ final class flow_service {
                 $errors[] = get_string('flow_err_stashitem', 'local_stackmathgame', $itemid);
             }
         }
+        if (!$errors) {
+            // A card that would make a group unplayable is not stored (issue #9): a group of question
+            // types the game does not support in groups, a branch to a variant the player may not
+            // get, a node across levels. Refused are the conflicts this card is responsible for -
+            // its own group or its own branch - also when they existed before: a card stays
+            // unsaved until it is playable. Conflicts of other cards do not block saving this one,
+            // and saving a fix (back to scenes, another target) always goes through.
+            foreach (page_group_resolver::conflicts($cmid, [$slotnumber => $normalised]) as $conflict) {
+                if ($conflict['blocking'] && (int)($conflict['owner'] ?? 0) === $slotnumber) {
+                    $errors[] = $conflict['message'];
+                }
+            }
+        }
         if ($errors) {
             return $errors;
         }

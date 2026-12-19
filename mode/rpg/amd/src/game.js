@@ -255,8 +255,8 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             // the stepped animation walks across it; reduced motion keeps the first frame.
             '@keyframes smg-sprite-strip{from{background-position-x:0%}to{background-position-x:100%}}',
             '.smg-rpg-machine,.smg-rpg-companion{background-repeat:no-repeat;}',
-            // Behind the hero, side by side, each a tenth of the stage wide: seven still fit
-            // before the middle of the stage, where the hero stands after a solve.
+            // Behind the hero, side by side in the left half of the stage, before the middle where
+            // the hero stands after a solve. fitCompanion() sizes them so the limit always fits.
             '.smg-rpg-companions{position:absolute;left:1%;bottom:20%;display:flex;gap:.5%;align-items:flex-end;',
             'width:50%;height:16%;z-index:2;pointer-events:none;}',
             '.smg-rpg-companions .smg-rpg-sprite{position:relative;flex:0 0 auto;height:100%;}',
@@ -980,6 +980,27 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
     }
 
     /**
+     * Size a companion so that the design's limit of them always fits in the row (issue #30).
+     *
+     * The row is half the stage wide and 16 % of it high; the stage keeps 3:2, so the row's height
+     * is 21.33 % of its width. A companion is as high as the row unless the limit of them, side by
+     * side, would be wider than the row: wide machines at a limit of 7 then all shrink alike, in
+     * their own proportions, instead of running off the stage. Sized by the limit, not by how many
+     * are tamed yet, so a companion does not change size when the next one joins.
+     *
+     * @param {Element} friend The companion's sprite window.
+     * @param {number} limit The design's companion limit.
+     * @returns {void}
+     */
+    function fitCompanion(friend, limit) {
+        var n = Math.max(1, Number(limit) || 1);
+        var aspect = parseFloat(friend.style.aspectRatio) || 1;
+        var share = ((100 - (n - 1) * 0.5) / n).toFixed(3);
+        friend.style.height = 'auto';
+        friend.style.width = 'min(' + (21.333 * aspect).toFixed(3) + '%, ' + share + '%)';
+    }
+
+    /**
      * Draw the companions that follow the hero: the last n tamed encounters (issue #30).
      *
      * @param {Element} stage The stage.
@@ -1005,6 +1026,7 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
                 friend.setAttribute('data-smg-encounter', encounter.encounter);
             }
             drawSequence(friend, encounter.machine.sequences.companion, assets, 'companion');
+            fitCompanion(friend, decided.limit);
             row.appendChild(friend);
         });
         stage.setAttribute('data-smg-tamed', String(decided.count));

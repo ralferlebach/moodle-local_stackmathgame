@@ -128,7 +128,7 @@ final class scene_attribution_test extends game_quiz_testcase {
     /**
      * Run both identity steps as an upgrade from 2026090258 would.
      *
-     * @return array The 2026121600 step's report.
+     * @return array The attribution step's report.
      */
     private function upgrade(): array {
         local_stackmathgame_upgrade_backfill_scene_qbe();
@@ -154,6 +154,46 @@ final class scene_attribution_test extends game_quiz_testcase {
             local_stackmathgame_upgrade_attribute_scene_qbe(),
             'A second run changed something.'
         );
+    }
+
+    /**
+     * The upgrade leaves the decision to an adhoc task (caches are off during an upgrade, and the
+     * question engine cannot load the attempts then); the task decides and numbers, once.
+     *
+     * @covers \local_stackmathgame\task\attribute_scenes
+     */
+    public function test_the_decision_runs_as_a_task_after_the_upgrade(): void {
+        $layout = $this->layout();
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $this->make_legacy([2]);
+        // Solved before acquisition numbers existed.
+        global $DB;
+        $profile = $this->profile();
+        $progress = json_decode((string)$profile->progressjson, true);
+        unset($progress['tameseq'], $progress['activities'][(string)$this->fixturecmid]['slots']['2']['tameseq']);
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+        local_stackmathgame_upgrade_backfill_scene_qbe();
+
+        \local_stackmathgame\task\attribute_scenes::queue(2026121700);
+        \local_stackmathgame\task\attribute_scenes::queue(2026121700);
+        $this->assertCount(1, \core\task\manager::get_adhoc_tasks(\local_stackmathgame\task\attribute_scenes::class));
+        ob_start();
+        $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
+        $output = ob_get_clean();
+        $this->assertStringContainsString('1 confirmed', $output);
+        $this->assertStringContainsString('1 scenes numbered', $output);
+        [$slots] = $this->stored();
+        $this->assertSame($layout[2], (int)$slots[2]['qbe']);
+        $this->assertSame(1, (int)$slots[2]['tameseq']);
+        $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
+
+        // Once more: nothing changes.
+        \local_stackmathgame\task\attribute_scenes::queue(2026121700);
+        ob_start();
+        $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
+        $output = ob_get_clean();
+        $this->assertStringContainsString('0 attributed, 0 confirmed, 0 corrected, 0 kept apart', $output);
+        $this->assertStringContainsString('0 scenes numbered', $output);
     }
 
     /**
@@ -259,6 +299,105 @@ final class scene_attribution_test extends game_quiz_testcase {
     }
 
     /**
+     * Set fields of a stored entry directly (times, solve), as older data carries them.
+     *
+     * @param int $key Storage key.
+     * @param array $fields Fields to set; null removes one.
+     */
+    private function set_entry(int $key, array $fields): void {
+        global $DB;
+        $profile = $this->profile();
+        $progress = json_decode((string)$profile->progressjson, true);
+        foreach ($fields as $name => $value) {
+            if ($value === null) {
+                unset($progress['activities'][(string)$this->fixturecmid]['slots'][(string)$key][$name]);
+            } else {
+                $progress['activities'][(string)$this->fixturecmid]['slots'][(string)$key][$name] = $value;
+            }
+        }
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+    }
+
+    /**
+     * A later attempt is no evidence for an earlier entry (re-audit #22): the attempt that earned
+     * the entry is gone, a later one with another question solved the slot - the later question is
+     * not credited, the entry is kept apart as "later".
+     */
+    public function test_a_later_attempt_with_another_question_is_no_evidence(): void {
+        global $DB;
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $b = $this->replace(2);
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        // The entry as it was earned before the second attempt, without question.
+        $this->set_entry(2, ['qbe' => null, 'solvedat' => time() - 3600, 'lastsubmitted' => time() - 3600]);
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        [$slots, $apart] = $this->stored();
+        $this->assertArrayNotHasKey(2, $slots);
+        $this->assertSame('later', $apart[2]['reason']);
+        $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid), "B ($b) was credited.");
+    }
+
+    /**
+     * A solved entry needs a right answer by its time: attempts that only answered wrong prove no
+     * solve (re-audit #22).
+     */
+    public function test_only_wrong_answers_prove_no_solve(): void {
+        global $DB;
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1);
+        $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $this->answer_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1, 'cat');
+        $this->set_entry(1, ['qbe' => null, 'solved' => 1, 'fraction' => 1.0, 'solvedat' => time() + 30]);
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        $this->assertSame('nosolve', $this->stored()[1][1]['reason']);
+        $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid));
+    }
+
+    /**
+     * An entry without any time cannot be tied to an attempt: kept apart, not guessed.
+     */
+    public function test_an_entry_without_a_time_is_kept_apart(): void {
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 3);
+        $this->set_entry(3, ['qbe' => null, 'solvedat' => null, 'solvedorder' => null, 'lastsubmitted' => null]);
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        $this->assertSame('notime', $this->stored()[1][3]['reason']);
+    }
+
+    /**
+     * A decision of the 2026121600 form (any attempt, no time) is checked again by the 2026121700
+     * step: proven by the attempt that earned it, it is confirmed; a second run changes nothing.
+     */
+    public function test_the_earlier_decisions_are_checked_again_once(): void {
+        global $DB;
+        $layout = $this->layout();
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1);
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $profile = $this->profile();
+        $progress = json_decode((string)$profile->progressjson, true);
+        $cmid = (string)$this->fixturecmid;
+        // The 2026121600 form decided both; slot 2's attempt is gone since.
+        $progress['migrations'][] = ['step' => 'attribute_scene_qbe', 'version' => 2026121600, 'time' => time() + 10,
+            'confirmed' => [$cmid . ':1' => $layout[1], $cmid . ':2' => $layout[2]]];
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+        $DB->delete_records_select('quiz_attempts', 'quiz = ? AND userid = ? AND attempt = ?', [
+            $this->fixturequizid, $this->student->id, $this->number,
+        ]);
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe(2026121700);
+        $this->assertSame(1, $report['confirmed'], json_encode($report));
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        [$slots, $apart] = $this->stored();
+        $this->assertSame($layout[1], (int)$slots[1]['qbe']);
+        $this->assertSame('noattempt', $apart[2]['reason']);
+        $this->assertSame(0, local_stackmathgame_upgrade_attribute_scene_qbe(2026121700)['profiles'], 'Not idempotent.');
+    }
+
+    /**
      * A new version of a question is the same scene: solved stays solved and pays nothing again.
      */
     public function test_a_new_version_of_the_question_is_the_same_scene(): void {
@@ -300,24 +439,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         /** @var \core_question_generator $generator */
         $generator = $this->getDataGenerator()->get_plugin_generator('core_question');
         $other = $generator->create_question_category();
-        $slotid = $DB->get_field('quiz_slots', 'id', ['quizid' => $this->fixturequizid, 'slot' => 1]);
-        $reference = $DB->get_record(
-            'question_references',
-            ['itemid' => $slotid, 'component' => 'mod_quiz', 'questionarea' => 'slot']
-        );
-        $DB->delete_records('question_references', ['id' => $reference->id]);
-        $setref = (object)[
-            'usingcontextid' => $reference->usingcontextid,
-            'component' => 'mod_quiz',
-            'questionarea' => 'slot',
-            'itemid' => $slotid,
-            'questionscontextid' => \context_course::instance((int)$this->fixturecourse->id)->id,
-            'filtercondition' => json_encode(['filter' => ['category' => [
-                'jointype' => 1, 'values' => [(int)$other->id], 'filteroptions' => ['includesubcategories' => false],
-            ]]]),
-        ];
-        $setref->id = $DB->insert_record('question_set_references', $setref);
-        $this->new_request();
+        $setrefid = $this->make_slot_random(1, (int)$other->id);
 
         // The old attempt's fixed question is not in the pool: nothing is written for it.
         $outside = $this->solve_slot($this->student, $attempt, 1);
@@ -326,10 +448,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid));
 
         // The pool now holds the question's category: it is a draw of this slot.
-        $DB->set_field('question_set_references', 'filtercondition', json_encode(['filter' => ['category' => [
-            'jointype' => 1, 'values' => [$heldcategory], 'filteroptions' => ['includesubcategories' => false],
-        ]]]), ['id' => $setref->id]);
-        $this->new_request();
+        $this->set_random_pool($setrefid, $heldcategory);
         $this->assertTrue(\local_stackmathgame\local\service\question_map_service::random_slot_draws(
             $this->fixturecmid,
             1,

@@ -54,6 +54,24 @@ abstract class game_quiz_testcase extends advanced_testcase {
     protected int $fixturestackslot = 0;
 
     /**
+     * The fixtures' shortanswer questions stand in for STACK in page groups, too (issue #9): the
+     * group logic under test does not depend on the type, and STACK answers would need the CAS.
+     * Tests of the type rule itself clear it again.
+     */
+    protected function setUp(): void {
+        parent::setUp();
+        \local_stackmathgame\local\service\page_group_resolver::$testgroupqtypes = ['shortanswer'];
+    }
+
+    /**
+     * Back to the production rule.
+     */
+    protected function tearDown(): void {
+        \local_stackmathgame\local\service\page_group_resolver::$testgroupqtypes = [];
+        parent::tearDown();
+    }
+
+    /**
      * Start an attempt of the fixture quiz as a user, with immediate feedback.
      *
      * @param \stdClass $user The user.
@@ -315,5 +333,47 @@ abstract class game_quiz_testcase extends advanced_testcase {
         $this->getDataGenerator()->enrol_user($student->id, $this->fixturecourse->id, 'student');
         $this->setUser($student);
         return $student;
+    }
+    /**
+     * Turn a fixed slot of the fixture quiz into a random slot drawing from one category.
+     *
+     * @param int $slot The slot.
+     * @param int $categoryid The pool's question category.
+     * @return int The question set reference id.
+     */
+    protected function make_slot_random(int $slot, int $categoryid): int {
+        global $DB;
+        $slotid = $DB->get_field('quiz_slots', 'id', ['quizid' => $this->fixturequizid, 'slot' => $slot]);
+        $reference = $DB->get_record(
+            'question_references',
+            ['itemid' => $slotid, 'component' => 'mod_quiz', 'questionarea' => 'slot']
+        );
+        $DB->delete_records('question_references', ['id' => $reference->id]);
+        $setrefid = $DB->insert_record('question_set_references', (object)[
+            'usingcontextid' => $reference->usingcontextid,
+            'component' => 'mod_quiz',
+            'questionarea' => 'slot',
+            'itemid' => $slotid,
+            'questionscontextid' => \context_course::instance((int)$this->fixturecourse->id)->id,
+            'filtercondition' => '{}',
+        ]);
+        $this->set_random_pool($setrefid, $categoryid);
+        return $setrefid;
+    }
+
+    /**
+     * Point a random slot's pool at another category.
+     *
+     * @param int $setrefid The question set reference id.
+     * @param int $categoryid The pool's question category.
+     * @return void
+     */
+    protected function set_random_pool(int $setrefid, int $categoryid): void {
+        global $DB;
+        $DB->set_field('question_set_references', 'filtercondition', json_encode(['filter' => ['category' => [
+            'jointype' => 1, 'values' => [$categoryid], 'filteroptions' => ['includesubcategories' => false],
+        ]]]), ['id' => $setrefid]);
+        \local_stackmathgame\local\service\question_map_service::reset_request_cache($this->fixturecmid);
+        $this->new_request();
     }
 }

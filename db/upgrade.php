@@ -288,19 +288,22 @@ function xmldb_local_stackmathgame_upgrade(int $oldversion): bool {
 
     if ($oldversion < 2026121600) {
         // The 2026121500 step gave entries without a question identity the question in their slot
-        // at upgrade time - a guess (issue #22, AK04). This one gives them the question the
-        // player's attempts prove, and keeps unproven ones apart as unattributed. See the helper.
-        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
-        mtrace(sprintf(
-            'local_stackmathgame: scene identity from attempts - %d attributed, %d confirmed, %d corrected, '
-                . '%d kept apart as unattributed, in %d profiles',
-            $report['attributed'],
-            $report['confirmed'],
-            $report['corrected'],
-            $report['unattributed'],
-            $report['profiles']
-        ));
+        // at upgrade time - a guess (issue #22, AK04). Which question the player's attempts prove
+        // is decided by the 2026121700 task below; nothing is done here any more.
         upgrade_plugin_savepoint(true, 2026121600, 'local', 'stackmathgame');
+    }
+
+    if ($oldversion < 2026121700) {
+        // Each scene without a question of its own, each earlier guess and each earlier decision
+        // without evidence from the attempt time is decided again against the player's attempts as
+        // they stood when the scene was earned; random slots included; unproven entries are kept
+        // apart as unattributed (issue #22, re-audit 16.12.2026). Then scenes solved before this
+        // version get their acquisition number (issue #30). Both run as an adhoc task, not here:
+        // the decision reads attempts through the question engine, which fails with the caches an
+        // upgrade disables. See \local_stackmathgame\task\attribute_scenes.
+        \local_stackmathgame\task\attribute_scenes::queue(2026121700);
+        mtrace('local_stackmathgame: scene identity and acquisition numbers queued as an adhoc task (next cron run)');
+        upgrade_plugin_savepoint(true, 2026121700, 'local', 'stackmathgame');
     }
 
     return true;

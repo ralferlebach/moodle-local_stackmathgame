@@ -31,7 +31,12 @@ module.exports = defineConfig({
   testIgnore: ['e2e/**', 'node_modules/**'],
   timeout: 60000,
   expect: { timeout: 10000 },
-  retries: process.env.CI ? 1 : 0,
+  // No retry (issue #18): a test that passes only on its second run is not passing, and a retry
+  // hid the attempt-start race between two workers playing as the same student.
+  retries: 0,
+  // One worker per seeded student (seed.php, SMG_STUDENT_WORKERS): helpers.studentAccount() gives
+  // each worker its own, so no two workers ever start the same attempt.
+  workers: Math.max(1, parseInt(process.env.SMG_STUDENT_WORKERS || '1', 10)),
   use: {
     baseURL: process.env.SMG_BASE_URL || 'http://localhost:8000',
     headless: true,

@@ -58,6 +58,9 @@ if ($options['help']) {
 /** Seconds B is given while A holds its point. */
 const RACE_HOLD = 4;
 
+// The fixtures use shortanswer questions in place of STACK, also in page groups (issue #9).
+\local_stackmathgame\local\service\page_group_resolver::$testgroupqtypes = ['shortanswer'];
+
 $generator = new testing_data_generator();
 $failures = 0;
 $checks = 0;
@@ -567,6 +570,111 @@ $scenarios['node_two_variants'] = static function (): void {
     race_check($r['a']['ok'] && $r['b']['ok'], 'both answers completed ' . json_encode([$r['a'], $r['b']]));
     race_check($r['bwaited'], 'the second variant waited for the node lock');
     race_check((int)$profile->xp === 12 && (int)$profile->score === 20, 'pick 2: two positions paid, each once');
+    race_cleanup($f);
+};
+
+// L22c: an answer has read the profile and resolved its scene; before it takes the profile lock the
+// player's data is deleted. Under the lock it finds no profile under the ID it locked: nothing is
+// written, no new profile is made, and the lock it releases is the one it took.
+$scenarios['submit_vs_profile_delete'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $first = race_attempt($f, 1);
+    race_answer($f, $first, 1, 'frog');
+    $attempt = race_attempt($f, 2);
+    $r = race_interleave(
+        ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 2, 'answer' => 'frog'],
+        'submit_before_profile_lock',
+        ['action' => 'privacy', 'userid' => $f['student']->id]
+    );
+    race_check($r['a']['ok'] && $r['b']['ok'], 'answer and deletion completed ' . race_errors($r));
+    race_check(empty($r['a']['processed']), 'the answer was not counted for a deleted profile');
+    race_check(
+        !$DB->record_exists('local_stackmathgame_profile', ['userid' => $f['student']->id]),
+        'no profile written or created after the deletion'
+    );
+    // The lock was released: the next answer is processed at once.
+    $next = race_attempt($f, 3);
+    $after = race_start(['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $next,
+        'slot' => 3, 'answer' => 'frog']);
+    $done = race_wait($after);
+    race_check(!empty($done['processed']), 'the next answer is processed (no lock left behind) ' . json_encode($done));
+    race_cleanup($f);
+};
+
+// L22c: the teacher moves the activity to another campaign label between the answer's read and its
+// profile lock. The profile locked is no longer this activity's: nothing is written to either.
+$scenarios['submit_vs_label_change'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $first = race_attempt($f, 1);
+    race_answer($f, $first, 1, 'frog');
+    [$profile] = race_state($f);
+    $attempt = race_attempt($f, 2);
+    $r = race_interleave(
+        ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 2, 'answer' => 'frog'],
+        'submit_before_profile_lock',
+        ['action' => 'relabel', 'cmid' => $f['cmid']]
+    );
+    race_check($r['a']['ok'] && $r['b']['ok'], 'answer and label change completed ' . race_errors($r));
+    race_check(empty($r['a']['processed']), 'the answer was not counted under the old label');
+    $old = $DB->get_record('local_stackmathgame_profile', ['id' => $profile->id]);
+    race_check(
+        $old->progressjson === $profile->progressjson && (int)$old->xp === (int)$profile->xp,
+        'the old label\'s profile is unchanged'
+    );
+    race_check(
+        $DB->count_records('local_stackmathgame_profile', ['userid' => $f['student']->id]) === 1,
+        'no profile of the new label written under the old lock'
+    );
+    race_cleanup($f);
+};
+
+// L24c: a grant has failed and is about to be noted as owed; before the note takes the profile lock
+// the teacher resets the progress. Decided again under the lock, nothing is owed: no note, no task.
+$scenarios['pending_vs_reset'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $itemid = race_stash_item($f, [1]);
+    $attempt = race_attempt($f, 1);
+    $r = race_interleave(
+        ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 1, 'answer' => 'frog',
+            'faultledger' => true],
+        'pending_before_profile_lock',
+        ['action' => 'reset', 'cmids' => [$f['cmid']]]
+    );
+    [$profile, , $progress] = race_state($f);
+    race_check($r['a']['ok'] && $r['b']['ok'], 'answer and reset completed ' . race_errors($r));
+    race_check(profile_service::node_slots($progress, $f['cmid']) === [], 'no owed note after the reset');
+    race_check(!$DB->record_exists_select(
+        'task_adhoc',
+        $DB->sql_like('customdata', ':p'),
+        ['p' => '%"profileid":' . (int)$profile->id . ',%']
+    ), 'no retry task for a debt that is gone');
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 0, 'nothing paid');
+    race_cleanup($f);
+};
+
+// L24c: as above, the player's data is deleted instead: no note on a profile that is gone, no task.
+$scenarios['pending_vs_delete'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    race_stash_item($f, [1]);
+    $attempt = race_attempt($f, 1);
+    [$profile] = race_state($f);
+    $r = race_interleave(
+        ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 1, 'answer' => 'frog',
+            'faultledger' => true],
+        'pending_before_profile_lock',
+        ['action' => 'privacy', 'userid' => $f['student']->id]
+    );
+    race_check($r['a']['ok'] && $r['b']['ok'], 'answer and deletion completed ' . race_errors($r));
+    race_check(!$DB->record_exists('local_stackmathgame_profile', ['userid' => $f['student']->id]), 'no profile written');
+    race_check(!$DB->record_exists_select(
+        'task_adhoc',
+        $DB->sql_like('customdata', ':p'),
+        ['p' => '%"profileid":' . (int)$profile->id . ',%']
+    ), 'no retry task for a deleted profile');
     race_cleanup($f);
 };
 

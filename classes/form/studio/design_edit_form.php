@@ -201,19 +201,21 @@ class design_edit_form extends \moodleform {
      * Turn a stored design into flat form values.
      *
      * @param \stdClass $design The design record.
+     * @param string|null $lang The editor's language for scenes given per language; the current one when null.
      * @return array Form values, including the JSON baselines.
      */
-    public static function design_to_form(\stdClass $design): array {
+    public static function design_to_form(\stdClass $design, ?string $lang = null): array {
         $values = (array)$design;
 
         $narrative = json_decode((string)($design->narrativejson ?? '{}'), true) ?: [];
         foreach (narrative_resolver::canonical_scenes() as $scene) {
-            $lines = $narrative[$scene] ?? [];
             // One line per narrative entry: the schema stores a list, and a textarea is the
-            // shortest honest editor for a list of short strings.
-            $values['narrative_' . $scene] = is_array($lines)
-                ? implode("\n", array_map('strval', $lines))
-                : (string)$lines;
+            // shortest honest editor for a list of short strings. A scene given per language
+            // shows the lines of the editor's language (issue #30).
+            $values['narrative_' . $scene] = implode(
+                "\n",
+                narrative_resolver::lines_of($narrative[$scene] ?? [], $lang)
+            );
         }
 
         $ui = json_decode((string)($design->uijson ?? '{}'), true) ?: [];
@@ -240,9 +242,11 @@ class design_edit_form extends \moodleform {
      * merged rather than dropped.
      *
      * @param \stdClass $data Submitted form data.
+     * @param string|null $lang The editor's language for scenes given per language; the current one when null.
      * @return array Map of column name to JSON string.
      */
-    public static function form_to_design(\stdClass $data): array {
+    public static function form_to_design(\stdClass $data, ?string $lang = null): array {
+        $lang = $lang ?? current_language();
         $result = [];
 
         foreach (['narrativejson', 'uijson', 'mechanicsjson'] as $field) {
@@ -261,7 +265,22 @@ class design_edit_form extends \moodleform {
                     'trim',
                     preg_split('/\r\n|\r|\n/', $raw)
                 ), static fn(string $line): bool => $line !== ''));
-                if ($lines) {
+                $stored = $narrative[$scene] ?? null;
+                if (narrative_resolver::is_localised($stored)) {
+                    // Per language: only the editor's language is written, and only when its lines
+                    // were changed - a fallback shown unchanged is not copied into a new language,
+                    // and the other languages are kept (issue #30).
+                    if ($lines === narrative_resolver::lines_of($stored, $lang)) {
+                        continue;
+                    }
+                    $stored[$lang] = $lines;
+                    $stored = array_filter($stored, static fn($value): bool => $value !== [] && $value !== '');
+                    if ($stored) {
+                        $narrative[$scene] = $stored;
+                    } else {
+                        unset($narrative[$scene]);
+                    }
+                } else if ($lines) {
                     $narrative[$scene] = $lines;
                 } else {
                     unset($narrative[$scene]);

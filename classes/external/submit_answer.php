@@ -61,7 +61,7 @@ class submit_answer extends \core_external\external_api {
      * @return array The submission result.
      */
     public static function execute(int $attemptid, int $slot, array $answers): array {
-        global $CFG, $USER;
+        global $CFG, $DB, $USER;
 
         require_once($CFG->dirroot . '/mod/quiz/locallib.php');
 
@@ -218,9 +218,16 @@ class submit_answer extends \core_external\external_api {
         // grant -> item -> profile themselves (issue #24).
         $ps = \local_stackmathgame\local\service\profile_service::class;
         $profilelocked = false;
+        // The profile the locks were taken for. Its ID is fixed here and is the one released at the
+        // end, whatever is read later: a reset, a deletion or a changed label can make the profile
+        // of this quiz another row meanwhile, and the request must neither write that row under a
+        // lock it does not hold nor release a lock it never took (issue #22, L22c).
+        $lockedprofileid = (int)$profile->id;
+        $profilegone = false;
         if ($processed && $sceneslot !== null) {
             try {
-                $ps::lock_profile((int)$profile->id);
+                \local_stackmathgame\local\testing\race_barrier::reach('submit_before_profile_lock');
+                $ps::lock_profile($lockedprofileid);
                 $profilelocked = true;
             } catch (\moodle_exception $busy) {
                 $processed = false;
@@ -243,8 +250,26 @@ class submit_answer extends \core_external\external_api {
         if ($processed && $sceneslot !== null) {
             try {
                 // Re-read inside the locks. The value fetched before them may already be stale,
-                // and acting on it is the whole bug.
-                $profile = $ps::get_or_create_for_quiz((int)$USER->id, $quizid);
+                // and acting on it is the whole bug. Read by the locked ID, never created anew, and
+                // checked to be still this player's profile for this quiz's label; the scene and its
+                // node are resolved again from the quiz as it is now and must still be the ones the
+                // scene lock was taken for. Otherwise nothing is written: the answer is saved in the
+                // attempt either way, and the next submission starts from the new state.
+                \local_stackmathgame\local\service\question_map_service::reset_request_cache((int)$cm->id);
+                $locked = $DB->get_record('local_stackmathgame_profile', ['id' => $lockedprofileid]);
+                $labelnow = (int)$DB->get_field('local_stackmathgame', 'labelid', ['cmid' => (int)$cm->id]);
+                $scenenow = $ps::current_scene_slot((int)$cm->id, $slot, $qbe);
+                $groupnow = $scenenow === null ? null
+                    : \local_stackmathgame\local\service\page_group_resolver::alternatives_group((int)$cm->id, $scenenow);
+                $keynow = $groupnow ? '_node' . sha1(implode(',', $groupnow['identity']))
+                    : ($qbe ? '_q' . $qbe : '_slot' . ($scenenow ?? $slot));
+                if (
+                    !$locked || (int)$locked->userid !== (int)$USER->id || (int)$locked->labelid !== $labelnow
+                        || $scenenow !== $sceneslot || $keynow !== $lockkey
+                ) {
+                    throw new \local_stackmathgame\local\service\stale_submit_exception();
+                }
+                $profile = $locked;
                 $progress = $ps::decode_json_field($profile->progressjson ?? '{}');
                 // Only the entry earned for the question now in this slot counts (issue #22).
                 $slots = $ps::scene_slots($progress, (int)$cm->id);
@@ -315,6 +340,7 @@ class submit_answer extends \core_external\external_api {
                     // What this variant has been paid, for the node's later submissions (issue #9).
                     $slotpayload['paid'] = $paid;
                 }
+                $tameseq = null;
                 if ($cannext && !$wassolved) {
                     // When the scene was solved, for the order companions join the hero in
                     // (issue #30): set once, on the scene's first solve, and never moved by repeats -
@@ -323,6 +349,11 @@ class submit_answer extends \core_external\external_api {
                     // the encounter with its question and does not change what it was.
                     $slotpayload['solvedat'] = time();
                     $slotpayload['solvedorder'] = (int)round(microtime(true) * 1000);
+                    // The acquisition order itself, not a clock reading: one counter per profile,
+                    // taken and written under the profile's lock, so no two first solves share a
+                    // number and none is inferred later from a slot or a timestamp (issue #30).
+                    $tameseq = (int)($progress['tameseq'] ?? 0) + 1;
+                    $slotpayload['tameseq'] = $tameseq;
                     $mechanics = \local_stackmathgame\local\service\companion_service::mechanics_for((int)$cm->id);
                     if ($mechanics) {
                         $slotpayload['machine'] = (string)\local_stackmathgame\local\service\companion_service::machine_for_slot(
@@ -368,8 +399,9 @@ class submit_answer extends \core_external\external_api {
                 $scenewrites[$slotkey] = $slotpayload;
                 \local_stackmathgame\local\testing\race_barrier::reach('submit_before_write');
                 $profile = $ps::apply_progress_holding_lock(
-                    (int)$profile->id,
+                    $lockedprofileid,
                     [
+                        'progress'   => $tameseq !== null ? ['tameseq' => $tameseq] : [],
                         'quizid'     => $quizid,
                         'designid'   => (int)$config->designid,
                         'scoredelta' => $scoredelta,
@@ -384,7 +416,7 @@ class submit_answer extends \core_external\external_api {
                 );
 
                 // The scene is written and committed; the bridges take their own locks.
-                $ps::unlock_profile((int)$profile->id);
+                $ps::unlock_profile($lockedprofileid);
                 $profilelocked = false;
                 try {
                     \local_stackmathgame\local\integration\bridge_dispatcher::on_answer_result(
@@ -413,12 +445,25 @@ class submit_answer extends \core_external\external_api {
                         DEBUG_DEVELOPER
                     );
                 }
+            } catch (\local_stackmathgame\local\service\stale_submit_exception $changed) {
+                // Nothing written: the scene, the node or the profile changed under this request.
+                $processed = false;
+                $cannext = false;
+                $scoredelta = 0;
+                $xpdelta = 0;
+                $message = get_string('submitanswerchanged', 'local_stackmathgame');
+                $failurereason = 'changed while waiting for the locks';
+                $current = $DB->get_record('local_stackmathgame_profile', ['id' => $lockedprofileid]);
+                // A deleted profile gets no log line either: that would be new data about a player
+                // whose data was just deleted.
+                $profilegone = !$current;
+                $profile = $current ?: $profile;
             } finally {
                 // Released in a finally block: an exception between taking the lock and here
                 // would otherwise hold it until it times out, and every further submission on
-                // this scene would be refused for no visible reason.
+                // this scene would be refused for no visible reason. Always the ID it was taken for.
                 if ($profilelocked) {
-                    $ps::unlock_profile((int)$profile->id);
+                    $ps::unlock_profile($lockedprofileid);
                 }
                 $lock->release();
             }
@@ -426,30 +471,32 @@ class submit_answer extends \core_external\external_api {
             $lock->release();
         }
 
-        api::log_event(
-            $profile,
-            $quizid,
-            (int)$config->designid,
-            'answer_submitted',
-            'external.submit_answer',
-            [
-                'attemptid'     => $attemptid,
-                'slot'          => $slot,
-                // A positive list, not the request: only this question's own response fields
-                // and its sequence check, keyed by name. Everything else the browser sent - the
-                // session key above all, but also page bookkeeping - stays out of the log.
-                'answers'       => self::diagnostic_answers($qa, $flatpayload),
-                'questionid'    => (int)$qa->get_question()->id,
-                'processed'     => $processed,
-                'previousstate' => $previousstate,
-                'state'         => $state,
-                'failurereason' => $failurereason,
-                'scoredelta'    => $scoredelta,
-                'xpdelta'       => $xpdelta,
-            ],
-            count($answers),
-            $state
-        );
+        if (!$profilegone) {
+            api::log_event(
+                $profile,
+                $quizid,
+                (int)$config->designid,
+                'answer_submitted',
+                'external.submit_answer',
+                [
+                    'attemptid'     => $attemptid,
+                    'slot'          => $slot,
+                    // A positive list, not the request: only this question's own response fields
+                    // and its sequence check, keyed by name. Everything else the browser sent - the
+                    // session key above all, but also page bookkeeping - stays out of the log.
+                    'answers'       => self::diagnostic_answers($qa, $flatpayload),
+                    'questionid'    => (int)$qa->get_question()->id,
+                    'processed'     => $processed,
+                    'previousstate' => $previousstate,
+                    'state'         => $state,
+                    'failurereason' => $failurereason,
+                    'scoredelta'    => $scoredelta,
+                    'xpdelta'       => $xpdelta,
+                ],
+                count($answers),
+                $state
+            );
+        }
 
         $outcome = navigation_resolver::outcome_for($state, $fraction, $cannext);
 
@@ -554,56 +601,13 @@ class submit_answer extends \core_external\external_api {
     }
 
     /**
-     * Return the unpenalised mark of a question attempt, 0..1.
-     *
-     * get_fraction() is the mark after penalties. adaptivemultipart records the unpenalised
-     * result of each potential response tree as -_rawfraction_<prtname>, and that is the honest
-     * answer to "was this correct": STACK makes a student validate their input before it grades,
-     * that validation carries the question's penalty, and a first-time correct answer therefore
-     * never reaches the full mark. Judging correctness by the penalised figure would keep the
-     * next scene shut for a right answer.
-     *
-     * Each tree's raw fraction is its own 0..1 and is recorded only in the step that graded it.
-     * The question's mark is therefore the weighted sum, over all of its trees, of each tree's
-     * latest raw fraction - a tree not graded yet counts 0. Adding up only the trees of the last
-     * step, unweighted, made one right part of a four-part question read as fully solved, and paid
-     * the whole reward for it (found by the k6 race with its question-engine oracle, issue #19).
+     * Return the unpenalised mark of a question attempt, 0..1 (see answer_mark).
      *
      * @param \question_attempt $qa The question attempt.
      * @return float|null The mark, or null when the question has not been graded.
      */
     private static function raw_fraction(\question_attempt $qa): ?float {
-        $question = $qa->get_question(false);
-        $weights = method_exists($question, 'get_parts_and_weights')
-            ? array_filter(array_map('floatval', (array)$question->get_parts_and_weights()), static fn($w) => $w > 0)
-            : [];
-        if ($weights) {
-            $latest = [];
-            foreach ($qa->get_reverse_step_iterator() as $step) {
-                foreach (array_keys($weights) as $part) {
-                    if (array_key_exists($part, $latest)) {
-                        continue;
-                    }
-                    $value = $step->get_behaviour_var('_rawfraction_' . $part);
-                    if ($value !== null && $value !== '') {
-                        $latest[$part] = (float)$value;
-                    }
-                }
-                if (count($latest) === count($weights)) {
-                    break;
-                }
-            }
-            if ($latest) {
-                $mark = 0.0;
-                foreach ($weights as $part => $weight) {
-                    $mark += $weight * min(1.0, max(0.0, $latest[$part] ?? 0.0));
-                }
-                return min(1.0, max(0.0, $mark / array_sum($weights)));
-            }
-        }
-
-        $fraction = $qa->get_fraction();
-        return $fraction === null ? null : (float)$fraction;
+        return \local_stackmathgame\local\service\answer_mark::raw_fraction($qa);
     }
 
     /**

@@ -194,6 +194,24 @@ async function chooseCourse(page, courseId, courseName) {
   await expect(hidden).toHaveValue(courseId);
 }
 
+/**
+ * The student this worker plays as.
+ *
+ * Every worker has its own (seed.php creates SMG_STUDENT_WORKERS of them, the configuration runs
+ * as many workers): attempts of one student are never started by two workers at once (issue #18).
+ *
+ * @returns {{username: string, password: string}} The worker's student.
+ */
+function studentAccount() {
+  const base = process.env.SMG_STUDENT_USER;
+  const count = Math.max(1, parseInt(process.env.SMG_STUDENT_WORKERS || '1', 10));
+  const index = test.info().parallelIndex;
+  if (index >= count) {
+    throw new Error(`Worker ${index + 1} has no student of its own: only ${count} seeded (SMG_STUDENT_WORKERS).`);
+  }
+  return { username: index === 0 ? base : `${base}${index + 1}`, password: process.env.SMG_STUDENT_PASS };
+}
+
 /** How long an attempt start may take: STACK instantiates the question through the CAS. */
 const ATTEMPT_START_TIMEOUT = 45000;
 
@@ -244,10 +262,9 @@ function trackPendingRequests(page) {
  *
  * @param {import('@playwright/test').Page} page The page under test.
  * @param {string} cmid The quiz course-module id.
- * @param {boolean} retried Internal: the second try after a concurrent start of the same attempt.
  * @returns {Promise<void>}
  */
-async function startGameAttempt(page, cmid, retried = false) {
+async function startGameAttempt(page, cmid) {
   await open(page, `/mod/quiz/view.php?id=${cmid}`);
 
   // Addressed through the form that starts an attempt, not through button text. The label is
@@ -277,18 +294,19 @@ async function startGameAttempt(page, cmid, retried = false) {
       await confirm.click();
       await page.waitForURL(/\/mod\/quiz\/attempt\.php/, { timeout: ATTEMPT_START_TIMEOUT }).catch(() => {});
     }
-    if (!/\/mod\/quiz\/attempt\.php/.test(page.url()) && !retried
-        && /quiuseatt|duplicate key|Duplicate entry/i.test(await page.content().catch(() => ''))) {
-      // Two workers sign in as the same seeded student and start the same quiz at the same moment:
-      // Moodle numbers both attempts 1 and the second insert fails on the unique key (core, not the
-      // game). The attempt exists now; the student would open the quiz again and continue it.
-      pending.stop();
-      test.info().annotations.push({ type: 'attempt start', description: 'concurrent start by another worker; continued' });
-      await startGameAttempt(page, cmid, true);
-      return;
-    }
     if (!/\/mod\/quiz\/attempt\.php/.test(page.url())) {
+      // Said what the page says, not a bare timeout: Moodle's error box (with debug info where
+      // the site shows it) names the cause. A duplicate attempt number means two starts for the
+      // same student - the per-worker isolation is broken, which is a failure, not a retry case.
+      const shown = await page.locator('.errorbox, .alert-danger, [data-rel="fatalerror"], .debuginfo')
+        .allInnerTexts().catch(() => []);
+      const said = shown.join(' | ').replace(/\s+/g, ' ').slice(0, 600);
+      if (/quiuseatt|duplicate key|Duplicate entry/i.test(said + (await page.content().catch(() => '')))) {
+        throw new Error(`Two attempt starts for the same student (attempt number taken): ${said || 'see page'}. `
+          + 'Each worker must play as its own student (helpers.studentAccount(), seed.php SMG_STUDENT_WORKERS).');
+      }
       throw new Error(`The quiz attempt did not open within ${ATTEMPT_START_TIMEOUT / 1000} s. Still at ${page.url()}; `
+        + `the page says: ${said || 'nothing'}; `
         + `open or failed requests: ${pending.describe() || 'none'}. A pending POST /mod/quiz/startattempt.php `
         + 'means the server is still working on the attempt start - for STACK typically the CAS (see the '
         + 'Maxima check in the workflow).');
@@ -341,6 +359,7 @@ module.exports = {
   submitForm,
   chooseCourse,
   startGameAttempt,
+  studentAccount,
   collectAssetRequests,
 };
 

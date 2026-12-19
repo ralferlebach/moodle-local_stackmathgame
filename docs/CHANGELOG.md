@@ -1,5 +1,64 @@
 # Changelog
 
+## 2026121700
+
+Re-audit of 16 December 2026 on `f1a024ab` (open: #5, #9, #15, #18, #20, #21, #22, #24, #30).
+
+### Rewards, identity and locks (#22, #24, #9, #21)
+- **A moved or random slot no longer inherits another question's entry.** Scene entries are matched
+  to the current slot by question (`profile_service::scene_keys()`); a random slot counts an entry
+  only when its question is one of the slot's pool draws. A slot without an entry of its question
+  has no storage key (`scene_entry_key()` returns null) - the phantom ledger key that the old
+  `scene_storage_key()` returned for an empty or non-array target is gone.
+- **Solved means the stored solve or the best mark.** `profile_service::entry_status()` decides
+  solved/partial/none from the stored solve flag or best fraction; only legacy entries without
+  either fall back to the question state. `complete` without full marks is answered, not solved.
+  Summary, solved slots, group policy, prefetch, stash bridge and companions use it.
+- **Submit holds one profile identity.** The profile id is fixed before the lock; under the lock the
+  profile, the label and the scene are read again, and a deleted profile, a changed label or a
+  changed scene ends the submit as `submitanswerchanged` without writing. The same id is unlocked.
+- **Pending grants are planned under the lock and bound to their debt.** `record_pending()` plans
+  under the profile lock and gives the pending grant an id; the retry task carries it, and a grant
+  or a give-up note applies only to that exact debt.
+- **Attribution needs evidence from the attempt.** The 2026121700 upgrade step re-checks every scene
+  without a question of its own (and earlier guesses) against the attempt steps up to the time of
+  the stored solve: exactly one question solved then (or, for an unsolved scene, answered then),
+  else the scene stays unattributed with the reason (`later`, `nosolve`, `noattempt`, `ambiguous`,
+  `notime`). Random slots included. Legacy tamed encounters are numbered in solve order.
+  Both run as an adhoc task queued by the 2026121700 upgrade step (`task\attribute_scenes`), not in
+  the upgrade: with the caches an upgrade disables, the question engine loads two or three
+  questions and then only "missing type" questions, and every scene was kept apart for want of
+  evidence (found on a copy of a real site: 55 of 68 scenes). The 2026121600 step no longer decides.
+- **Group conflicts are not executable.** A question type, target or level conflict in a group is
+  refused on save (by the slot that owns it) and stops the game (`prereq_groups_blocking`); it is no
+  longer a warning that a silent rebuild would hide.
+
+### Browser, CI and evidence (#5, #18, #15, #20)
+- **Native fallback submits only the answered slot.** Only the slot's own `q<usage>:<slot>_-submit`
+  button is used, and the other questions' fields are left out of the request, so no other slot
+  gets a step. Without that button nothing is submitted and the typed answer stays
+  (`status_nofallback`). Browser test with the real native submit, positive and negative.
+- **Collaboration suite without retries.** Each Playwright worker plays as its own seeded student
+  (`SMG_STUDENT_WORKERS`, `helpers.studentAccount()`); a duplicate attempt start is a failure with
+  Moodle's error text, not a retry. `retries: 0`.
+- **Logs in the job log only redacted, fail closed.** `.github/show-redacted.sh` shows a log or its
+  tail only after `redact_artifacts.py` succeeded and its scan is clean; otherwise nothing of it.
+  Used by all workflows and the Behat browser start; covered by the CI self-test with synthetic
+  markers, a leaking secret and a broken redactor.
+- Moodle 5.0 (MariaDB) with the STACK Math Editor: representative browser case (check, feedback,
+  failed save, reload/resume, the three modes' level boundary, native fallback), Chromium and Firefox.
+
+### Companions (#30)
+- **Encounters by acquisition.** One scene is one encounter whatever its question; the order is the
+  recorded taming order (`tameseq`), not slot or clock; legacy entries are flagged.
+- **Limits 5 and 7 fit the stage.** Companions are sized by the design's limit so that the limit
+  always fits in the left half of the stage, in their own proportions (wide machines at limit 7 ran
+  off the stage). Browser-checked wide and at 360 px with reduced motion, two elements each, no
+  timer pile-up.
+- **Narrative per language.** A scene may hold `{"en": [...], "de": [...]}`; shown in the user's
+  language, its parent, English, or the first given. The Studio edits the editor's language and
+  keeps the others. The industry fixture speaks German and English.
+
 ## 2026121600
 
 Re-audit of 15 December 2026 on `2d87a383` (open: #5, #9, #14-#16, #18, #20-#24, #27-#30).

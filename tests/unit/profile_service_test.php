@@ -234,7 +234,8 @@ final class profile_service_test extends advanced_testcase {
     }
 
     /**
-     * Mixed slots are counted correctly in the summary.
+     * Mixed slots are counted by the one solve policy (issue #9): the stored solve and best mark,
+     * not the last question state.
      */
     public function test_build_summary_mixed_slots(): void {
         // Two activities of the label: the summary counts both, each scene once.
@@ -242,21 +243,39 @@ final class profile_service_test extends advanced_testcase {
         [$b] = $this->quiz_with_questions(2);
         // Each entry carries its question (node_patch() adds the qbe of the slot's question).
         $progress = array_replace_recursive(
+            // From before marks were stored: the final state names keep their meaning.
             profile_service::node_patch($a, 1, ['state' => 'gradedright']),
             profile_service::node_patch($a, 2, ['state' => 'gradedwrong']),
             profile_service::node_patch($a, 3, ['state' => 'gradedpartial']),
-            profile_service::node_patch($b, 1, ['state' => 'gradedright']),
-            profile_service::node_patch($b, 2, ['state' => 'complete'])
+            // Solved, then answered wrong: stays solved.
+            profile_service::node_patch($b, 1, ['state' => 'gradedwrong', 'solved' => 1, 'fraction' => 1.0]),
+            // Answered without full marks ("complete") is not solved.
+            profile_service::node_patch($b, 2, ['state' => 'complete', 'solved' => 0, 'fraction' => 0.5])
         );
         $profile = (object)[
             'progressjson' => json_encode($progress),
             'xp' => 150,
         ];
         $summary = profile_service::build_summary($profile);
-        $this->assertSame(3, $summary['solvedcount'], '3 gradedright/complete');
-        $this->assertSame(1, $summary['partialcount'], '1 gradedpartial');
+        $this->assertSame(2, $summary['solvedcount'], 'gradedright, and solved-then-wrong');
+        $this->assertSame(2, $summary['partialcount'], 'gradedpartial, and complete at half marks');
         $this->assertSame(5, $summary['trackedslots'], '5 total slots');
         $this->assertSame(50, $summary['levelprogress'], '150 xp -> progress 50');
+    }
+
+    /**
+     * The policy itself, for every shape a stored entry can have (issue #9).
+     */
+    public function test_entry_status_follows_the_stored_solve_and_best_mark(): void {
+        $this->assertSame('solved', profile_service::entry_status(['state' => 'todo', 'solved' => 1, 'fraction' => 1.0]));
+        $this->assertSame('solved', profile_service::entry_status(['state' => 'complete', 'fraction' => 1.0]));
+        $this->assertSame('partial', profile_service::entry_status(['state' => 'complete', 'solved' => 0, 'fraction' => 0.4]));
+        $this->assertSame('none', profile_service::entry_status(['state' => 'complete', 'solved' => 0, 'fraction' => 0.0]));
+        $this->assertSame('none', profile_service::entry_status(['state' => 'complete']));
+        $this->assertSame('solved', profile_service::entry_status('gradedright'));
+        $this->assertSame('partial', profile_service::entry_status('gradedpartial'));
+        $this->assertSame('none', profile_service::entry_status('complete'));
+        $this->assertSame('none', profile_service::entry_status(null));
     }
 
     /**

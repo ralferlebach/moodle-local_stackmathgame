@@ -208,14 +208,16 @@ jobs:
           done
           if [ "$ready" != "1" ]; then
             echo "Moodle wurde nicht erreichbar (letzter HTTP-Status: $code); Serverlog:"
-            tail -50 /tmp/moodle-server.log
+            # Only through the redaction, fail closed: the job log is public (issue #18).
+            bash "$GITHUB_WORKSPACE/plugin/.github/show-redacted.sh" -n 50 /tmp/moodle-server.log
             exit 1
           fi
           npm test
 
       - name: Show the tail of the server log on failure
         if: failure()
-        run: tail -100 /tmp/moodle-server.log || true
+        # Only through the redaction, fail closed: nothing of the log when the redactor fails.
+        run: bash plugin/.github/show-redacted.sh -n 100 /tmp/moodle-server.log
 
       # What the server was busy with when the browser gave up: requests the PHP server accepted
       # but never answered, and any CAS processes still running. A hung attempt start showed up
@@ -229,9 +231,11 @@ jobs:
             echo "Kein Serverlog vorhanden: der Lauf brach vor dem Start des Webservers ab - keine Aussage zu offenen Anfragen."
           else
             echo "Angenommene, nie beantwortete Verbindungen:"
+            # The request lines carry URLs (sesskeys): shown through the redaction like the log.
             awk '/Accepted/ {acc[$NF=="Accepted" ? $(NF-1) : $NF]=$0}
                  /Closing/ {delete acc[$(NF-1)]}
-                 END {n=0; for (k in acc) {print "  " acc[k]; n++} if (n==0) print "  keine"}' /tmp/moodle-server.log
+                 END {n=0; for (k in acc) {print "  " acc[k]; n++} if (n==0) print "  keine"}' /tmp/moodle-server.log > /tmp/unanswered.log
+            bash plugin/.github/show-redacted.sh /tmp/unanswered.log
           fi
           echo "Laufende Maxima-Prozesse:"
           ps -eo pid,etime,time,stat,args | grep -i '[m]axima' || echo "  keine"

@@ -201,4 +201,83 @@ final class companion_service_test extends game_quiz_testcase {
         $this->assertSame([], $this->companions($this->fixturecmid));
         $this->assertNull(companion_service::mechanics_for($this->fixturecmid));
     }
+
+    /**
+     * Two slots deliberately holding the same question are two encounters, and a random slot is
+     * one encounter whichever question it drew (re-audit #30): one scene, one encounter - not one
+     * question, one encounter. Decided on the scenes as the server lays them out.
+     */
+    public function test_one_scene_is_one_encounter_whatever_its_question(): void {
+        global $DB;
+        $designid = (int)$DB->get_field('local_stackmathgame', 'designid', ['cmid' => $this->fixturecmid]);
+        $mechanics = json_decode((string)$DB->get_field('local_stackmathgame_design', 'mechanicsjson', ['id' => $designid]), true);
+        $scenes = [
+            1 => ['solved' => 1, 'fraction' => 1.0, 'qbe' => 77, 'tameseq' => 2],
+            2 => ['solved' => 1, 'fraction' => 1.0, 'qbe' => 77, 'tameseq' => 1],
+            // A random slot: whichever draw, one scene.
+            3 => ['solved' => 1, 'fraction' => 1.0, 'qbe' => 91, 'tameseq' => 3],
+            // Not solved: no encounter, also with the same question.
+            4 => ['solved' => 0, 'fraction' => 0.5, 'qbe' => 77],
+        ];
+        $state = companion_service::state($scenes, $mechanics);
+        $this->assertSame(3, $state['count']);
+        $this->assertSame([2, 1, 3], array_column($state['tamed'], 'slot'), 'Not in the recorded order.');
+        $this->assertSame(['e1', 'e2', 'e3'], array_column($state['tamed'], 'encounter'));
+        $scenes[3]['qbe'] = 92;
+        $this->assertSame($state, companion_service::state($scenes, $mechanics), 'Another draw changed the encounter.');
+    }
+
+    /**
+     * The order is the recorded acquisition number, not a slot or a clock (re-audit #30): scenes
+     * solved within the same millisecond keep the order they were solved in, and that order survives
+     * a reload; entries from before the numbers keep their time order and are flagged, and the
+     * 2026121700 upgrade numbers them once, listing ties.
+     */
+    public function test_the_recorded_order_wins_over_slot_and_clock(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
+        $attempt = $this->start_attempt_as($this->student);
+        foreach ([3, 1, 2] as $slot) {
+            $this->solve_slot($this->student, $attempt, $slot);
+        }
+        $profile = profile_service::get_or_create_for_quiz((int)$this->student->id, $this->fixturequizid);
+        $progress = json_decode($profile->progressjson, true);
+        $cmid = (string)$this->fixturecmid;
+        // The same millisecond for all three: only the number can tell.
+        foreach ([1, 2, 3] as $slot) {
+            $progress['activities'][$cmid]['slots'][(string)$slot]['solvedorder'] = 1000;
+        }
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+        $this->new_request();
+        $state = $this->companions($this->fixturecmid);
+        $this->assertSame([3, 1, 2], array_column($state['tamed'], 'slot'), 'Not in the recorded order.');
+        $this->assertSame(['e1', 'e2', 'e3'], array_column($state['tamed'], 'encounter'));
+        $this->assertSame([false, false, false], array_column($state['tamed'], 'legacyorder'));
+
+        // Without numbers (older data) the time decides, and the order is flagged as not recorded.
+        foreach ([1, 2, 3] as $slot) {
+            unset($progress['activities'][$cmid]['slots'][(string)$slot]['tameseq']);
+        }
+        $progress['activities'][$cmid]['slots']['2']['solvedorder'] = 900;
+        unset($progress['tameseq']);
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+        $this->new_request();
+        $state = $this->companions($this->fixturecmid);
+        $this->assertSame(2, $state['tamed'][0]['slot'], 'The time order of older entries is lost.');
+        $this->assertSame([true, true, true], array_column($state['tamed'], 'legacyorder'));
+
+        // The upgrade numbers them once, in that order, and lists the tie of slots 1 and 3.
+        $report = local_stackmathgame_upgrade_number_tamed();
+        $this->assertSame(['numbered' => 3, 'ties' => 2, 'profiles' => 1], $report);
+        $this->new_request();
+        $state = $this->companions($this->fixturecmid);
+        $this->assertSame('e1', $state['tamed'][0]['encounter']);
+        $this->assertSame(2, $state['tamed'][0]['slot']);
+        $this->assertSame([false, false, false], array_column($state['tamed'], 'legacyorder'));
+        $this->assertSame(['numbered' => 0, 'ties' => 0, 'profiles' => 0], local_stackmathgame_upgrade_number_tamed());
+        // The next first solve continues the count.
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, 2), 4);
+        $tamed = $this->companions($this->fixturecmid)['tamed'];
+        $this->assertSame('e4', end($tamed)['encounter']);
+    }
 }

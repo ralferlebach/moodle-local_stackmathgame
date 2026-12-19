@@ -106,14 +106,10 @@ class prefetch_next_activity_node extends \core_external\external_api {
 
         $record = null;
         foreach ($next as $candidate) {
-            $slotkey = (string)$candidate->slotnumber;
-            $slotstate = '';
-            if (isset($slotsprogress[$slotkey])) {
-                $slotstate = is_array($slotsprogress[$slotkey])
-                    ? (string)($slotsprogress[$slotkey]['state'] ?? '')
-                    : (string)$slotsprogress[$slotkey];
-            }
-            if (!in_array($slotstate, ['gradedright', 'complete'], true)) {
+            // The next scene not solved yet, by the one solve policy (issue #9): not by the last
+            // question state, which says "complete" for an answered but wrong question too.
+            $entry = $slotsprogress[(int)$candidate->slotnumber] ?? null;
+            if (profile_service::entry_status($entry) !== 'solved') {
                 $record = $candidate;
                 break;
             }

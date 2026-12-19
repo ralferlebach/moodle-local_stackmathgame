@@ -304,11 +304,10 @@ jobs:
         run: |
           # The browser sees Moodle's rendered error page; this is the other half - the PHP notice
           # or fatal behind it, which the page often does not show.
-          # Through the same redaction as the artefacts: the job log is public as well.
+          # Through the same redaction as the artefacts: the job log is public as well. Fail
+          # closed - when the redactor fails, nothing of the log is shown (issue #18).
           if [ -e /tmp/moodle-server.log ]; then
-            tail -n 300 /tmp/moodle-server.log > /tmp/server-tail.log
-            python3 -I plugin/.github/redact_artifacts.py /tmp/server-tail.log > /dev/null || true
-            cat /tmp/server-tail.log
+            bash plugin/.github/show-redacted.sh -n 300 /tmp/moodle-server.log
           else
             echo "Kein Serverlog vorhanden: Abbruch vor dem Start des Webservers."
           fi

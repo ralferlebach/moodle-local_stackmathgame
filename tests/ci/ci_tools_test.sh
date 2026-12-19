@@ -3,6 +3,7 @@
 #   .github/git-clone-retry.sh   bounded retry for transient refusals, explicit fallback, no retry on fatal
 #   .github/redact_artifacts.py  removes session data from artefacts, refuses an unclean upload
 #   .github/start-db.sh          database from the first registry that serves it, ready before use
+#   .github/show-redacted.sh     a log in the public job log only redacted, nothing when redaction fails
 # Runs offline: git and docker are replaced by stubs, the repository is a local bare repository.
 #   bash tests/ci/ci_tools_test.sh
 set -u
@@ -104,4 +105,39 @@ grep -q -- "-e POSTGRES_USER=moodle -e POSTGRES_PASSWORD=moodle -e POSTGRES_DB=m
 check "$(db postgres postgres@sha256:6efd)" 0 "Digest-gepinntes Image"
 grep -q "^pull one.example/library/postgres@sha256:6efd" "$work/docker.log"; check $? 0 "Digest bleibt erhalten"
 check "$(db oracle)" 2 "unbekannte Datenbank: Aufruf falsch"
+# Logs in the job log (issue #18): only redacted, and nothing at all when the redaction fails.
+show="$here/.github/show-redacted.sh"
+mkdir -p "$work/logs"
+{
+  echo "[200]: GET /my/ first line"
+  echo "[200]: POST /lib/ajax/service.php?sesskey=MARKSESSKEY123 Cookie: MoodleSessionci=MARKCOOKIE987"
+  echo "[303]: POST /login/index.php username=s&password=MARKPASSWORD42&logintoken=MARKLOGINTOKEN555"
+  echo "[200]: GET /my/ last line"
+} > "$work/logs/server.log"
+cp "$work/logs/server.log" "$work/logs/original.log"
+out="$(GITHUB_TOKEN='' bash "$show" -n 3 "$work/logs/server.log" 2>&1)"; rc=$?
+check "$rc" 0 "redigiertes Log wird gezeigt"
+printf '%s' "$out" | grep -q "last line"; check $? 0 "die letzten Zeilen erscheinen"
+printf '%s' "$out" | grep -q "first line"; check $? 1 "nur die verlangten letzten Zeilen"
+printf '%s' "$out" | grep -qE "MARK(SESSKEY|COOKIE|PASSWORD|LOGINTOKEN)"; check $? 1 "keine Sitzungsdaten im gezeigten Log"
+cmp -s "$work/logs/server.log" "$work/logs/original.log"; check $? 0 "das Log selbst bleibt unveraendert"
+# A secret the rules cannot know (the job token's value) is found by the scan: nothing is shown.
+echo "[200]: GET /x?leak=MARKJOBTOKEN0815 last line" >> "$work/logs/server.log"
+out="$(GITHUB_TOKEN='MARKJOBTOKEN0815' bash "$show" -n 3 "$work/logs/server.log" 2>&1)"; rc=$?
+check "$rc" 1 "Fund nach der Redaktion: rot"
+printf '%s' "$out" | grep -q "MARKJOBTOKEN0815"; check $? 1 "der Fund wird nicht gezeigt"
+printf '%s' "$out" | grep -q "last line"; check $? 1 "und auch sonst nichts aus dem Log"
+printf '%s' "$out" | grep -q "Redaktion fehlgeschlagen"; check $? 0 "das Scheitern wird benannt"
+# A redactor that breaks (crash, missing python module ...) shows nothing either.
+mkdir -p "$work/broken"
+cp "$show" "$work/broken/show-redacted.sh"
+printf 'raise SystemExit(3)\n' > "$work/broken/redact_artifacts.py"
+out="$(bash "$work/broken/show-redacted.sh" -n 3 "$work/logs/original.log" 2>&1)"; rc=$?
+check "$rc" 1 "kaputter Redaktor: rot"
+printf '%s' "$out" | grep -qE "MARK|line"; check $? 1 "kaputter Redaktor: nichts aus dem Log"
+# The workflows show server logs only this way: no raw tail/cat of a server or web log.
+raw="$(grep -nE '(tail|cat)[^|]*(moodle-server|behat-web|server-tail|unanswered)\.log' "$here"/.github/workflows/*.yml "$here"/.github/*.sh | grep -v show-redacted || true)"
+check "$raw" "" "kein ungefiltertes Serverlog in Workflows und Helfern"
+raw="$(grep -nE 'redact_artifacts\.py[^\n]*\|\| *true' "$here"/.github/workflows/*.yml || true)"
+check "$raw" "" "keine Redaktion mit '|| true'"
 exit $fail

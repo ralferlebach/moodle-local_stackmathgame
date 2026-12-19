@@ -42,10 +42,19 @@ if (!empty($args['pause'])) {
     define('LOCAL_STACKMATHGAME_RACE_PAUSE', (string)$args['pause']);
 }
 
+// The race fixtures use shortanswer questions in place of STACK, also in page groups (issue #9).
+\local_stackmathgame\local\service\page_group_resolver::$testgroupqtypes = ['shortanswer'];
+
 $out = ['action' => $args['action'], 'pid' => getmypid()];
 try {
     switch ($args['action']) {
         case 'submit':
+            if (!empty($args['faultledger'])) {
+                // The first grant fails before its ledger: the grant becomes owed (record_pending).
+                \local_stackmathgame\local\integration\stash_bridge::$faultbeforeledger = static function (): void {
+                    throw new \dml_write_exception('simulated');
+                };
+            }
             \core\session\manager::set_user($DB->get_record('user', ['id' => (int)$args['userid']], '*', MUST_EXIST));
             $_POST['sesskey'] = sesskey();
             $attemptobj = \mod_quiz\quiz_attempt::create((int)$args['attemptid']);
@@ -65,6 +74,15 @@ try {
             break;
         case 'reset':
             $out['changed'] = \local_stackmathgame\local\service\lifecycle::clear_progress(array_map('intval', $args['cmids']));
+            break;
+        case 'relabel':
+            // The teacher moves the activity to another campaign label.
+            $labelid = $DB->insert_record('local_stackmathgame_label', (object)[
+                'name' => 'Other campaign ' . random_string(4), 'status' => 1, 'timecreated' => time(), 'timemodified' => time(),
+            ]);
+            $DB->set_field('local_stackmathgame', 'labelid', $labelid, ['cmid' => (int)$args['cmid']]);
+            \cache_helper::purge_all();
+            $out['labelid'] = $labelid;
             break;
         case 'replace':
             $out['qbe'] = race_child_replace((int)$args['quizid'], (int)$args['slot']);

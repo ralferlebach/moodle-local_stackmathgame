@@ -28,11 +28,10 @@
  */
 
 const { test, expect } = require('@playwright/test');
-const { loginAs, open, startGameAttempt, collectAssetRequests } = require('./helpers');
+const { loginAs, open, startGameAttempt, studentAccount, collectAssetRequests } = require('./helpers');
 
 const CMID = process.env.SMG_CMID;
 const STUDENT = process.env.SMG_STUDENT_USER;
-const STUDENT_PASS = process.env.SMG_STUDENT_PASS;
 const TEACHER = process.env.SMG_TEACHER_USER;
 const TEACHER_PASS = process.env.SMG_TEACHER_PASS;
 const MANAGER = process.env.SMG_MANAGER_USER;
@@ -44,7 +43,7 @@ test.skip(!CMID || !STUDENT, 'Nicht geseedet - tests/playwright/seed.php ausfueh
 
 test.describe('Game runtime', () => {
   test('the game shell replaces the plain quiz view for a student', async ({ page }) => {
-    await loginAs(page, STUDENT, STUDENT_PASS);
+    await loginAs(page, studentAccount().username, studentAccount().password);
     await startGameAttempt(page, CMID);
 
     // The engine injects this shell only after get_quiz_config has confirmed the game is
@@ -85,7 +84,7 @@ test.describe('Game runtime', () => {
     test(`${mode.name}: the design loads its own package assets, cold and warm`, async ({ page }) => {
       test.skip(!mode.cmid, `Kein ${mode.name}-Quiz geseedet.`);
       const assets = collectAssetRequests(page);
-      await loginAs(page, STUDENT, STUDENT_PASS);
+      await loginAs(page, studentAccount().username, studentAccount().password);
       await startGameAttempt(page, mode.cmid);
 
       const shown = page.locator(mode.shows.selector).first();

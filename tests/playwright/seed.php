@@ -196,6 +196,13 @@ function smg_seed_user(string $username, string $password, string $rolename): \s
 
 smg_seed_user('smgteacher', 'Smg-Teach-Pass!1', 'editingteacher');
 smg_seed_user('smgstudent', 'Smg-Play-Pass!1', 'student');
+// One student per Playwright worker (issue #18): two workers playing as the same student started
+// the same quiz at the same moment, Moodle numbered both attempts 1 and the second start failed or
+// hung. Each worker now plays as its own student, with its own attempts.
+$studentworkers = max(1, (int)(getenv('SMG_STUDENT_WORKERS') ?: 2));
+for ($worker = 2; $worker <= $studentworkers; $worker++) {
+    smg_seed_user('smgstudent' . $worker, 'Smg-Play-Pass!1', 'student');
+}
 
 // A manager account for the authenticated accessibility checks of the plugin's own pages.
 // Created on a throwaway CI site only; the specs skip when the variables are absent.
@@ -231,6 +238,7 @@ echo "export SMG_TEACHER_USER='smgteacher'\n";
 echo "export SMG_TEACHER_PASS='Smg-Teach-Pass!1'\n";
 echo "export SMG_STUDENT_USER='smgstudent'\n";
 echo "export SMG_STUDENT_PASS='Smg-Play-Pass!1'\n";
+echo "export SMG_STUDENT_WORKERS='" . $studentworkers . "'\n";
 // Deliberately NOT called SMG_ADMIN_*: this is a manager, not the site administrator.
 // Overriding the admin credentials with it denied the specs access to /admin pages that
 // require moodle/site:config.

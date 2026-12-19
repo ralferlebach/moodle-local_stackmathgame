@@ -68,6 +68,12 @@ final class question_map_service {
      */
     public static function reset_request_cache(?int $cmid = null): void {
         $entries = \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapentries');
+        $draws = \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapdraws');
+        if ($cmid === null) {
+            $draws->purge();
+        } else {
+            $draws->delete($cmid);
+        }
         if ($cmid === null) {
             self::request_cache()->purge();
             self::view_cache()->purge();
@@ -139,6 +145,27 @@ final class question_map_service {
      * @return bool True when the slot is random and its pool contains the question.
      */
     public static function random_slot_draws(int $cmid, int $slot, int $qbe): bool {
+        // Asked for every random slot whenever scenes are laid out (issue #22): answered once per
+        // request, and forgotten with the rest of this request's map by reset_request_cache().
+        $cache = \cache::make_from_params(\cache_store::MODE_REQUEST, 'local_stackmathgame', 'mapdraws');
+        $known = $cache->get($cmid);
+        $known = is_array($known) ? $known : [];
+        if (!isset($known[$slot][$qbe])) {
+            $known[$slot][$qbe] = self::random_slot_draws_uncached($cmid, $slot, $qbe);
+            $cache->set($cmid, $known);
+        }
+        return $known[$slot][$qbe];
+    }
+
+    /**
+     * random_slot_draws() without the memo.
+     *
+     * @param int $cmid The activity.
+     * @param int $slot The random slot.
+     * @param int $qbe The question bank entry.
+     * @return bool True when the slot's pool holds the question.
+     */
+    private static function random_slot_draws_uncached(int $cmid, int $slot, int $qbe): bool {
         global $DB;
 
         if ($qbe <= 0 || !$DB->get_manager()->table_exists('question_set_references')) {

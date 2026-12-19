@@ -41,6 +41,19 @@ namespace local_stackmathgame\local\service;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 final class page_group_resolver {
+    /** @var string[] Conflicts that cannot be played as stored: they stop the game (issue #9). */
+    public const BLOCKING = ['qtype', 'target', 'level'];
+
+    /** @var string[] The question types a group (alternatives, quest) may hold: STACK (issue #9). */
+    public const GROUP_QTYPES = ['stack'];
+
+    /**
+     * @var string[] PHPUnit and the race harness only: further types accepted in groups. Their
+     *     fixtures use shortanswer questions in place of STACK, whose answers need the CAS; the
+     *     group logic under test does not depend on the type. Empty in production.
+     */
+    public static array $testgroupqtypes = [];
+
     /**
      * Resolve one quiz page into the slots the player may answer, in play order.
      *
@@ -313,14 +326,32 @@ final class page_group_resolver {
      *   question - the variant may not be the one a player gets;
      * - level: a group whose questions belong to different levels.
      *
+     * qtype, target and level cannot be played as stored (BLOCKING): a group whose member is no
+     * STACK question, a branch to a variant the player may not get, a node split across levels.
+     * They are not normalised into something playable - that would be a silent rebuild - but stop
+     * the game for the activity (prerequisite_checker reports them as errors, so the attempt page
+     * stays the plain quiz and the game's web services refuse), and a card that would create one is
+     * not saved (flow_service::save_slot_config()). The others are read in one defined way and
+     * stay warnings.
+     *
      * @param int $cmid The quiz course-module ID.
-     * @return array[] Each: code, slot, a (the message's parameters), message.
+     * @param array $override Slot => card, to check cards as they would be after a save.
+     * @return array[] Each: code, slot, a (the message's parameters), message, blocking, and for the
+     *     blocking ones owner (the slot whose card makes the conflict: the group's first, the branch's).
      */
-    public static function conflicts(int $cmid): array {
+    public static function conflicts(int $cmid, array $override = []): array {
         $conflicts = [];
         $view = question_map_service::view($cmid);
         $slotinfo = flow_service::get_slots($cmid);
-        $raw = static function (int $slot) use ($view): array {
+        foreach ($override as $slot => $card) {
+            if (isset($slotinfo[$slot])) {
+                $slotinfo[$slot]['config'] = $card;
+            }
+        }
+        $raw = static function (int $slot) use ($view, $override): array {
+            if (isset($override[$slot])) {
+                return (array)($override[$slot]['group'] ?? []);
+            }
             $json = isset($view[$slot]) ? (string)($view[$slot]->configjson ?? '') : '';
             $decoded = $json !== '' ? json_decode($json, true) : null;
             return is_array($decoded) ? (array)($decoded['group'] ?? []) : [];
@@ -362,13 +393,14 @@ final class page_group_resolver {
                 $conflicts[] = ['code' => 'pick', 'slot' => $first, 'a' => (object)['slot' => $first,
                     'pick' => (int)$group['pick'], 'size' => count($slots)]];
             }
+            $allowed = array_merge(self::GROUP_QTYPES, self::$testgroupqtypes);
             foreach ($slots as $member) {
-                if (isset($slotinfo[$member]) && empty($slotinfo[$member]['isstack'])) {
-                    $conflicts[] = ['code' => 'qtype', 'slot' => $member, 'a' => (object)['slot' => $member]];
+                if (isset($slotinfo[$member]) && !in_array((string)$slotinfo[$member]['qtype'], $allowed, true)) {
+                    $conflicts[] = ['code' => 'qtype', 'slot' => $member, 'owner' => $first, 'a' => (object)['slot' => $member]];
                 }
             }
             if (count(array_unique(array_map(static fn($s) => $levelof[$s] ?? -1, $slots))) > 1) {
-                $conflicts[] = ['code' => 'level', 'slot' => $first,
+                $conflicts[] = ['code' => 'level', 'slot' => $first, 'owner' => $first,
                     'a' => (object)['slot' => $first, 'slots' => implode(', ', $slots)]];
             }
             if ($mode === slot_config_schema::GROUP_MODE_ALTERNATIVES) {
@@ -381,13 +413,14 @@ final class page_group_resolver {
             foreach ((array)($info['config']['branching'] ?? []) as $rule) {
                 $target = (int)($rule['target'] ?? 0);
                 if (($rule['mode'] ?? '') === slot_config_schema::BRANCH_MODE_SLOT && isset($variants[$target])) {
-                    $conflicts[] = ['code' => 'target', 'slot' => (int)$slot, 'a' => (object)['slot' => (int)$slot,
-                        'target' => $target, 'node' => $variants[$target]]];
+                    $conflicts[] = ['code' => 'target', 'slot' => (int)$slot, 'owner' => (int)$slot,
+                        'a' => (object)['slot' => (int)$slot, 'target' => $target, 'node' => $variants[$target]]];
                 }
             }
         }
         $unique = [];
         foreach ($conflicts as $conflict) {
+            $conflict['blocking'] = in_array($conflict['code'], self::BLOCKING, true);
             $conflict['message'] = get_string('group_conflict_' . $conflict['code'], 'local_stackmathgame', $conflict['a']);
             $unique[$conflict['code'] . ':' . $conflict['slot'] . ':' . $conflict['message']] = $conflict;
         }

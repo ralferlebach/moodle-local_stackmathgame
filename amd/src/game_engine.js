@@ -776,19 +776,41 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * saves the typed answer, and Moodle's change checker knows a submitted form is not being
      * abandoned.
      *
+     * Only the answered slot's own check button of the attempt form is used (issue #5): its name
+     * is Moodle's q<usage>:<slot>_-submit, and nothing else will do. Taking "the first check button"
+     * when the active slot had none submitted another question - on a quest or alternatives page
+     * a variant the player did not answer, graded with whatever its fields held. Without the exact
+     * button nothing is submitted: the typed answer stays in its field, and the caller says so.
+     * The other questions' fields are not sent along, so no other slot gets a step.
+     *
      * @param {number} slot The slot being answered.
-     * @returns {boolean} False when no native check button exists.
+     * @returns {boolean} False when the slot has no native check button in the attempt form.
      */
     function submitNatively(slot) {
         var form = document.getElementById('responseform');
-        var selector = 'input[type=submit][name$="-submit"]:not(.smg-action-check)';
-        var candidates = Array.from(document.querySelectorAll(selector));
-        var button = candidates.find(function(node) {
-            return !slot || node.name.indexOf(':' + slot + '_') !== -1;
-        }) || candidates[0];
-        if (!form || !button || typeof form.requestSubmit !== 'function') {
+        if (!form || !slot || typeof form.requestSubmit !== 'function') {
             return false;
         }
+        var pattern = /^q\d+:(\d+)_-submit$/;
+        var button = Array.from(form.querySelectorAll('input[type=submit], button[type=submit]')).find(function(node) {
+            var match = pattern.exec(node.name || '');
+            return match !== null && parseInt(match[1], 10) === parseInt(slot, 10)
+                && !node.classList.contains('smg-action-check');
+        });
+        if (!button) {
+            return false;
+        }
+        // Only the answered question goes with it. Moodle saves every question whose fields are
+        // posted - an empty field of an untouched stage becomes a stored empty answer, a hidden
+        // solved stage's field another submission. Fields of other slots are left out; without its
+        // sequence check Moodle leaves a question as it is.
+        var fieldpattern = /^q\d+:(\d+)_/;
+        Array.from(form.elements).forEach(function(node) {
+            var match = fieldpattern.exec(node.name || '');
+            if (match !== null && parseInt(match[1], 10) !== parseInt(slot, 10)) {
+                node.disabled = true;
+            }
+        });
         form.requestSubmit(button);
         return true;
     }

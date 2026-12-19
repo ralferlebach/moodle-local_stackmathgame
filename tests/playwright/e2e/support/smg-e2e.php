@@ -26,6 +26,8 @@
  *     php smg-e2e.php seed-settings          a quiz without game settings, three roles, many designs
  *     php smg-e2e.php settings-state <cmid> [label]  the stored settings and matching labels
  *     php smg-e2e.php editor on|off          switch the STACK Math Editor on or off site-wide
+ *     php smg-e2e.php companion-limit <cmid> 3|5|7  the companion limit of the quiz's design (a
+ *                                            designer's setting, as the Studio stores it)
  *     php smg-e2e.php state <username> <cmid> what the question engine stored for the latest attempt
  *
  * Prints one JSON object on stdout and nothing else. The Moodle root is SMG_MOODLE_ROOT, or the
@@ -470,6 +472,23 @@ if ($command === 'import-sparse-design') {
         exit(1);
     }
     smg_e2e_out(['designid' => (int)$result['designid'], 'name' => 'Sparse RPG ' . $stamp]);
+}
+
+if ($command === 'companion-limit') {
+    // The design's setting, stored as the Studio stores it; nothing of the player's state changes.
+    $cmid = (int)($argv[2] ?? 0);
+    $limit = (int)($argv[3] ?? 0);
+    if (!in_array($limit, \local_stackmathgame\local\service\companion_service::LIMITS, true)) {
+        fwrite(STDERR, "limit must be 3, 5 or 7\n");
+        exit(1);
+    }
+    $designid = (int)$DB->get_field('local_stackmathgame', 'designid', ['cmid' => $cmid], MUST_EXIST);
+    $mechanics = json_decode((string)$DB->get_field('local_stackmathgame_design', 'mechanicsjson', ['id' => $designid]), true);
+    $mechanics['companions']['limit'] = $limit;
+    $DB->set_field('local_stackmathgame_design', 'mechanicsjson', json_encode($mechanics), ['id' => $designid]);
+    purge_all_caches();
+    echo json_encode(['cmid' => $cmid, 'designid' => $designid, 'limit' => $limit]), "\n";
+    exit(0);
 }
 
 if ($command === 'state') {

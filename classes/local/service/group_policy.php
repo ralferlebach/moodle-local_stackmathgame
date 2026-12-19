@@ -126,11 +126,11 @@ final class group_policy {
                 continue;
             }
             $tracked++;
-            $entry = $scenes[$slot];
-            $state = is_array($entry) ? (string)($entry['state'] ?? '') : (string)$entry;
-            if (in_array($state, ['gradedright', 'complete'], true)) {
+            // The same policy as every other reader (profile_service::entry_status()).
+            $status = profile_service::entry_status($scenes[$slot]);
+            if ($status === 'solved') {
                 $solved++;
-            } else if ($state === 'gradedpartial') {
+            } else if ($status === 'partial') {
                 $partial++;
             }
         }

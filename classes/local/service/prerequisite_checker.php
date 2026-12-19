@@ -157,11 +157,15 @@ final class prerequisite_checker {
         if (!$conflicts) {
             return self::result('groups', self::STATUS_OK, 'prereq_groups', 'prereq_groups_ok');
         }
+        // A group that cannot be played as stored stops the game (issue #9): the quiz stays the
+        // plain quiz until the author fixes it, instead of running a state the game does not support.
+        $blocking = array_filter($conflicts, static fn(array $c): bool => !empty($c['blocking']));
+        usort($conflicts, static fn(array $a, array $b): int => (int)!empty($b['blocking']) <=> (int)!empty($a['blocking']));
         return self::result(
             'groups',
-            self::STATUS_WARNING,
+            $blocking ? self::STATUS_ERROR : self::STATUS_WARNING,
             'prereq_groups',
-            'prereq_groups_conflict',
+            $blocking ? 'prereq_groups_blocking' : 'prereq_groups_conflict',
             implode(' ', array_column($conflicts, 'message'))
         );
     }

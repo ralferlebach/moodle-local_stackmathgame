@@ -171,8 +171,7 @@ jobs:
           done
           if [ "$ready" != "1" ]; then
             echo "Der Moodle-Testserver ist nicht erreichbar geworden (letzter HTTP-Status: $code)."
-            python3 -I plugin/.github/redact_artifacts.py /tmp/moodle-server.log > /dev/null || true
-            cat /tmp/moodle-server.log || true
+            bash plugin/.github/show-redacted.sh -n 200 /tmp/moodle-server.log || true
             exit 1
           fi
           # Pre-flight: confirm the target answers before generating load. A dead server otherwise
@@ -181,8 +180,7 @@ jobs:
             "${{ steps.params.outputs.base_url }}/login/index.php" || true)
           if [ "$code" != "200" ]; then
             echo "Ziel ist nicht erreichbar (HTTP $code): ${{ steps.params.outputs.base_url }}"
-            python3 -I plugin/.github/redact_artifacts.py /tmp/moodle-server.log > /dev/null || true
-            cat /tmp/moodle-server.log || true
+            bash plugin/.github/show-redacted.sh -n 200 /tmp/moodle-server.log || true
             exit 1
           fi
           apache-jmeter-5.6.3/bin/jmeter -n \
@@ -198,7 +196,8 @@ jobs:
             -l results.jtl
       - name: Show Moodle server log on failure
         if: failure() && github.event.inputs.mode == 'selfcontained'
-        run: tail -100 /tmp/moodle-server.log || true
+        # Only through the redaction, fail closed (issue #18).
+        run: bash plugin/.github/show-redacted.sh -n 100 /tmp/moodle-server.log
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4

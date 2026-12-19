@@ -344,6 +344,78 @@ describe('the check under failure (re-audit N03)', () => {
     expect(h.onAnswer).not.toHaveBeenCalled();
   });
 
+  test('the native fallback sends only the answered question: other slots keep no step', async () => {
+    // Moodle saves every question whose fields are posted; with slot 2's fields left out (its
+    // sequence check among them) Moodle leaves slot 2 as it is.
+    const form = page(questionHtml(1, { ans1: '' }) + questionHtml(2, { ans1: '' }) + questionHtml(12, { ans1: '' }));
+    let sent = null;
+    form.requestSubmit = jest.fn(() => {
+      sent = Array.from(form.elements).filter((node) => node.name && !node.disabled).map((node) => node.name);
+    });
+    const h = startEngine({
+      handlers: {
+        local_stackmathgame_submit_answer: () => Promise.resolve({ processed: false, requiresnativefallback: true }),
+      },
+    });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:1_ans1').value = 'x^3';
+
+    await h.engine.check();
+    await settle();
+
+    expect(form.requestSubmit).toHaveBeenCalledTimes(1);
+    expect(sent.filter((name) => /^q9:1_/.test(name)).sort()).toEqual(['q9:1_-submit', 'q9:1_:sequencecheck', 'q9:1_ans1']);
+    expect(sent.filter((name) => /^q9:(2|12)_/.test(name))).toEqual([]);
+  });
+
+  test('without its own native button the active slot is not submitted through another question\'s', async () => {
+    // A quest page: slot 1 answered, its own check button is gone; slot 2's button is there.
+    const form = page(questionHtml(1, { ans1: '' }) + questionHtml(2, { ans1: 'stage two' }));
+    document.querySelector('input[name="q9:1_-submit"]').remove();
+    form.requestSubmit = jest.fn();
+    const h = startEngine({
+      handlers: {
+        local_stackmathgame_submit_answer: () => Promise.resolve({ processed: false, requiresnativefallback: true }),
+      },
+    });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:1_ans1').value = 'x^3';
+    form.dataset.formDirty = 'true';
+
+    await h.engine.check();
+    await settle();
+
+    // Never the other question's button: that would grade slot 2 with whatever it holds.
+    expect(form.requestSubmit).not.toHaveBeenCalled();
+    expect(field('q9:1_ans1').value).toBe('x^3');
+    expect(field('q9:2_ans1').value).toBe('stage two');
+    expect(form.dataset.formDirty).toBe('true');
+    expect(status().getAttribute('data-smg-status')).toBe('status_nofallback');
+  });
+
+  test('a button outside the attempt form or of a slot with a similar number is not the slot\'s', async () => {
+    const form = page(questionHtml(1, { ans1: '' }) + questionHtml(11, { ans1: '' }));
+    document.querySelector('input[name="q9:1_-submit"]').remove();
+    const outside = document.createElement('input');
+    outside.type = 'submit';
+    outside.name = 'q9:1_-submit';
+    document.body.appendChild(outside);
+    form.requestSubmit = jest.fn();
+    const h = startEngine({
+      handlers: {
+        local_stackmathgame_submit_answer: () => Promise.resolve({ processed: false, requiresnativefallback: true }),
+      },
+    });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:1_ans1').value = 'x^3';
+
+    await h.engine.check();
+    await settle();
+
+    expect(form.requestSubmit).not.toHaveBeenCalled();
+    expect(status().getAttribute('data-smg-status')).toBe('status_nofallback');
+  });
+
   test('a failed submit keeps the input and says it was not saved', async () => {
     const form = page(questionHtml(1, { ans1: '' }));
     const h = startEngine({

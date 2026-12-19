@@ -514,3 +514,101 @@ test('#5/#15 a quest page with the editor: the solved stages keep their stored a
     expect(after.slots[n].vars.ans1, `stage ${n}'s stored answer changed`).toBe(before.slots[n].vars.ans1);
   }
 });
+
+/**
+ * The server answers the game's submit with "use the native path" (an injected fault of the
+ * pageless path); everything else is real.
+ *
+ * @param {import('@playwright/test').Page} page The page.
+ */
+async function requireNativeFallback(page) {
+  await page.route('**/lib/ajax/service.php**', async (route) => {
+    const body = route.request().postData() || '';
+    if (!body.includes('local_stackmathgame_submit_answer')) {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify([{ error: false, data: { status: 'notprocessed', processed: false, requiresnativefallback: true } }]),
+    });
+  });
+}
+
+test('#5 the native fallback submits the answered slot itself, never another question', async ({ page }, info) => {
+  // A quest page holds three STACK questions; stage 1 is answered. The pageless path asks for the
+  // native one: the form is submitted with stage 1's own check button, for real, and only stage 1
+  // is graded. Without that button nothing is submitted - not with stage 2's - and the typed answer
+  // stays.
+  const editor = helper('editor', 'on').editor === 'on';
+  const seed = helper('seed', 'quest', 'rpg_default');
+  await system.signIn(page, seed.username, seed.password);
+  await enter(page, seed);
+  const before = stored(seed);
+  await requireNativeFallback(page);
+
+  await typeAnswer(page, editor, ['5']);
+  await waitForValidation(page, true);
+  const posts = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/mod\/quiz\/processattempt\.php/.test(request.url())) {
+      posts.push(request.url());
+    }
+  });
+  // Negative first: stage 1's native button is gone (an orphaned page), stage 2's is there.
+  // Removed just before the check: the question's own scripts render it late.
+  await page.evaluate(() => {
+    const own = Array.from(document.querySelectorAll('#responseform [type=submit]'))
+      .find((node) => /^q\d+:1_-submit$/.test(node.name));
+    if (own) {
+      own.remove();
+    }
+  });
+  const left = await page.evaluate(() => Array.from(document.querySelectorAll('#responseform [type=submit]'))
+    .map((node) => node.name));
+  expect(left.filter((name) => /^q\d+:1_-submit$/.test(name))).toEqual([]);
+  expect(left.filter((name) => /^q\d+:2_-submit$/.test(name))).toHaveLength(1);
+  const negative = await check(page);
+  // Nothing may follow the message: no late native submit either.
+  await page.waitForTimeout(1500);
+  const negativeposts = posts.slice();
+  const afterNegative = stored(seed);
+  const value = await page.locator('#responseform input[name$=":1_ans1"]').first().inputValue();
+
+  // Positive: a fresh page with its buttons; the same answer through the real native submit.
+  // The unsaved answer makes the reload ask first; that is accepted.
+  page.on('dialog', (dialog) => dialog.accept().catch(() => null));
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await waitForGame(page);
+  await typeAnswer(page, editor, ['5']);
+  await waitForValidation(page, true);
+  const navigation = page.waitForURL(/\/mod\/quiz\/attempt\.php/, { waitUntil: 'domcontentloaded', timeout: 90000 });
+  // Listened for before the click: a fast native submit is sent within the click.
+  const posted = page.waitForRequest((request) => request.method() === 'POST' && /processattempt\.php/.test(request.url()),
+    { timeout: 60000 });
+  await page.locator('.smg-action-check').first().click();
+  await posted;
+  await navigation;
+  await waitForGame(page);
+  const afterPositive = stored(seed);
+  const brief = (state) => Object.fromEntries([1, 2, 3].map((n) => [n, { state: state.slots[n].state, steps: state.slots[n].steps,
+    ans1: state.slots[n].vars.ans1 }]));
+  await record(info, 'native-fallback-slot', {
+    editor,
+    negative: { status: negative, posts: negativeposts.length, fieldkept: value, before: brief(before), after: brief(afterNegative) },
+    positive: { after: brief(afterPositive) },
+  });
+
+  expect(negative).toBe('status_nofallback');
+  expect(negativeposts, 'Something was submitted without the slot\'s own button').toEqual([]);
+  expect(value.replace(/\s/g, '')).toBe('5');
+  expect(brief(afterNegative), 'A question was graded although nothing may be submitted').toEqual(brief(before));
+
+  expect(afterPositive.slots[1].vars.ans1, 'Stage 1 was not stored by the native submit').toBe('5');
+  expect(afterPositive.slots[1].state).not.toBe(before.slots[1].state);
+  for (const n of [2, 3]) {
+    expect(afterPositive.slots[n].state, `stage ${n} was graded by stage 1's fallback`).toBe(before.slots[n].state);
+    expect(afterPositive.slots[n].steps, `stage ${n} got a step`).toEqual(before.slots[n].steps);
+  }
+});

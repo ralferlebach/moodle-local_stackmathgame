@@ -140,4 +140,59 @@ final class narrative_resolver_test extends advanced_testcase {
         $design = (object)['narrativejson' => '{not valid json'];
         $this->assertSame([], narrative_resolver::resolve($design, 'world_enter'));
     }
+    /**
+     * A scene given per language is shown in the user's language, its parent, English, or the first.
+     */
+    public function test_a_scene_given_per_language_speaks_the_users_language(): void {
+        $design = $this->make_design([
+            'world_enter' => ['de' => ['Willkommen.', ''], 'en' => ['Welcome.']],
+            'victory' => ['fr' => 'Bravo.'],
+            'defeat' => ['Legacy line.'],
+            'outro' => 'One line.',
+        ]);
+        $this->assertSame(['Welcome.'], narrative_resolver::lines_of(['de' => ['Willkommen.'], 'en' => ['Welcome.']], 'en'));
+        $raw = json_decode($design->narrativejson, true);
+        $this->assertSame(['Willkommen.'], narrative_resolver::lines_of($raw['world_enter'], 'de'));
+        $this->assertSame('de', narrative_resolver::language_of($raw['world_enter'], 'de_du'));
+        $this->assertSame('en', narrative_resolver::language_of($raw['world_enter'], 'es'));
+        $this->assertSame('fr', narrative_resolver::language_of($raw['victory'], 'de'));
+        $this->assertSame(['Bravo.'], narrative_resolver::lines_of($raw['victory'], 'de'));
+        // Not per language: a list or a line, unchanged.
+        $this->assertFalse(narrative_resolver::is_localised($raw['defeat']));
+        $this->assertFalse(narrative_resolver::is_localised($raw['outro']));
+        $this->assertFalse(narrative_resolver::is_localised(['World' => ['x']]));
+        $this->assertSame(['Legacy line.'], narrative_resolver::resolve($design, 'defeat'));
+        $this->assertSame(['One line.'], narrative_resolver::resolve($design, 'outro'));
+        // The resolver follows the current language (English on the test site).
+        $this->assertSame(['Welcome.'], narrative_resolver::resolve($design, 'world_enter'));
+        // Nothing that is not a line comes out.
+        $this->assertSame([], narrative_resolver::lines_of(['en' => ['nested' => ['x']]], 'en'));
+        $this->assertSame(['a'], narrative_resolver::lines_of(['a', ['b']], 'en'));
+    }
+
+    /**
+     * Editing a design in one language keeps the others; an unchanged fallback is not copied.
+     *
+     * @covers \local_stackmathgame\form\studio\design_edit_form
+     */
+    public function test_editing_one_language_keeps_the_others(): void {
+        $stored = json_encode([
+            'world_enter' => ['de' => ['Willkommen.'], 'en' => ['Welcome.']],
+            'victory' => ['en' => ['Well done.']],
+            'defeat' => ['Not yet.'],
+        ]);
+        $design = (object)['narrativejson' => $stored, 'uijson' => '{}', 'mechanicsjson' => '{}', 'slug' => 'x'];
+        $values = \local_stackmathgame\form\studio\design_edit_form::design_to_form($design, 'de');
+        $this->assertSame('Willkommen.', $values['narrative_world_enter']);
+        // The German editor sees the English fallback of "victory".
+        $this->assertSame('Well done.', $values['narrative_victory']);
+        $values['narrative_world_enter'] = "Willkommen, Held.\nLos geht's.";
+        $result = \local_stackmathgame\form\studio\design_edit_form::form_to_design((object)$values, 'de');
+        $narrative = json_decode($result['narrativejson'], true);
+        $this->assertSame(['Willkommen, Held.', "Los geht's."], $narrative['world_enter']['de']);
+        $this->assertSame(['Welcome.'], $narrative['world_enter']['en']);
+        // Unchanged fallback: not copied into German.
+        $this->assertSame(['en' => ['Well done.']], $narrative['victory']);
+        $this->assertSame(['Not yet.'], $narrative['defeat']);
+    }
 }

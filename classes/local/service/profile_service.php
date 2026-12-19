@@ -126,8 +126,11 @@ class profile_service {
      *   no longer counts for solves, rewards, quest stages, the HUD or the summary;
      * - a question used twice in one quiz is told apart by slot: then only the entry stored at
      *   that very slot counts;
-     * - a slot without a fixed question (a random slot) is identified by its slot number; what is
-     *   written there passed current_scene_slot(), which admits only draws from the slot's pool;
+     * - a slot without a fixed question (a random slot) is identified by its slot number, for a
+     *   question its pool can draw: a question that was fixed there and solved before the slot was
+     *   made random is not inherited when the pool does not hold it - current_scene_slot() refuses
+     *   its submit as well, so solve and submit agree (issue #22). Any draw of the pool counts: a
+     *   random slot is solved once, whichever of its questions the player had;
      * - a new version of a question is the same question bank entry, so the same scene;
      * - an entry without qbe (written before qbe was recorded) is attributed to nobody: from the
      *   slot alone it cannot be told which question was solved there. The 2026121600 upgrade step
@@ -140,6 +143,32 @@ class profile_service {
      */
     public static function scene_slots(array $progress, int $cmid): array {
         $stored = self::node_slots($progress, $cmid);
+        $scenes = [];
+        foreach (self::scene_keys($progress, $cmid) as $slot => $key) {
+            $scenes[$slot] = $stored[$key] ?? ($stored[(int)$key] ?? null);
+        }
+        return $scenes;
+    }
+
+    /**
+     * Where each scene of an activity is stored: current slot => storage key (issue #22).
+     *
+     * The single resolver behind scene_slots() and scene_entry_key(), so that what is read for a
+     * scene and what a writer updates for it are always the same entry. The rules are those of
+     * scene_slots(). Two of them are strict on purpose:
+     *
+     * - a random slot counts its entry only for a question its pool can draw (issue #22): a
+     *   question that was fixed there, solved, and is no longer in the pool after the slot was
+     *   made random, is not inherited by the slot - current_scene_slot() refuses its submit too;
+     * - an entry that is not an array (a bare state from very old data) or has no qbe belongs to
+     *   nobody, at a fixed slot as at a random one.
+     *
+     * @param array $progress The decoded progressjson.
+     * @param int $cmid The activity's course-module ID.
+     * @return array Current slot (int) => storage key (string); scenes without an entry are absent.
+     */
+    public static function scene_keys(array $progress, int $cmid): array {
+        $stored = self::node_slots($progress, $cmid);
         if (!$stored) {
             return [];
         }
@@ -151,57 +180,60 @@ class profile_service {
         $byqbe = [];
         foreach ($stored as $key => $entry) {
             if (is_array($entry) && !empty($entry['qbe'])) {
-                $byqbe[(int)$entry['qbe']][] = (int)$key;
+                $byqbe[(int)$entry['qbe']][] = (string)$key;
             }
         }
-        $scenes = [];
+        $keys = [];
         foreach ($layout as $slot) {
             $qbe = $current[$slot] ?? 0;
             $here = $stored[(string)$slot] ?? ($stored[$slot] ?? null);
             if (!$qbe) {
-                // No fixed question in this slot: the slot is the identity.
-                if ($here !== null) {
-                    $scenes[$slot] = $here;
+                // No fixed question in this slot: the slot is the identity, for a draw of its pool.
+                if (
+                    is_array($here) && !empty($here['qbe'])
+                        && question_map_service::random_slot_draws($cmid, $slot, (int)$here['qbe'])
+                ) {
+                    $keys[$slot] = (string)$slot;
                 }
                 continue;
             }
             if (is_array($here) && (int)($here['qbe'] ?? 0) === $qbe) {
-                $scenes[$slot] = $here;
+                $keys[$slot] = (string)$slot;
                 continue;
             }
             if (($uses[$qbe] ?? 0) === 1 && !empty($byqbe[$qbe])) {
                 // The question moved: its progress follows it.
-                $scenes[$slot] = $stored[(string)$byqbe[$qbe][0]] ?? $stored[$byqbe[$qbe][0]];
+                $keys[$slot] = $byqbe[$qbe][0];
             }
         }
-        return $scenes;
+        return $keys;
     }
 
     /**
-     * The key a scene's entry is stored under (issue #22).
+     * The key an existing scene's entry is stored under, or null when the scene has none (issue #22).
      *
      * Usually the scene's current slot; after a reorder, until the scene is next written, the slot
      * the question had before. Writers that update one field of an existing entry - the grant
-     * ledger - must write there, not at the current slot, which may hold another question's entry.
+     * ledger, an owed grant - must write there and only there: the current slot may hold another
+     * question's entry, or nothing at all. Writing to it anyway created a phantom entry without
+     * question or solve, while the scene's own entry stayed owed (issue #24).
      *
      * @param array $progress The decoded progressjson.
      * @param int $cmid The activity's course-module ID.
      * @param int $slot The scene's current slot.
-     * @param int $qbe The scene's question bank entry, 0 when unknown.
-     * @return string The storage key.
+     * @param int $qbe The scene's question bank entry; 0 accepts whatever the scene holds.
+     * @return string|null The storage key, or null when no entry of this question exists.
      */
-    public static function scene_storage_key(array $progress, int $cmid, int $slot, int $qbe): string {
-        $stored = self::node_slots($progress, $cmid);
-        $here = $stored[(string)$slot] ?? ($stored[$slot] ?? null);
-        if (!$qbe || !is_array($here) || empty($here['qbe']) || (int)$here['qbe'] === $qbe) {
-            return (string)$slot;
+    public static function scene_entry_key(array $progress, int $cmid, int $slot, int $qbe): ?string {
+        $key = self::scene_keys($progress, $cmid)[$slot] ?? null;
+        if ($key === null) {
+            return null;
         }
-        foreach ($stored as $key => $entry) {
-            if (is_array($entry) && (int)($entry['qbe'] ?? 0) === $qbe) {
-                return (string)$key;
-            }
+        $entry = self::node_slots($progress, $cmid)[$key] ?? null;
+        if (!is_array($entry) || ($qbe && (int)($entry['qbe'] ?? 0) !== $qbe)) {
+            return null;
         }
-        return (string)$slot;
+        return $key;
     }
 
     /**
@@ -271,6 +303,37 @@ class profile_service {
     }
 
     /**
+     * What a scene's entry counts as: "solved", "partial" or "none" (issue #9).
+     *
+     * One policy for every reader - the summary, the HUD, the node counts, navigation and the
+     * reward guards: a scene is solved once it reached full credit (the stored solve, or the best
+     * mark at the solve threshold), and stays solved when a later answer is wrong; it is partial
+     * while its best mark is above 0 without being solved. The last question state is not
+     * consulted where a mark or a solve is stored: under adaptivemultipart "complete" says the
+     * question was answered, not that it was right, and a later wrong answer changes the state but
+     * not what was earned. Entries from before marks were stored (a bare state, or an array with
+     * only a state) keep the meaning of their final state names: gradedright is solved,
+     * gradedpartial is partial - "complete" is neither.
+     *
+     * @param array|string|null $entry The scene's stored entry.
+     * @return string solved, partial or none.
+     */
+    public static function entry_status($entry): string {
+        if (is_array($entry) && (array_key_exists('solved', $entry) || array_key_exists('fraction', $entry))) {
+            $best = (float)($entry['fraction'] ?? 0.0);
+            if (!empty($entry['solved']) || $best >= self::SOLVED_FRACTION) {
+                return 'solved';
+            }
+            return $best > 0.0 ? 'partial' : 'none';
+        }
+        $state = is_array($entry) ? (string)($entry['state'] ?? '') : (string)$entry;
+        if ($state === 'gradedright') {
+            return 'solved';
+        }
+        return $state === 'gradedpartial' ? 'partial' : 'none';
+    }
+
+    /**
      * Return the state string for one scene of one activity.
      *
      * @param \stdClass $profile The profile record.
@@ -296,7 +359,7 @@ class profile_service {
     public static function solved_slots(\stdClass $profile, int $cmid): array {
         $solved = [];
         foreach (self::scene_slots(self::decode_json_field($profile->progressjson ?? '{}'), $cmid) as $slot => $data) {
-            if (is_array($data) && !empty($data['solved'])) {
+            if (self::entry_status($data) === 'solved') {
                 $solved[(int)$slot] = true;
             }
         }
@@ -312,8 +375,7 @@ class profile_service {
      * @return bool True when the stored progress marks it solved.
      */
     public static function is_slot_solved(\stdClass $profile, int $slot, int $cmid): bool {
-        $entry = self::node_entry($profile, $cmid, $slot);
-        return is_array($entry) && !empty($entry['solved']);
+        return self::entry_status(self::node_entry($profile, $cmid, $slot)) === 'solved';
     }
 
     /**
@@ -447,10 +509,10 @@ class profile_service {
             }
             foreach ($scenes as $slot) {
                 $tracked++;
-                $state = is_array($slot) ? (string)($slot['state'] ?? '') : (string)$slot;
-                if (in_array($state, ['gradedright', 'complete'], true)) {
+                $status = self::entry_status($slot);
+                if ($status === 'solved') {
                     $solved++;
-                } else if ($state === 'gradedpartial') {
+                } else if ($status === 'partial') {
                     $partial++;
                 }
             }

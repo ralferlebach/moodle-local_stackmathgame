@@ -27,13 +27,22 @@ namespace local_stackmathgame\local\service;
 /**
  * Which encounters a player has tamed, in which order, and which of them walk with the hero.
  *
- * An encounter is a scene - the question it was earned for (issue #22) - not a machine type: two
- * scenes showing the excavator are two encounters. It is tamed when the server's record says the
- * scene is solved; a wrong or partial answer, a repeat, a reload, going back or a new attempt
- * cannot add, double or reorder one. The machine an encounter showed is fixed when it is tamed and
- * stored with the scene ("machine"), so a later reorder of the quiz moves the encounter with its
- * question and keeps its machine. The order is the order of first solves ("solvedorder", ms,
- * falling back to "solvedat" and the slot for older entries).
+ * An encounter is a scene - one stored scene entry (issue #22) - not a machine type and not a
+ * question: two scenes showing the excavator are two encounters, and so are two slots that
+ * deliberately use the same question, and a random slot is one encounter whichever question of
+ * its pool it drew. It is tamed when the server's record says the scene is solved
+ * (profile_service::entry_status()); a wrong or partial answer, a repeat, a reload, going back or
+ * a new attempt cannot add, double or reorder one. The machine an encounter showed is fixed when it
+ * is tamed and stored with the scene ("machine"), so a later reorder of the quiz moves the
+ * encounter with its question and keeps its machine.
+ *
+ * Identity and order come from the acquisition number ("tameseq"): the server counts first solves
+ * per profile under the profile's lock and stores the number with the scene, so the order is
+ * recorded, never inferred - not from a slot, not from a clock (issue #30, re-audit 16.12.2026).
+ * Entries tamed before the number existed are ordered by when they were solved ("solvedorder",
+ * ms, else "solvedat"); where two of those share a time, their order was never recorded and is
+ * shown in storage order, flagged "legacyorder" (a 2026121700 upgrade gives them numbers in that
+ * order, once, and notes the tie).
  *
  * The browser receives the result (api::export_profile()) and only draws it.
  *
@@ -108,31 +117,40 @@ final class companion_service {
     public static function state(array $scenes, array $mechanics): array {
         $tamed = [];
         foreach ($scenes as $slot => $entry) {
-            if (!is_array($entry) || empty($entry['solved'])) {
+            if (!is_array($entry) || profile_service::entry_status($entry) !== 'solved') {
                 continue;
             }
             $machine = (string)($entry['machine'] ?? '') ?: (string)self::machine_for_slot((int)$slot, $mechanics);
             if ($machine === '') {
                 continue;
             }
+            $seq = (int)($entry['tameseq'] ?? 0);
             $tamed[] = [
-                // The encounter's identity is its question; a random slot's draw is its slot.
-                'encounter' => !empty($entry['qbe']) ? 'q' . (int)$entry['qbe'] : 's' . (int)$slot,
+                // One scene, one encounter: by its acquisition number; an entry from before the
+                // numbers existed by its current slot - the scene, not its question.
+                'encounter' => $seq > 0 ? 'e' . $seq : 's' . (int)$slot,
                 'slot' => (int)$slot,
                 'machine' => $machine,
-                'order' => (int)($entry['solvedorder'] ?? ((int)($entry['solvedat'] ?? $entry['lastsubmitted'] ?? 0) * 1000)),
+                'seq' => $seq,
+                'order' => (int)($entry['solvedorder'] ?? ((int)($entry['solvedat'] ?? 0) * 1000)),
+                'legacyorder' => $seq <= 0,
             ];
         }
-        usort($tamed, static fn(array $a, array $b): int => ($a['order'] <=> $b['order']) ?: ($a['slot'] <=> $b['slot']));
-        // One companion per encounter, whatever the stored data says.
-        $seen = [];
-        $tamed = array_values(array_filter($tamed, static function (array $t) use (&$seen): bool {
-            if (isset($seen[$t['encounter']])) {
-                return false;
+        // Numbered encounters in their recorded order; unnumbered (older) ones by their solve time,
+        // before every numbered one - they were all tamed before numbers were given.
+        usort($tamed, static function (array $a, array $b): int {
+            if ($a['seq'] > 0 && $b['seq'] > 0) {
+                return $a['seq'] <=> $b['seq'];
             }
-            $seen[$t['encounter']] = true;
-            return true;
-        }));
+            if ($a['seq'] > 0 || $b['seq'] > 0) {
+                return $a['seq'] > 0 ? 1 : -1;
+            }
+            return $a['order'] <=> $b['order'];
+        });
+        $tamed = array_map(static function (array $t): array {
+            unset($t['seq']);
+            return $t;
+        }, $tamed);
         $limit = self::limit_of($mechanics);
         $stage = '';
         foreach ((array)($mechanics['stages'] ?? []) as $candidate) {

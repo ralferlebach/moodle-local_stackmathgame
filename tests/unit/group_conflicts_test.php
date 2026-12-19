@@ -87,18 +87,43 @@ final class group_conflicts_test extends game_quiz_testcase {
     }
 
     /**
+     * Store a card as it is, past the save validation: what a changed quiz or old data leaves.
+     *
+     * @param int $slot The slot.
+     * @param callable $change Gets the decoded card and returns it changed.
+     */
+    private function store_raw(int $slot, callable $change): void {
+        global $DB;
+        $row = $DB->get_record('local_stackmathgame_questionmap', ['cmid' => $this->fixturecmid, 'slotnumber' => $slot]);
+        $DB->set_field('local_stackmathgame_questionmap', 'configjson', json_encode($change(json_decode($row->configjson, true))), [
+            'id' => $row->id,
+        ]);
+        $this->new_request();
+    }
+
+    /**
      * Every rule: a pick beyond the page, members that are no STACK questions, a member's own group
      * setting, a group of one, a branch to a variant - and an unknown mode, stored directly.
      */
     public function test_each_conflict_is_reported(): void {
         global $DB;
-        $this->group(1, ['mode' => slot_config_schema::GROUP_MODE_ALTERNATIVES, 'pick' => 5]);
-        $this->group(2, ['mode' => slot_config_schema::GROUP_MODE_QUEST]);
+        // The production rule: groups hold STACK questions only. Such a group card is not saved any
+        // more; stored as a changed quiz or old data leaves it, it is reported.
+        page_group_resolver::$testgroupqtypes = [];
+        $this->store_raw(1, static function (array $card): array {
+            $card['group'] = ['mode' => slot_config_schema::GROUP_MODE_ALTERNATIVES, 'pick' => 5, 'strategy' => 'random'];
+            return $card;
+        });
+        // A group setting on a later member of the page, and a group of one, are stored as such.
+        $this->store_raw(2, static function (array $card): array {
+            $card['group'] = ['mode' => slot_config_schema::GROUP_MODE_QUEST, 'pick' => 1, 'strategy' => 'random'];
+            return $card;
+        });
         $this->group(4, ['mode' => slot_config_schema::GROUP_MODE_QUEST]);
-        $card = flow_service::get_slot_config($this->fixturecmid, 4);
-        $card['branching']['gradedright'] = ['mode' => slot_config_schema::BRANCH_MODE_SLOT, 'target' => 3];
-        $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 4, $card));
-        $this->new_request();
+        $this->store_raw(4, static function (array $card): array {
+            $card['branching']['gradedright'] = ['mode' => slot_config_schema::BRANCH_MODE_SLOT, 'target' => 3];
+            return $card;
+        });
 
         $this->assertSame(
             ['ignored:2', 'pick:1', 'qtype:1', 'qtype:2', 'qtype:3', 'single:4', 'target:4'],
@@ -108,7 +133,8 @@ final class group_conflicts_test extends game_quiz_testcase {
             prerequisite_checker::check($this->fixturecmid),
             static fn($c) => $c['key'] === 'groups'
         ))[0];
-        $this->assertSame(prerequisite_checker::STATUS_WARNING, $check['status']);
+        // Members that are no STACK questions and a branch to a variant cannot be played: an error.
+        $this->assertSame(prerequisite_checker::STATUS_ERROR, $check['status']);
         $this->assertStringContainsString('slot 3', $check['message']);
 
         // An unknown mode is played as scenes - and said so.
@@ -119,6 +145,60 @@ final class group_conflicts_test extends game_quiz_testcase {
         $this->new_request();
         $this->assertSame(slot_config_schema::GROUP_MODE_SCENES, page_group_resolver::resolve($this->fixturecmid, 0, 1)['mode']);
         $this->assertContains('mode:1', $this->codes());
+    }
+
+    /**
+     * A group that cannot be played as stored is not played (issue #9): no group of other question
+     * types, no branch to a variant, no node across levels. A card that would create one is not
+     * saved; one left by a changed quiz stops the game - the attempt page stays the plain quiz and
+     * the game's web services refuse - until the author fixes it. Nothing is rebuilt silently.
+     */
+    public function test_a_group_that_cannot_be_played_is_neither_saved_nor_run(): void {
+        global $DB;
+        $this->group(1, ['mode' => slot_config_schema::GROUP_MODE_ALTERNATIVES, 'pick' => 1]);
+        $this->assertTrue(\local_stackmathgame\game\quiz_configurator::is_running($this->fixturecmid));
+
+        // A branch to a variant: refused, with the reason, and nothing stored.
+        $card = flow_service::get_slot_config($this->fixturecmid, 4);
+        $card['branching']['gradedright'] = ['mode' => slot_config_schema::BRANCH_MODE_SLOT, 'target' => 3];
+        $errors = flow_service::save_slot_config($this->fixturecmid, 4, $card);
+        $this->assertCount(1, $errors);
+        $this->assertStringContainsString('slot 3', $errors[0]);
+        $this->new_request();
+        $this->assertSame([], $this->codes(), 'The refused card was stored.');
+        // To the node itself it is fine.
+        $card['branching']['gradedright'] = ['mode' => slot_config_schema::BRANCH_MODE_SLOT, 'target' => 1];
+        $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 4, $card));
+        $this->new_request();
+
+        // Question types the game does not support in groups (the production rule): the group card
+        // is refused on a page whose members are no STACK questions.
+        page_group_resolver::$testgroupqtypes = [];
+        $this->new_request();
+        $first = flow_service::get_slot_config($this->fixturecmid, 1);
+        $first['group'] = ['mode' => slot_config_schema::GROUP_MODE_QUEST, 'pick' => 1, 'strategy' => 'first'];
+        $this->assertNotSame([], flow_service::save_slot_config($this->fixturecmid, 1, $first));
+        // The group stored before (with the type rule as the fixture allowed it) now stops the game.
+        $this->assertContains('qtype:1', $this->codes());
+        $this->assertFalse(\local_stackmathgame\game\quiz_configurator::is_running($this->fixturecmid));
+        $groups = array_filter(prerequisite_checker::check($this->fixturecmid), static fn($c) => $c['key'] === 'groups');
+        $this->assertSame(prerequisite_checker::STATUS_ERROR, array_values($groups)[0]['status']);
+        // Fixing it - the page back to scenes - starts the game again; saving the fix is allowed.
+        $first['group'] = ['mode' => slot_config_schema::GROUP_MODE_SCENES, 'pick' => 1, 'strategy' => 'first'];
+        $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 1, $first));
+        $this->new_request();
+        $this->assertTrue(\local_stackmathgame\game\quiz_configurator::is_running($this->fixturecmid));
+
+        // A node across levels, left by a change of the quiz's sections (a level starts inside the
+        // page): the game stops as well.
+        page_group_resolver::$testgroupqtypes = ['shortanswer'];
+        $this->group(1, ['mode' => slot_config_schema::GROUP_MODE_ALTERNATIVES, 'pick' => 1]);
+        $DB->insert_record('quiz_sections', (object)[
+            'quizid' => $this->fixturequizid, 'firstslot' => 2, 'heading' => 'Second level', 'shufflequestions' => 0,
+        ]);
+        $this->new_request();
+        $this->assertContains('level:1', $this->codes());
+        $this->assertFalse(\local_stackmathgame\game\quiz_configurator::is_running($this->fixturecmid));
     }
 
     /**

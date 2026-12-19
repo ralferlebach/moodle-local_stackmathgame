@@ -1,11 +1,14 @@
 {
-  "world_enter": [
-    "Wilde Maschinen versperren den Weg. Löse die Aufgaben, um sie zu zähmen."
-  ],
-  "victory": [
-    "Gezähmt! Die Maschine schließt sich dir an."
-  ],
-  "defeat": [
-    "Noch nicht – versuche es noch einmal."
-  ]
+  "world_enter": {
+    "de": ["Wilde Maschinen versperren den Weg. Löse die Aufgaben, um sie zu zähmen."],
+    "en": ["Wild machines block the way. Solve the tasks to tame them."]
+  },
+  "victory": {
+    "de": ["Gezähmt! Die Maschine schließt sich dir an."],
+    "en": ["Tamed! The machine joins you."]
+  },
+  "defeat": {
+    "de": ["Noch nicht – versuche es noch einmal."],
+    "en": ["Not yet – try again."]
+  }
 }

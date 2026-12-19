@@ -41,7 +41,8 @@ waited=0
 until up http://localhost:4444/status && up http://localhost:8000/; do
     if [ "$waited" -ge 60 ]; then
         echo "::error::chromedriver or the web server did not come up within 60s"
-        tail -n 20 /tmp/chromedriver.log /tmp/behat-web.log
+        # The web log holds request URLs (sesskeys): only through the redaction, fail closed.
+        bash "$(dirname "$0")/show-redacted.sh" -n 20 /tmp/chromedriver.log /tmp/behat-web.log
         exit 1
     fi
     sleep 1
