@@ -152,7 +152,10 @@ final class prerequisite_checker {
         try {
             $conflicts = page_group_resolver::conflicts($cmid);
         } catch (\Throwable $e) {
-            return self::result('groups', self::STATUS_OK, 'prereq_groups', 'prereq_perpage_unknown');
+            // Not checked is not fine (issue #9): a group that could not be read is not let through
+            // as playable. The game stays off and the reason is shown, until the check succeeds.
+            debugging('Page groups of cm ' . $cmid . ' could not be checked: ' . $e->getMessage(), DEBUG_DEVELOPER);
+            return self::result('groups', self::STATUS_ERROR, 'prereq_groups', 'prereq_groups_unknown', get_class($e));
         }
         if (!$conflicts) {
             return self::result('groups', self::STATUS_OK, 'prereq_groups', 'prereq_groups_ok');

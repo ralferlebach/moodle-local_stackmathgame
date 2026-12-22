@@ -4,6 +4,7 @@
 #   .github/redact_artifacts.py  removes session data from artefacts, refuses an unclean upload
 #   .github/start-db.sh          database from the first registry that serves it, ready before use
 #   .github/show-redacted.sh     a log in the public job log only redacted, nothing when redaction fails
+#   .github/redact-or-withhold.sh  artefacts redacted before upload, deleted when redaction fails
 # Runs offline: git and docker are replaced by stubs, the repository is a local bare repository.
 #   bash tests/ci/ci_tools_test.sh
 set -u
@@ -140,4 +141,52 @@ raw="$(grep -nE '(tail|cat)[^|]*(moodle-server|behat-web|server-tail|unanswered)
 check "$raw" "" "kein ungefiltertes Serverlog in Workflows und Helfern"
 raw="$(grep -nE 'redact_artifacts\.py[^\n]*\|\| *true' "$here"/.github/workflows/*.yml || true)"
 check "$raw" "" "keine Redaktion mit '|| true'"
+# Re-audit 21.12. (#18): header names in any case, name/value objects in any field order, headers as
+# JSON keys - and a credential in a form no rule rewrites withholds the artefact. Fake values only.
+{
+  echo "authorization: Bearer SYNTHETIC_ABC_1234567890"
+  echo "Proxy-Authorization: Basic U1lOVEhFVElDOnNlY3JldA=="
+  echo '{"value":"SYNTHETIC_COOKIE_ABC","name":"MoodleSession"}'
+  echo '"headers":[{"value":"Bearer SYNTHETICHDRVALUE99","name":"AUTHORIZATION"}]'
+  echo '{\"value\":\"SYNTHETIC_ESCAPED_COOKIE\",\"name\":\"MoodleSession\"}'
+  echo '{"Authorization":"Bearer SYNTHETICJSONHDR1234","cookie":"a=SYNTHETICJSONCOOKIE"}'
+  echo "set-cookie: MoodleSession=SYNTHETICSETCOOKIE; path=/"
+  echo "kept line"
+} > "$work/logs/cases.log"
+out="$(GITHUB_TOKEN='' bash "$show" "$work/logs/cases.log" 2>&1)"; rc=$?
+check "$rc" 0 "Groß-/Kleinschreibung und Feldreihenfolge: redigiert gezeigt"
+printf '%s' "$out" | grep -q "SYNTHETIC"; check $? 1 "keine der Fake-Zugangsdaten sichtbar"
+printf '%s' "$out" | grep -q "kept line"; check $? 0 "der Rest des Logs bleibt lesbar"
+# An unknown format: a bearer token outside any header the rules know - withheld, not shown.
+echo "trace: token was bearer SYNTHETICUNKNOWNFORMAT123 in a free-text field" > "$work/logs/unknown.log"
+out="$(GITHUB_TOKEN='' bash "$show" "$work/logs/unknown.log" 2>&1)"; rc=$?
+check "$rc" 1 "unbekanntes Format: rot"
+printf '%s' "$out" | grep -q "SYNTHETICUNKNOWNFORMAT123"; check $? 1 "unbekanntes Format: nichts gezeigt"
+# Artefacts before upload: redacted in place, or withheld (deleted) when anything is left.
+withhold="$here/.github/redact-or-withhold.sh"
+mkdir -p "$work/art/ok" "$work/art/bad"
+cp "$work/logs/cases.log" "$work/art/ok/"
+GITHUB_TOKEN='' bash "$withhold" "$work/art/ok" "$work/art/missing" > /dev/null 2>&1; rc=$?
+check "$rc" 0 "Artefakt redigiert, fehlender Pfad übergangen"
+grep -q "SYNTHETIC" "$work/art/ok/cases.log"; check $? 1 "Artefakt ohne Fake-Zugangsdaten"
+cp "$work/logs/unknown.log" "$work/art/bad/"
+GITHUB_TOKEN='' bash "$withhold" "$work/art/bad" > /dev/null 2>&1; rc=$?
+check "$rc" 1 "nicht redigierbares Artefakt: rot"
+[ -e "$work/art/bad" ]; check $? 1 "nicht redigierbares Artefakt zurückgehalten (gelöscht)"
+# Every upload of every workflow waits for a redaction step's success.
+ungated="$(python3 - "$here"/.github/workflows/*.yml <<'PY'
+import re, sys
+bad = []
+for f in sys.argv[1:]:
+    lines = open(f).read().split('\n')
+    for i, line in enumerate(lines):
+        if 'actions/upload-artifact' in line:
+            cond = ' '.join(l for l in lines[max(0, i - 2):i] if l.strip().startswith('if:'))
+            if 'steps.redact' not in cond and 'success()' not in cond:
+                bad.append(f'{f.split("/")[-1]}:{i + 1}')
+print(' '.join(bad))
+PY
+)"
+check "$ungated" "" "jeder Upload wartet auf eine erfolgreiche Redaktion"
+
 exit $fail

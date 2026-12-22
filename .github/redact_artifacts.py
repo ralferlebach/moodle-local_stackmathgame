@@ -9,15 +9,17 @@ is on it. Their artefacts are still public to everybody who can read the reposit
 whatever looks like a credential is removed anyway:
 
   - Moodle session cookies (MoodleSession*), sesskey, web service tokens (wstoken/token),
-    passwords in form posts and JSON, Authorization and Cookie/Set-Cookie header values;
+    passwords in form posts and JSON, Authorization and Cookie/Set-Cookie header values - in any
+    letter case, and in name/value objects whatever the order of their fields;
   - GitHub tokens by their prefixes (ghp_, gho_, ghs_, ghu_, ghr_, github_pat_).
 
 It rewrites text files in place, and the text entries of zip archives (Playwright traces, the HTML
 report's data) and of .gz files. Images and videos are left alone; they hold no request data.
 
-Afterwards it scans everything again, including the archives, and fails if a pattern is left or if
-the value of any --secret-env variable (e.g. the job's GITHUB_TOKEN, passed in only for this check)
-occurs anywhere. A failed scan means: do not upload.
+Afterwards it scans everything again, including the archives, and fails if a pattern is left, if a
+credential-like form no rule rewrites is found (a bearer or basic token, a session id in another
+format), or if the value of any --secret-env variable (e.g. the job's GITHUB_TOKEN, passed in only
+for this check) occurs anywhere. A failed scan means: do not upload.
 """
 
 import argparse
@@ -30,17 +32,41 @@ import zipfile
 
 R = '<redacted>'
 # (name, regex, replacement). Values stop at the usual delimiters of URLs, headers, JSON and HTML.
+# Header and cookie names whose values are credentials, in any case (HTTP header names are
+# case-insensitive; HAR, traces and logs write them as they please).
+SENSITIVE_NAMES = r'(?:authorization|proxy-authorization|cookie|set-cookie|x-moodle-sesskey|moodlesession[a-z0-9_]*|sesskey|wstoken|token|logintoken|password)'
+# A JSON string, escaped quotes included.
+JSTR = r'"(?:[^"\\]|\\.)*"'
 RULES = [
-    ('moodlesession', re.compile(r'(MoodleSession[A-Za-z0-9_]*=)[^;&"\'\s\\<>]+'), r'\1' + R),
-    ('cookie-json', re.compile(r'("name"\s*:\s*"MoodleSession[A-Za-z0-9_]*"\s*,\s*"value"\s*:\s*")[^"]*'), r'\1' + R),
-    ('sesskey', re.compile(r'(sesskey(?:%22%3A%22|"\s*:\s*"|\\"\s*:\s*\\"|=|%3D))[A-Za-z0-9]{6,}'), r'\1' + R),
-    ('logintoken', re.compile(r'(logintoken(?:=|"\s*:\s*"|%3D))[A-Za-z0-9]{8,}'), r'\1' + R),
-    ('wstoken', re.compile(r'((?:ws)?token(?:=|"\s*:\s*"|%3D))[A-Fa-f0-9]{16,}'), r'\1' + R),
-    ('password-form', re.compile(r'((?:^|[?&])password=)[^&\s"\']+', re.M), r'\1' + R),
-    ('password-json', re.compile(r'("password"\s*:\s*")[^"]*'), r'\1' + R),
-    ('auth-header', re.compile(r'("name"\s*:\s*"(?:Authorization|authorization)"\s*,\s*"value"\s*:\s*")[^"]*'), r'\1' + R),
-    ('auth-line', re.compile(r'((?:^|\s)Authorization:\s*)\S.*', re.M), r'\1' + R),
+    ('moodlesession', re.compile(r'(MoodleSession[A-Za-z0-9_]*=)[^;&"\'\s\\<>]+', re.I), r'\1' + R),
+    ('sesskey', re.compile(r'(sesskey(?:%22%3A%22|"\s*:\s*"|\\"\s*:\s*\\"|=|%3D))[A-Za-z0-9]{6,}', re.I), r'\1' + R),
+    ('logintoken', re.compile(r'(logintoken(?:=|"\s*:\s*"|%3D))[A-Za-z0-9]{8,}', re.I), r'\1' + R),
+    ('wstoken', re.compile(r'((?:ws)?token(?:=|"\s*:\s*"|%3D))[A-Fa-f0-9]{16,}', re.I), r'\1' + R),
+    ('password-form', re.compile(r'((?:^|[?&])password=)[^&\s"\']+', re.M | re.I), r'\1' + R),
+    ('password-json', re.compile(r'("password"\s*:\s*")(?:[^"\\]|\\.)*', re.I), r'\1' + R),
+    # Header lines of logs and dumps, whatever their case: the whole value goes.
+    ('auth-line', re.compile(r'((?:^|[\s"\'{,])(?:proxy-)?authorization\s*:\s*)(?!' + re.escape(R) + r')[^\r\n"]+', re.M | re.I),
+     r'\1' + R),
+    ('cookie-line', re.compile(r'((?:^|[\s"\'{,])(?:set-)?cookie\s*:\s*)(?!' + re.escape(R) + r')[^\r\n"]+', re.M | re.I), r'\1' + R),
+    # Headers as a JSON object ({"Authorization": "...", "cookie": "..."}), in any case.
+    ('header-json', re.compile(r'("(?:proxy-)?authorization"\s*:\s*|"(?:set-)?cookie"\s*:\s*)"(?!' + re.escape(R) + r')(?:[^"\\]|\\.)*"', re.I),
+     r'\1"' + R + '"'),
     ('github-token', re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'), R),
+]
+# Name/value objects (HAR headers and cookies, Playwright traces, storage state): the value of a
+# sensitive name is removed whatever the order of the fields, and in escaped JSON inside strings too.
+PAIR_RULES = [
+    ('pair-json', re.compile(r'\{[^{}]*?"name"\s*:\s*"' + SENSITIVE_NAMES + r'"[^{}]*?\}', re.I),
+     re.compile(r'("value"\s*:\s*)' + JSTR)),
+    ('pair-json-escaped', re.compile(r'\{[^{}]*?\\"name\\"\s*:\s*\\"' + SENSITIVE_NAMES + r'\\"[^{}]*?\}', re.I),
+     re.compile(r'(\\"value\\"\s*:\s*)\\"(?:[^"\\]|\\\\.)*?\\"')),
+]
+# Only searched for, after the redaction: forms no rule above rewrites. Found, the artefact is not
+# published (fail closed) - a credential in an unknown format is still a credential.
+SUSPECT = [
+    ('bearer', re.compile(r'\bbearer\s+(?!' + re.escape(R) + r')[A-Za-z0-9._~+/=-]{12,}', re.I)),
+    ('basic-auth', re.compile(r'\bbasic\s+(?!' + re.escape(R) + r')[A-Za-z0-9+/]{16,}={0,2}', re.I)),
+    ('moodlesession-other', re.compile(r'moodlesession[a-z0-9_]*["\']?\s*[:=,]\s*["\']?(?!' + re.escape(R) + r')[a-z0-9]{20,}', re.I)),
 ]
 # Media is never request data. Everything else is redacted when it decodes as text - trace resources
 # (request and response bodies) are stored as .dat.
@@ -53,6 +79,14 @@ def redact_text(text, counts):
         text, n = rx.subn(repl, text)
         if n:
             counts[name] = counts.get(name, 0) + n
+    for name, objrx, valuerx in PAIR_RULES:
+        def scrub(m, valuerx=valuerx, name=name):
+            obj, k = valuerx.subn(lambda v: v.group(1) + ('\\"' if name.endswith('escaped') else '"') + R
+                                  + ('\\"' if name.endswith('escaped') else '"'), m.group(0))
+            if k:
+                counts[name] = counts.get(name, 0) + k
+            return obj
+        text = objrx.sub(scrub, text)
     return text
 
 
@@ -123,6 +157,15 @@ def scan_bytes(name, data, secrets, hits):
             if R not in m.group(0):
                 hits.append((name, rname))
                 break
+    for rname, objrx, valuerx in PAIR_RULES:
+        for m in objrx.finditer(text):
+            for v in valuerx.finditer(m.group(0)):
+                if R not in v.group(0):
+                    hits.append((name, rname))
+                    break
+    for rname, rx in SUSPECT:
+        if rx.search(text):
+            hits.append((name, 'suspect:' + rname))
 
 
 def files(paths):

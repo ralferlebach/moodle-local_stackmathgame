@@ -368,6 +368,40 @@ describe('the check under failure (re-audit N03)', () => {
     expect(sent.filter((name) => /^q9:(2|12)_/.test(name))).toEqual([]);
   });
 
+  test('an answer the quiz stored and the game did not count is shown, not sent natively again', async () => {
+    // The question engine stored the answer; the game refused to count it (busy scene). The old
+    // page must not be submitted natively - that would send the answer twice. The stored state is
+    // shown, an edit typed while the check ran is kept (unsaved), and nothing goes to the mode.
+    const form = page(questionHtml(1, { ans1: '' }) + questionHtml(2, { ans1: '' }));
+    form.requestSubmit = jest.fn();
+    const fragments = jest.fn(() => fragment(questionHtml(1, { ans1: 'x^3' }, { seq: 2 })));
+    const h = startEngine({
+      handlers: {
+        local_stackmathgame_submit_answer: () => {
+          // The player goes on typing while the request runs.
+          field('q9:1_ans1').value = 'x^4';
+          return Promise.resolve({ status: 'notprocessed', processed: false, qesaved: true, requiresnativefallback: false });
+        },
+        local_stackmathgame_get_question_fragment: fragments,
+      },
+    });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    const onAnswer = jest.fn();
+    if (h.game) {
+      h.game.onAnswer = onAnswer;
+    }
+    field('q9:1_ans1').value = 'x^3';
+
+    await h.engine.check();
+    await settle();
+
+    expect(form.requestSubmit).not.toHaveBeenCalled();
+    expect(fragments).toHaveBeenCalledTimes(1);
+    expect(status().getAttribute('data-smg-status')).toBe('status_savednotcounted');
+    expect(field('q9:1_ans1').value).toBe('x^4');
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
   test('without its own native button the active slot is not submitted through another question\'s', async () => {
     // A quest page: slot 1 answered, its own check button is gone; slot 2's button is there.
     const form = page(questionHtml(1, { ans1: '' }) + questionHtml(2, { ans1: 'stage two' }));

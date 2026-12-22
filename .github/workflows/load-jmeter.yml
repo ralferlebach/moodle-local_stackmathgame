@@ -198,8 +198,15 @@ jobs:
         if: failure() && github.event.inputs.mode == 'selfcontained'
         # Only through the redaction, fail closed (issue #18).
         run: bash plugin/.github/show-redacted.sh -n 100 /tmp/moodle-server.log
+      # Public artefacts: redacted first, withheld if anything is left (issue #18).
+      - name: Redact before upload
+        id: redact1
+        if: ${{ always() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash plugin/.github/redact-or-withhold.sh "results.jtl"
       - name: Upload results
-        if: always()
+        if: ${{ always() && steps.redact1.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: jmeter-results

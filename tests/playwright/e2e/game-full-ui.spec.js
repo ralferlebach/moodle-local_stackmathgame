@@ -413,6 +413,10 @@ for (const mode of SELECTED) {
           leaveWarnings.filter((w) => w.expected).length,
           'Leaving with an unchecked edit did not warn'
         ).toBe(1);
+        // What was excluded as Moodle core is never silent: it is on the report and in the summary.
+        (trouble.coreExcluded || []).forEach((line) => {
+          test.info().annotations.push({ type: 'excluded as Moodle core', description: line });
+        });
         const report = diag.describeTrouble(trouble);
         expect(report, `The browser reported problems during the journey:\n\n${report}`).toBe('');
       });

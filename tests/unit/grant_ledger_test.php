@@ -479,11 +479,15 @@ final class grant_ledger_test extends game_quiz_testcase {
         $this->assertDebuggingCalled();
         $profileid = (int)$DB->get_field('local_stackmathgame_profile', 'id', ['userid' => $this->student->id]);
         $qbe = (int)$this->stored()[1]['qbe'];
+        // The task the failed grant queued: bound to its note (re-audit 21.12., #24).
+        $pendingid = (string)$this->stored()[1]['pendinggrant']['id'];
+        $itemkey = (string)$this->stored()[1]['pendinggrant']['itemkey'];
         $DB->delete_records('task_adhoc', ['classname' => '\\' . retry_stash_grant::class]);
 
         $task = new retry_stash_grant();
         $task->set_custom_data((object)['profileid' => $profileid, 'cmid' => $this->fixturecmid, 'quizid' => $this->fixturequizid,
-            'slot' => 1, 'qbe' => $qbe, 'stashitemid' => 0, 'itemkey' => '', 'attempt' => retry_stash_grant::MAX_ATTEMPTS]);
+            'slot' => 1, 'qbe' => $qbe, 'stashitemid' => 0, 'itemkey' => $itemkey, 'pendingid' => $pendingid,
+            'attempt' => retry_stash_grant::MAX_ATTEMPTS]);
         ob_start();
         $task->execute();
         ob_end_clean();

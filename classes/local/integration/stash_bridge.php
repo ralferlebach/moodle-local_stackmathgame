@@ -171,6 +171,11 @@ final class stash_bridge {
      * @param string $pendingid The owed note the retry was queued for; '' binds none. A retry pays
      *     only the very debt it was queued for: after a reset and a new solve the scene owes a new
      *     grant with its own note and its own task, and an older task refuses (issue #24).
+     * @param int $generation For a retry whose note could not be written: the solve it was queued
+     *     for (the scene's "solvedorder"). A new solve of the scene is another debt; it is refused.
+     * @param bool $retry True for a retry (the task). A retry bound to neither a note nor a solve -
+     *     a task queued before debts had an identity - pays only a note without identity of that
+     *     same era; anything else it could pay would be a debt it was never queued for.
      * @return array|null The grant (stash, itemkey, stashitemid) or a refusal (refused, ...), or null
      *     when the scene's grant was already decided.
      */
@@ -183,12 +188,15 @@ final class stash_bridge {
         int $qbe = 0,
         int $expecteditem = 0,
         string $expecteditemkey = '',
-        string $pendingid = ''
+        string $pendingid = '',
+        int $generation = 0,
+        bool $retry = false
     ): ?array {
         global $DB;
 
         $ps = \local_stackmathgame\local\service\profile_service::class;
-        $expected = ['stashitemid' => $expecteditem, 'itemkey' => $expecteditemkey, 'pendingid' => $pendingid];
+        $expected = ['stashitemid' => $expecteditem, 'itemkey' => $expecteditemkey, 'pendingid' => $pendingid,
+            'generation' => $generation, 'retry' => $retry];
         $grantlock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_grant')
             ->get_lock('grant' . (int)$profile->id . '_' . $cmid . '_' . ($qbe ? 'q' . $qbe : 's' . $slot), 10);
         if (!$grantlock) {
@@ -197,16 +205,15 @@ final class stash_bridge {
         $itemlock = null;
         $profilelocked = false;
         try {
-            for ($round = 1; $round <= 2; $round++) {
-                // A first read, for the item lock only.
+            for ($round = 1; $round <= 3; $round++) {
+                // A first read, for the item lock only: it decides nothing. Already paid needs no
+                // write and is returned; every other final answer - a refusal, a debt to clear - is
+                // decided again under the profile lock below (issue #24).
                 $first = self::decide((int)$profile->id, $cmid, $quizid, $slot, $slotdata, $qbe, $expected);
-                if ($first['final']) {
-                    if (!empty($first['neutralise'])) {
-                        self::clear_pending($profile, $cmid, $qbe, $slot);
-                    }
-                    return $first['result'];
+                if ($first['final'] && $first['result'] === null) {
+                    return null;
                 }
-                $itemlock = self::item_lock($first);
+                $itemlock = $first['final'] ? null : self::item_lock($first);
                 \local_stackmathgame\local\testing\race_barrier::reach('grant_before_profile_lock');
                 $ps::lock_profile((int)$profile->id);
                 $profilelocked = true;
@@ -219,11 +226,11 @@ final class stash_bridge {
                 $now = self::decide((int)$profile->id, $cmid, $quizid, $slot, $slotdata, $qbe, $expected);
                 if ($now['final']) {
                     if (!empty($now['neutralise'])) {
-                        self::clear_pending_holding_lock((int)$profile->id, $now['progress'], $cmid, $qbe, $slot);
+                        self::clear_pending_holding_lock((int)$profile->id, $now['progress'], $cmid, $qbe, $slot, $expected);
                     }
                     return $now['result'];
                 }
-                if (self::item_lock_name($now) !== self::item_lock_name($first)) {
+                if ($first['final'] || self::item_lock_name($now) !== self::item_lock_name($first)) {
                     // The reward changed between the two reads: the lock held is the wrong one.
                     $ps::unlock_profile((int)$profile->id);
                     $profilelocked = false;
@@ -303,7 +310,7 @@ final class stash_bridge {
             if (!empty($scene['grants']['stash'])) {
                 return ['final' => true, 'result' => null];
             }
-            if ($expected['pendingid'] !== '' && (string)($scene['pendinggrant']['id'] ?? '') !== $expected['pendingid']) {
+            if (!self::is_this_debt($scene, $expected)) {
                 // Not the debt this retry was queued for: it was paid or cleared, and whatever the
                 // scene owes now has its own note and its own task (issue #24).
                 return ['final' => true, 'result' => ['refused' => 'notowed', 'stashitemid' => 0]];
@@ -442,6 +449,34 @@ final class stash_bridge {
     }
 
     /**
+     * Whether the scene still owes the very debt a grant was asked for (issue #24).
+     *
+     * The grant at the answer itself (not a retry) is the debt. A retry is bound to the note it was
+     * queued for (its id); a retry whose note could not be written is bound to the solve that owed
+     * it ("solvedorder"): after a reset and a new solve the scene owes another grant, with a note
+     * and a task of its own. A retry bound to neither - queued before debts had an identity - pays
+     * only a note without identity of that era; it never takes over a debt it was not queued for.
+     *
+     * @param array $scene The scene's entry, read under the profile lock or for the first read.
+     * @param array $expected The grant's binding (see grant_once()).
+     * @return bool True when this is the debt asked for.
+     */
+    public static function is_this_debt(array $scene, array $expected): bool {
+        $note = is_array($scene['pendinggrant'] ?? null) ? $scene['pendinggrant'] : null;
+        $noteid = $note !== null ? (string)($note['id'] ?? '') : null;
+        if ($expected['pendingid'] !== '') {
+            return $noteid === $expected['pendingid'];
+        }
+        if (!empty($expected['generation'])) {
+            return (int)($scene['solvedorder'] ?? 0) === (int)$expected['generation'];
+        }
+        if (!empty($expected['retry'])) {
+            return $noteid === '';
+        }
+        return true;
+    }
+
+    /**
      * Take a grant lock or fail.
      *
      * @param string $key The lock key.
@@ -540,9 +575,25 @@ final class stash_bridge {
         } catch (\Throwable $e) {
             debugging('local_stackmathgame stash_bridge could not record the owed grant: ' . $e->getMessage(), DEBUG_DEVELOPER);
             // The note could not be written (a busy profile, say); the retry must not be lost with it.
-            // Unbound to a note, the task decides everything again under the lock before paying.
+            // Without a note it is bound to the solve that owes it - the scene's "solvedorder", read
+            // here without the lock - so after a reset and a new solve it cannot pay that new debt
+            // (issue #24). A scene without that mark owes nothing this task could prove.
             try {
-                \local_stackmathgame\task\retry_stash_grant::queue($profileid, $cmid, $quizid, $slot, 1, $qbe);
+                $generation = self::solve_generation($profileid, $cmid, $slot, $qbe);
+                if ($generation > 0) {
+                    \local_stackmathgame\task\retry_stash_grant::queue(
+                        $profileid,
+                        $cmid,
+                        $quizid,
+                        $slot,
+                        1,
+                        $qbe,
+                        0,
+                        '',
+                        '',
+                        $generation
+                    );
+                }
             } catch (\Throwable $queueerror) {
                 debugging(
                     'local_stackmathgame stash_bridge could not queue the retry: ' . $queueerror->getMessage(),
@@ -554,6 +605,31 @@ final class stash_bridge {
                 $ps::unlock_profile($profileid);
             }
         }
+    }
+
+    /**
+     * The solve a scene's debt comes from: its "solvedorder", or 0 when it has none (issue #24).
+     *
+     * @param int $profileid The profile.
+     * @param int $cmid The activity.
+     * @param int $slot The slot in the attempt's layout.
+     * @param int $qbe The question the scene was solved for.
+     * @return int The scene's solvedorder, 0 when the scene is not solved or unknown.
+     */
+    private static function solve_generation(int $profileid, int $cmid, int $slot, int $qbe): int {
+        global $DB;
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $json = $DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $profileid]);
+        if ($json === false) {
+            return 0;
+        }
+        $progress = $ps::decode_json_field($json);
+        $sceneslot = $ps::current_scene_slot($cmid, $slot, $qbe);
+        $scene = $sceneslot === null ? null : ($ps::scene_slots($progress, $cmid)[$sceneslot] ?? null);
+        if (!is_array($scene) || $ps::entry_status($scene) !== 'solved' || ($qbe && (int)($scene['qbe'] ?? 0) !== $qbe)) {
+            return 0;
+        }
+        return (int)($scene['solvedorder'] ?? 0);
     }
 
     /**
@@ -591,32 +667,25 @@ final class stash_bridge {
     }
 
     /**
-     * Remove an owed grant that can no longer be paid (question gone or replaced, progress reset).
-     *
-     * @param \stdClass $profile The game profile.
-     * @param int $cmid The quiz course-module ID.
-     * @param int $qbe The question bank entry the grant was owed for.
-     * @param int $slot The slot it was owed at.
-     */
-    private static function clear_pending(\stdClass $profile, int $cmid, int $qbe, int $slot): void {
-        $ps = \local_stackmathgame\local\service\profile_service::class;
-        $ps::modify_progress((int)$profile->id, static function (array $progress) use ($cmid, $qbe, $slot): ?array {
-            return self::without_pending($progress, $cmid, $qbe, $slot);
-        });
-    }
-
-    /**
-     * clear_pending() for a caller that holds the profile lock and has just read the progress.
+     * Clear this grant's owed note, for a caller that holds the profile lock and has just read the progress.
      *
      * @param int $profileid The profile.
      * @param array $progress The progress as read under the lock.
      * @param int $cmid The quiz course-module ID.
      * @param int $qbe The question bank entry the grant was owed for.
      * @param int $slot The slot it was owed at.
+     * @param array $expected The grant's binding (see grant_once()).
      */
-    private static function clear_pending_holding_lock(int $profileid, array $progress, int $cmid, int $qbe, int $slot): void {
+    private static function clear_pending_holding_lock(
+        int $profileid,
+        array $progress,
+        int $cmid,
+        int $qbe,
+        int $slot,
+        array $expected
+    ): void {
         $ps = \local_stackmathgame\local\service\profile_service::class;
-        $new = self::without_pending($progress, $cmid, $qbe, $slot);
+        $new = self::without_pending($progress, $cmid, $qbe, $slot, $expected);
         if ($new === null) {
             return;
         }
@@ -628,23 +697,49 @@ final class stash_bridge {
     }
 
     /**
-     * The progress without this grant's owed note, or null when there is none.
+     * The progress without this grant's owed note, or null when there is none (issue #24).
+     *
+     * Only the note of this debt, at this scene's entry: the entry the scene owns today, or - when
+     * the question is gone - an entry of this question that no current scene owns. Another scene of
+     * the same question (a second use, a random slot that drew it) keeps its own note, and a note
+     * with another identity than the one this grant was bound to is left as it is.
      *
      * @param array $progress The progress.
      * @param int $cmid The quiz course-module ID.
      * @param int $qbe The question bank entry the grant was owed for.
-     * @param int $slot The slot it was owed at.
+     * @param int $slot The slot it was owed at (in the attempt's layout).
+     * @param array $expected The grant's binding (see grant_once()).
      * @return array|null The changed progress, or null when nothing was owed.
      */
-    private static function without_pending(array $progress, int $cmid, int $qbe, int $slot): ?array {
+    private static function without_pending(array $progress, int $cmid, int $qbe, int $slot, array $expected): ?array {
         $ps = \local_stackmathgame\local\service\profile_service::class;
-        $changed = false;
-        foreach ($ps::node_slots($progress, $cmid) as $key => $entry) {
-            $mine = $qbe ? (int)($entry['qbe'] ?? 0) === $qbe : (string)$key === (string)$slot;
-            if (is_array($entry) && $mine && !empty($entry['pendinggrant'])) {
-                $progress[$ps::ACTIVITIES][(string)$cmid][$ps::SLOTS][(string)$key]['pendinggrant'] = null;
-                $changed = true;
+        if (!empty($expected['generation'])) {
+            // Bound to a solve because no note could be written: there is no note of its own.
+            return null;
+        }
+        $owners = $ps::scene_keys($progress, $cmid);
+        $sceneslot = $ps::current_scene_slot($cmid, $slot, $qbe);
+        $stored = $ps::node_slots($progress, $cmid);
+        if ($sceneslot !== null && isset($owners[$sceneslot])) {
+            $keys = [$owners[$sceneslot]];
+        } else {
+            $owned = array_flip(array_map('strval', $owners));
+            $keys = [];
+            foreach ($stored as $key => $entry) {
+                $mine = $qbe ? is_array($entry) && (int)($entry['qbe'] ?? 0) === $qbe : (string)$key === (string)$slot;
+                if ($mine && !isset($owned[(string)$key])) {
+                    $keys[] = (string)$key;
+                }
             }
+        }
+        $changed = false;
+        foreach ($keys as $key) {
+            $entry = $stored[$key] ?? null;
+            if (!is_array($entry) || empty($entry['pendinggrant']) || !self::is_this_debt($entry, $expected)) {
+                continue;
+            }
+            $progress[$ps::ACTIVITIES][(string)$cmid][$ps::SLOTS][$key]['pendinggrant'] = null;
+            $changed = true;
         }
         return $changed ? $progress : null;
     }

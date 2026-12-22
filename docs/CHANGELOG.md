@@ -1,5 +1,60 @@
 # Changelog
 
+## 2026122100
+
+Re-audit of 21 December 2026 on `06d4d7c1` (open: #5, #9, #18, #20, #21, #22, #24, #30; #15 closed).
+
+### One owner per scene entry (#22, #9, #21, #30)
+- **A random slot and a fixed slot of the same question never share one stored success.**
+  `profile_service::scene_keys()` first gives every scene the entry it holds in place (a fixed slot
+  its question's entry, a random slot an entry of a pool draw), then moved questions an entry nobody
+  owns. Before, the random slot and the fixed slot could both resolve to the same key.
+- **A submit moves only what its scene owns.** The old key of a moved scene is removed; an entry under
+  the scene's key that another scene owns goes to that scene; any other entry there is kept as a
+  `replaced` trace (also an old entry without question). Entries of the same question owned by another
+  scene are no longer deleted.
+- **A page-group check that fails stops the game.** `prerequisite_checker` reports an error
+  (`prereq_groups_unknown`) instead of "OK" when the check throws.
+
+### Migration on a live site (#22, #24, #30)
+- **The scene decision writes under the profile lock.** The adhoc task works out the evidence on one
+  read, then changes each profile through `profile_service::modify_progress()` on a fresh read, only
+  for entries whose submission fields are still the ones decided on (`skipped` otherwise). A reset or a
+  deleted profile is not brought back.
+- **Evidence is the submission's own window.** Only answers in the two minutes before the entry's
+  time count; nothing after it (an answer 60 s later to another question was accepted before), and
+  nothing long before (`noevent`). Decisions of the 2026121700 run are checked again.
+- **Acquisition numbers in time order, also when given late.** Old successes come before scenes first
+  solved between the upgrade and the task; numbered scenes keep their order (`renumbered` lists what
+  moved). Under the profile lock. Profiles a 2026121700 run numbered out of order are put right once.
+- Upgrade step 2026122100 queues the task (the 2026121700 step no longer does).
+
+### Owed grants (#24, #21)
+- **Every retry is bound to its debt:** its note's id, or - when no note could be written - the solve
+  it came from (`solvedorder`). A task from before debts had an identity pays only a note of that era.
+- **Final decisions under the lock.** A refusal or a debt to clear found on the first read is decided
+  again under the profile lock; only this debt's note at this scene's entry is cleared, never the note
+  of another scene of the same question.
+
+### Native recovery (#5, #20)
+- **A stored answer is never sent a second time.** `submit_answer` reports `qesaved`; when the question
+  engine stored the answer and the game then refused to count it, `requiresnativefallback` is false and
+  the client shows the stored state (`status_savednotcounted`) instead of a native POST.
+
+### Diagnostics without secrets (#18, #5)
+- Redaction: header names in any case, name/value objects in any field order (also escaped), headers
+  as JSON keys; credentials in forms no rule rewrites (bearer, basic, other session ids) fail the scan.
+- `.github/redact-or-withhold.sh` before every upload that had none (Dev and Main CI logs and Behat
+  dumps, JMeter JTL, k6 summaries): redacted, or deleted and the job red.
+
+### Games-E2E authoring (#20)
+- Cause found: Moodle core's question bank category filter stores its "include subcategories"
+  preference as `''`, core answers 400 ("Invalid parameter value detected (Invalid value for preference
+  ...: '')"), and the unhandled rejection shows as an uncaught page error without a stack. It is
+  excluded only when it is provably that rejection: same page, no stack, its text the status text of the
+  failed request for that preference. Each exclusion is reported as context and as a test annotation;
+  anything else still fails.
+
 ## 2026121700
 
 Re-audit of 16 December 2026 on `f1a024ab` (open: #5, #9, #15, #18, #20, #21, #22, #24, #30).

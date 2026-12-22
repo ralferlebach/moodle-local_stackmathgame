@@ -412,9 +412,12 @@ $scenarios['submit_vs_ledger_after_reorder'] = static function (): void {
     race_swap($f, 1, 2);
     [, , $progress] = race_state($f);
     $qbe = 0;
+    $pendingid = '';
     foreach (profile_service::node_slots($progress, $f['cmid']) as $entry) {
         if (!empty($entry['pendinggrant'])) {
             $qbe = (int)$entry['qbe'];
+            // The task the failed grant queued is bound to its note (re-audit 21.12., #24).
+            $pendingid = (string)($entry['pendinggrant']['id'] ?? '');
         }
     }
     $attempt = race_attempt($f, 2);
@@ -422,7 +425,8 @@ $scenarios['submit_vs_ledger_after_reorder'] = static function (): void {
         ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 2, 'answer' => 'frog'],
         'submit_before_write',
         ['action' => 'retry', 'data' => ['profileid' => race_state($f)[0]->id, 'cmid' => $f['cmid'],
-            'quizid' => $f['quiz']->id, 'slot' => 2, 'qbe' => $qbe, 'stashitemid' => $itemid, 'itemkey' => '', 'attempt' => 1]]
+            'quizid' => $f['quiz']->id, 'slot' => 2, 'qbe' => $qbe, 'stashitemid' => $itemid, 'itemkey' => '',
+            'pendingid' => $pendingid, 'attempt' => 1]]
     );
     [, $scenes] = race_state($f);
     race_check($r['a']['ok'] && $r['b']['ok'], 'answer and retry completed ' . race_errors($r));
@@ -432,7 +436,8 @@ $scenarios['submit_vs_ledger_after_reorder'] = static function (): void {
     race_check(!empty($scenes[2]['solved']), 'the answered scene is solved');
     // A second retry finds the ledger.
     $again = race_start(['action' => 'retry', 'data' => ['profileid' => race_state($f)[0]->id, 'cmid' => $f['cmid'],
-        'quizid' => $f['quiz']->id, 'slot' => 2, 'qbe' => $qbe, 'stashitemid' => $itemid, 'itemkey' => '', 'attempt' => 1]]);
+        'quizid' => $f['quiz']->id, 'slot' => 2, 'qbe' => $qbe, 'stashitemid' => $itemid, 'itemkey' => '',
+        'pendingid' => $pendingid, 'attempt' => 1]]);
     race_wait($again);
     race_check(race_quantity((int)$f['student']->id, $itemid) === 1, 'a second retry pays nothing');
     race_cleanup($f);
@@ -677,6 +682,247 @@ $scenarios['pending_vs_delete'] = static function (): void {
     ), 'no retry task for a deleted profile');
     race_cleanup($f);
 };
+
+/**
+ * Run A to its pause point, do $between in this process, then let A go (custom interleavings).
+ *
+ * @param array $a Process A's arguments.
+ * @param string $point A's pause point.
+ * @param callable $between What happens while A waits there.
+ * @return array A's result.
+ */
+function race_hold(array $a, string $point, callable $between): array {
+    $dir = make_request_directory();
+    $childa = race_start($a + ['dir' => $dir, 'pause' => $point]);
+    $until = microtime(true) + 60;
+    while (!file_exists($dir . '/' . $point . '.reached')) {
+        if (!race_running($childa) || microtime(true) > $until) {
+            return race_wait($childa) + ['ok' => false, 'error' => 'A never reached ' . $point];
+        }
+        usleep(20000);
+    }
+    $between();
+    touch($dir . '/' . $point . '.go');
+    return race_wait($childa);
+}
+
+/**
+ * Turn one solved scene of the fixture's student into an entry of the time before 2026121500:
+ * no question, no acquisition number, solved at the given time.
+ *
+ * @param array $f The fixture.
+ * @param int $slot The slot.
+ */
+function race_make_legacy(array $f, int $slot): void {
+    global $DB;
+    [$profile, , $progress] = race_state($f);
+    $entry = &$progress['activities'][(string)$f['cmid']]['slots'][(string)$slot];
+    unset($entry['qbe'], $entry['tameseq']);
+    unset($entry);
+    $progress['tameseq'] = 0;
+    $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+}
+
+// B (re-audit 21.12.): the scene decision runs on a live site. It has read the profile and decided
+// slot 1; before it takes the profile lock the player solves slot 2. Under the lock it reads again:
+// slot 1 gets its question, slot 2 keeps everything the answer wrote (nothing overwritten by the
+// task's earlier read), and a second run changes nothing.
+$scenarios['migration_vs_submit'] = static function (): void {
+    $f = race_fixture(3);
+    race_answer($f, race_attempt($f, 1), 1, 'frog');
+    race_make_legacy($f, 1);
+    [$profile] = race_state($f);
+    $attempt = race_attempt($f, 2);
+    $before = null;
+    $a = race_hold(
+        ['action' => 'migrate', 'profileid' => (int)$profile->id],
+        'migration_before_profile_lock',
+        static function () use ($f, $attempt, &$before): void {
+            $before = race_answer($f, $attempt, 2, 'frog');
+        }
+    );
+    [$after, $scenes, $progress] = race_state($f);
+    race_check(!empty($a['ok']) && !empty($before['processed']), 'decision and answer completed ' . json_encode([$a, $before]));
+    race_check((int)($a['report']['attributed'] ?? 0) === 1, 'slot 1 was given its question ' . json_encode($a['report'] ?? []));
+    race_check(!empty($scenes[2]['solved']) && !empty($scenes[2]['qbe']), 'slot 2 keeps the answer written meanwhile');
+    race_check(!empty($scenes[1]['solved']) && !empty($scenes[1]['qbe']), 'slot 1 counts with its question');
+    race_check((int)$after->xp === 12, 'XP of both scenes kept (' . $after->xp . ')');
+    $again = race_wait(race_start(['action' => 'migrate', 'profileid' => (int)$profile->id]));
+    race_check((int)($again['report']['profiles'] ?? -1) === 0, 'a second run changes nothing');
+    race_cleanup($f);
+};
+
+// B: the decision has read slot 1 as an old entry; before its lock the player answers slot 1 again.
+// The entry is now the answer's own (with its question): the task leaves it ("skipped"), it does not
+// put back the old read.
+$scenarios['migration_vs_same_scene'] = static function (): void {
+    $f = race_fixture(3);
+    race_answer($f, race_attempt($f, 1), 1, 'frog');
+    race_make_legacy($f, 1);
+    [$profile] = race_state($f);
+    $attempt = race_attempt($f, 2);
+    $a = race_hold(
+        ['action' => 'migrate', 'profileid' => (int)$profile->id],
+        'migration_before_profile_lock',
+        static function () use ($f, $attempt): void {
+            race_answer($f, $attempt, 1, 'frog');
+        }
+    );
+    [, $scenes, $progress] = race_state($f);
+    race_check(!empty($a['ok']), 'decision completed ' . json_encode($a));
+    race_check(
+        (int)($a['report']['skipped'] ?? 0) === 1,
+        'the answered entry was left as answered ' . json_encode($a['report'] ?? [])
+    );
+    race_check(
+        !empty($scenes[1]['qbe']) && !empty($scenes[1]['solved']) && isset($scenes[1]['replaced']),
+        'the answer\'s entry is kept, the old one only as its trace'
+    );
+    race_check(empty($progress['unattributed']), 'nothing set apart');
+    race_cleanup($f);
+};
+
+// B: the teacher resets the progress while the decision waits for its lock: nothing comes back.
+$scenarios['migration_vs_reset'] = static function (): void {
+    $f = race_fixture(3);
+    race_answer($f, race_attempt($f, 1), 1, 'frog');
+    race_make_legacy($f, 1);
+    [$profile] = race_state($f);
+    $r = race_interleave(
+        ['action' => 'migrate', 'profileid' => (int)$profile->id],
+        'migration_before_profile_lock',
+        ['action' => 'reset', 'cmids' => [$f['cmid']]]
+    );
+    [, , $progress] = race_state($f);
+    race_check($r['a']['ok'] && $r['b']['ok'], 'decision and reset completed ' . race_errors($r));
+    race_check(profile_service::node_slots($progress, $f['cmid']) === [], 'no entry brought back after the reset');
+    race_check(empty($progress['unattributed'][(string)$f['cmid']]), 'nothing set apart from before the reset');
+    race_cleanup($f);
+};
+
+// B: the player's data is deleted while the decision waits for its lock: no profile comes back.
+$scenarios['migration_vs_delete'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    race_answer($f, race_attempt($f, 1), 1, 'frog');
+    race_make_legacy($f, 1);
+    [$profile] = race_state($f);
+    $r = race_interleave(
+        ['action' => 'migrate', 'profileid' => (int)$profile->id],
+        'migration_before_profile_lock',
+        ['action' => 'privacy', 'userid' => $f['student']->id]
+    );
+    race_check($r['a']['ok'] && $r['b']['ok'], 'decision and deletion completed ' . race_errors($r));
+    race_check(!$DB->record_exists('local_stackmathgame_profile', ['id' => $profile->id]), 'the deleted profile stays deleted');
+    race_cleanup($f);
+};
+
+// B (#30): the numbers for old successes are given late: two scenes were first solved after the
+// upgrade and before the task (one of them while it waits for its lock). The old success comes first,
+// the two new ones keep their order after it; no number twice, the counter continues after them.
+$scenarios['numbering_vs_two_solves'] = static function (): void {
+    $f = race_fixture(3);
+    race_answer($f, race_attempt($f, 1), 1, 'frog');
+    race_make_legacy($f, 1);
+    // An old success: solved long before anything numbered.
+    global $DB;
+    [$profile, , $progress] = race_state($f);
+    $progress['activities'][(string)$f['cmid']]['slots']['1']['qbe'] = (int)$DB->get_field_sql(
+        'SELECT r.questionbankentryid FROM {question_references} r JOIN {quiz_slots} s ON s.id = r.itemid
+          WHERE r.component = ? AND r.questionarea = ? AND s.quizid = ? AND s.slot = 1',
+        ['mod_quiz', 'slot', $f['quiz']->id]
+    );
+    $progress['activities'][(string)$f['cmid']]['slots']['1']['solvedorder'] = (time() - 86400) * 1000;
+    $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+    $attempt = race_attempt($f, 2);
+    race_answer($f, $attempt, 2, 'frog');
+    $a = race_hold(
+        ['action' => 'number', 'profileid' => (int)$profile->id],
+        'numbering_before_profile_lock',
+        static function () use ($f, $attempt): void {
+            race_answer($f, $attempt, 3, 'frog');
+        }
+    );
+    [, , $progress] = race_state($f);
+    $slots = profile_service::node_slots($progress, $f['cmid']);
+    $numbers = [(int)($slots['1']['tameseq'] ?? 0), (int)($slots['2']['tameseq'] ?? 0), (int)($slots['3']['tameseq'] ?? 0)];
+    race_check(!empty($a['ok']), 'numbering completed ' . json_encode($a));
+    race_check($numbers === [1, 2, 3], 'old success first, the two new ones after it in their order ' . json_encode($numbers));
+    race_check((int)($progress['tameseq'] ?? 0) === 3, 'the counter continues after the highest number');
+    $again = race_wait(race_start(['action' => 'number', 'profileid' => (int)$profile->id]));
+    race_check((int)($again['report']['profiles'] ?? -1) === 0, 'a second run changes nothing');
+    race_cleanup($f);
+};
+
+// D (#24): an owed grant's retry finds the scene reset and would clear the note; before it takes the
+// profile lock the player solves the scene again and that grant fails too - a new debt with a note
+// of its own. The old retry decides again under the lock: not its debt, nothing cleared, nothing
+// paid. The new debt's own retry pays it once; the old one, run again, pays nothing.
+$scenarios['retry_vs_new_debt'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $itemid = race_stash_item($f, [1]);
+    $first = race_answer_faulty($f, race_attempt($f, 1), 1);
+    $old = race_pending_task($f);
+    race_check($old !== null && !empty($old['pendingid']), 'the first debt has a note and a bound task');
+    race_wait(race_start(['action' => 'reset', 'cmids' => [$f['cmid']]]));
+    $DB->delete_records('task_adhoc', ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']);
+    $attempt = race_attempt($f, 2);
+    $a = race_hold(
+        ['action' => 'retry', 'data' => $old],
+        'grant_before_profile_lock',
+        static function () use ($f, $attempt): void {
+            race_answer_faulty($f, $attempt, 1);
+        }
+    );
+    [, $scenes] = race_state($f);
+    $new = race_pending_task($f);
+    race_check(!empty($a['ok']), 'the old retry ran ' . json_encode($a));
+    race_check(
+        $new !== null && (string)($scenes[1]['pendinggrant']['id'] ?? '') === $new['pendingid']
+            && $new['pendingid'] !== $old['pendingid'],
+        'the new debt keeps its own note'
+    );
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 0, 'nothing paid by the old retry');
+    race_wait(race_start(['action' => 'retry', 'data' => $new]));
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 1, 'the new debt paid once');
+    race_wait(race_start(['action' => 'retry', 'data' => $old]));
+    race_wait(race_start(['action' => 'retry', 'data' => $new]));
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 1, 'no second payment by either task');
+    race_cleanup($f);
+};
+
+/**
+ * Answer right while the grant fails before its ledger: the grant becomes owed.
+ *
+ * @param array $f The fixture.
+ * @param int $attemptid The attempt.
+ * @param int $slot The slot.
+ * @return array The child's result.
+ */
+function race_answer_faulty(array $f, int $attemptid, int $slot): array {
+    return race_wait(race_start(['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attemptid,
+        'slot' => $slot, 'answer' => 'frog', 'faultledger' => true]));
+}
+
+/**
+ * The custom data of the queued retry for the fixture's student, or null.
+ *
+ * @param array $f The fixture.
+ * @return array|null The task's data.
+ */
+function race_pending_task(array $f): ?array {
+    global $DB;
+    [$profile] = race_state($f);
+    $tasks = $DB->get_records('task_adhoc', ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant'], 'id DESC');
+    foreach ($tasks as $task) {
+        $data = json_decode((string)$task->customdata, true);
+        if ((int)($data['profileid'] ?? 0) === (int)$profile->id) {
+            return $data;
+        }
+    }
+    return null;
+}
 
 if (!$options['scenario']) {
     // Every scenario in a process of its own: a scenario deletes its course at the end, and what a

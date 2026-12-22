@@ -12,7 +12,7 @@
  */
 
 const { expect } = require('@playwright/test');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const path = require('path');
 
 const HELPER = path.resolve(__dirname, 'smg-e2e.php');
@@ -48,6 +48,44 @@ function helper(...args) {
   return JSON.parse(out.trim().split('\n').pop());
 }
 
+
+/**
+ * Start a helper command that keeps running, and wait for its first line (issue #5).
+ *
+ * For "hold-scene": the lock is held once the line arrives; `done` resolves with the final line
+ * when the helper has let it go.
+ *
+ * @param {...string} args The helper's arguments.
+ * @returns {Promise<{first: Object, done: Promise<Object>}>} The first line and the end.
+ */
+function helperRunning(...args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.env.SMG_PHP || 'php', [HELPER, ...args], { env: process.env });
+    let out = '';
+    let first = null;
+    let finish;
+    const done = new Promise((r) => {
+      finish = r;
+    });
+    child.stdout.on('data', (chunk) => {
+      out += chunk.toString();
+      const lines = out.split('\n').filter((line) => line.trim() !== '');
+      if (!first && lines.length) {
+        first = JSON.parse(lines[0]);
+        resolve({ first, done });
+      }
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      const lines = out.split('\n').filter((line) => line.trim() !== '');
+      if (!first) {
+        reject(new Error(`helper ${args[0]} ended (${code}) without output`));
+        return;
+      }
+      finish(JSON.parse(lines[lines.length - 1]));
+    });
+  });
+}
 
 /**
  * Wait until the RPG has taken over and the presented question is in its panel.
@@ -320,6 +358,7 @@ module.exports = {
   finishAttempt,
   goToQuestion,
   helper,
+  helperRunning,
   next,
   stackField,
   submitFromSummary,

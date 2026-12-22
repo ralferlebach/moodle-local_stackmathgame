@@ -87,6 +87,16 @@ try {
         case 'replace':
             $out['qbe'] = race_child_replace((int)$args['quizid'], (int)$args['slot']);
             break;
+        case 'migrate':
+            // The adhoc task's scene decision, for one profile (issue #22, AK05).
+            require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
+            $out['report'] = local_stackmathgame_upgrade_attribute_scene_qbe(2026122100, (int)$args['profileid']);
+            break;
+        case 'number':
+            // The adhoc task's acquisition numbers, for one profile (issue #30).
+            require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
+            $out['report'] = local_stackmathgame_upgrade_number_tamed((int)$args['profileid']);
+            break;
         case 'privacy':
             $user = $DB->get_record('user', ['id' => (int)$args['userid']], '*', MUST_EXIST);
             $contexts = \local_stackmathgame\privacy\provider::get_contexts_for_userid((int)$user->id);

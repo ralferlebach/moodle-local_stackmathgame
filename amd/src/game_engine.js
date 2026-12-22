@@ -1101,6 +1101,23 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * @returns {boolean} True when the answer was recorded and the game continues.
      */
     function acceptSubmit(flow, response) {
+        if (response && !response.processed && response.qesaved) {
+            // The question engine stored the answer and the game did not count it (busy, or the
+            // scene changed meanwhile): the answer is in the attempt. Sending it natively would
+            // submit it a second time (issue #5). The question shows what is stored - a newer edit
+            // in it is carried over - the other questions keep their unsaved input, and nothing is
+            // rewarded: only the server decides that, and it said no.
+            flow.storedonly = true;
+            Object.assign(state.baseline, flow.sent);
+            refreshQuestion(flow).then(function(refreshed) {
+                syncDirtyState();
+                showStatus(refreshed ? 'status_savednotcounted' : 'status_refreshfailed', refreshed ? 'info' : 'error');
+                return refreshed;
+            }).catch(function() {
+                showStatus('status_refreshfailed', 'error');
+            });
+            return false;
+        }
         if (!response || response.requiresnativefallback) {
             // The server could not process the answer through the pageless path. The answer is
             // submitted the ordinary way instead. Where the page has no native check button there

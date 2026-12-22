@@ -26,6 +26,8 @@
  *     php smg-e2e.php seed-settings          a quiz without game settings, three roles, many designs
  *     php smg-e2e.php settings-state <cmid> [label]  the stored settings and matching labels
  *     php smg-e2e.php editor on|off          switch the STACK Math Editor on or off site-wide
+ *     php smg-e2e.php hold-scene <username> <cmid> <slot> <seconds>  hold the scene's reward lock, as a
+ *                                            concurrent answer to the same scene does (issue #5)
  *     php smg-e2e.php companion-limit <cmid> 3|5|7  the companion limit of the quiz's design (a
  *                                            designer's setting, as the Studio stores it)
  *     php smg-e2e.php state <username> <cmid> what the question engine stored for the latest attempt
@@ -472,6 +474,32 @@ if ($command === 'import-sparse-design') {
         exit(1);
     }
     smg_e2e_out(['designid' => (int)$result['designid'], 'name' => 'Sparse RPG ' . $stamp]);
+}
+
+if ($command === 'hold-scene') {
+    // Another request answering the same scene: it holds the scene's reward lock while it works.
+    // An answer arriving meanwhile is stored by the question engine and then not counted by the
+    // game ("busy") - the case a native resubmission would send twice (issue #5).
+    $user = $DB->get_record('user', ['username' => $argv[2] ?? ''], '*', MUST_EXIST);
+    $cmid = (int)($argv[3] ?? 0);
+    $slot = (int)($argv[4] ?? 0);
+    $seconds = max(1, min(60, (int)($argv[5] ?? 15)));
+    $quizid = (int)$DB->get_field('course_modules', 'instance', ['id' => $cmid], MUST_EXIST);
+    $profile = \local_stackmathgame\local\service\profile_service::get_or_create_for_quiz((int)$user->id, $quizid);
+    $qbe = (int)(\local_stackmathgame\local\service\question_map_service::entries_by_slot($cmid)[$slot] ?? 0);
+    $group = \local_stackmathgame\local\service\page_group_resolver::alternatives_group($cmid, $slot);
+    $key = $group ? '_node' . sha1(implode(',', $group['identity'])) : ($qbe ? '_q' . $qbe : '_slot' . $slot);
+    $lock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_reward')
+        ->get_lock('profile' . (int)$profile->id . '_cm' . $cmid . $key, 5);
+    if (!$lock) {
+        fwrite(STDERR, "lock not taken\n");
+        exit(1);
+    }
+    // Said on its own line before the wait, so the caller knows the lock is held.
+    echo json_encode(['held' => true, 'key' => $key]), "\n";
+    sleep($seconds);
+    $lock->release();
+    smg_e2e_out(['released' => true]);
 }
 
 if ($command === 'companion-limit') {

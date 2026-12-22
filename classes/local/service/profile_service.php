@@ -161,7 +161,10 @@ class profile_service {
      *   question that was fixed there, solved, and is no longer in the pool after the slot was
      *   made random, is not inherited by the slot - current_scene_slot() refuses its submit too;
      * - an entry that is not an array (a bare state from very old data) or has no qbe belongs to
-     *   nobody, at a fixed slot as at a random one.
+     *   nobody, at a fixed slot as at a random one;
+     * - every entry has at most one owner: a scene holding its entry in place keeps it, a moved
+     *   question only takes an entry no scene owns in place (random slot and fixed slot of the
+     *   same question, issue #22 re-audit 21.12.2026).
      *
      * @param array $progress The decoded progressjson.
      * @param int $cmid The activity's course-module ID.
@@ -183,29 +186,42 @@ class profile_service {
                 $byqbe[(int)$entry['qbe']][] = (string)$key;
             }
         }
+        // One entry, one owner (issue #22): first every scene that holds its own entry where it
+        // is - a fixed slot whose entry is of its question, a random slot whose entry is a draw
+        // of its pool - then the moved questions, each to an entry nobody owns yet. A random slot
+        // and a fixed slot of the same question never share one stored success, whichever comes
+        // first in the quiz.
         $keys = [];
+        $owned = [];
         foreach ($layout as $slot) {
             $qbe = $current[$slot] ?? 0;
             $here = $stored[(string)$slot] ?? ($stored[$slot] ?? null);
-            if (!$qbe) {
-                // No fixed question in this slot: the slot is the identity, for a draw of its pool.
-                if (
-                    is_array($here) && !empty($here['qbe'])
-                        && question_map_service::random_slot_draws($cmid, $slot, (int)$here['qbe'])
-                ) {
-                    $keys[$slot] = (string)$slot;
-                }
+            if (!is_array($here) || empty($here['qbe'])) {
                 continue;
             }
-            if (is_array($here) && (int)($here['qbe'] ?? 0) === $qbe) {
+            $inplace = $qbe
+                ? (int)$here['qbe'] === $qbe
+                : question_map_service::random_slot_draws($cmid, $slot, (int)$here['qbe']);
+            if ($inplace) {
                 $keys[$slot] = (string)$slot;
-                continue;
-            }
-            if (($uses[$qbe] ?? 0) === 1 && !empty($byqbe[$qbe])) {
-                // The question moved: its progress follows it.
-                $keys[$slot] = $byqbe[$qbe][0];
+                $owned[(string)$slot] = true;
             }
         }
+        foreach ($layout as $slot) {
+            $qbe = $current[$slot] ?? 0;
+            if (isset($keys[$slot]) || !$qbe || ($uses[$qbe] ?? 0) !== 1) {
+                continue;
+            }
+            // The question moved: its progress follows it, from an entry no scene owns in place.
+            foreach ($byqbe[$qbe] ?? [] as $key) {
+                if (!isset($owned[$key])) {
+                    $keys[$slot] = $key;
+                    $owned[$key] = true;
+                    break;
+                }
+            }
+        }
+        ksort($keys);
         return $keys;
     }
 

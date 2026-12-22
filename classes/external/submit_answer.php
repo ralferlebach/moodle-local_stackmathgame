@@ -34,6 +34,9 @@ use local_stackmathgame\local\service\navigation_resolver;
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
 class submit_answer extends \core_external\external_api {
+    /** @var \Closure|null Unit tests only: runs right after the question engine stored the answer. */
+    public static ?\Closure $afterqesaved = null;
+
     /**
      * Describe input parameters.
      *
@@ -121,6 +124,10 @@ class submit_answer extends \core_external\external_api {
         $flatpayload['-submit'] = '1';
 
         $processed = false;
+        // Whether the question engine stored this answer (issue #5, re-audit 21.12.): the game may
+        // still refuse to count it afterwards (a busy or changed scene), and then the answer is in the
+        // attempt all the same - a native resubmission would send it a second time.
+        $qesaved = false;
         $failurereason = '';
         $firstsolve = false;
         $wassolved = false;
@@ -145,6 +152,12 @@ class submit_answer extends \core_external\external_api {
             $slotdata['-submit'] = '1';
 
             $attemptobj->process_submitted_actions(time(), false, [$slot => $slotdata]);
+            $qesaved = true;
+            \local_stackmathgame\local\testing\race_barrier::reach('submit_after_qe_saved');
+            if (self::$afterqesaved !== null && defined('PHPUNIT_TEST') && PHPUNIT_TEST) {
+                // A refusal right after the question engine stored the answer (unit tests only).
+                (self::$afterqesaved)();
+            }
             $processed = true;
             $message   = get_string('submitanswerprocessed', 'local_stackmathgame');
         } catch (\Throwable $e) {
@@ -365,34 +378,32 @@ class submit_answer extends \core_external\external_api {
                 // Written as whole entries, not merged into what the key holds: the key may hold
                 // another question's entry, and merging would hand that question's grant record
                 // and owed grant to this one.
-                $current = \local_stackmathgame\local\service\question_map_service::entries_by_slot((int)$cm->id);
-                $usage = array_count_values($current);
+                // Only what this scene owns moves (issue #22): its own entry from an old key after
+                // a reorder, and an entry under this key that another scene owns goes to that
+                // scene. Entries of the same question owned by another scene - a random slot that
+                // drew it, a second use - are left alone.
+                $owners = $ps::scene_keys($progress, (int)$cm->id);
                 $scenewrites = [];
-                if ($qbe && ($usage[$qbe] ?? 0) === 1) {
+                $mine = $owners[$sceneslot] ?? null;
+                if ($mine !== null && $mine !== $slotkey) {
                     // A moved scene leaves its old key: one question, one entry.
-                    foreach ($rawslots as $key => $old) {
-                        if ((string)$key !== $slotkey && is_array($old) && (int)($old['qbe'] ?? 0) === $qbe) {
-                            $scenewrites[(string)$key] = null;
-                        }
-                    }
+                    $scenewrites[$mine] = null;
                 }
                 $stale = $rawslots[$slotkey] ?? null;
-                if (is_array($stale) && $qbe && !empty($stale['qbe']) && (int)$stale['qbe'] !== $qbe) {
-                    $home = array_keys($current, (int)$stale['qbe'], true);
-                    $there = count($home) === 1 ? ($rawslots[(string)$home[0]] ?? null) : null;
-                    if (
-                        count($home) === 1 && (string)$home[0] !== $slotkey
-                            && (!is_array($there) || (int)($there['qbe'] ?? 0) !== (int)$stale['qbe'])
-                    ) {
-                        // The entry under this key belongs to a question that moved elsewhere:
-                        // it goes with its question rather than being overwritten.
-                        $scenewrites[(string)$home[0]] = $stale;
+                if ($stale !== null && $mine !== $slotkey) {
+                    $owner = array_search($slotkey, $owners, true);
+                    if ($owner !== false && (int)$owner !== $sceneslot) {
+                        // The entry under this key belongs to a scene that moved elsewhere: it goes
+                        // with its scene rather than being overwritten.
+                        $scenewrites[(string)$owner] = $stale;
                     } else {
-                        // The question it belonged to is gone; what it was is kept for tracing.
+                        // Nobody's entry: a question that is gone, a draw the pool no longer holds,
+                        // or an old entry without its question. What it was is kept for tracing.
                         $slotpayload['replaced'] = [
-                            'qbe' => (int)$stale['qbe'],
-                            'solved' => (int)!empty($stale['solved']),
-                            'fraction' => (float)($stale['fraction'] ?? 0.0),
+                            'qbe' => is_array($stale) ? (int)($stale['qbe'] ?? 0) : 0,
+                            'solved' => (int)(is_array($stale) && !empty($stale['solved'])),
+                            'fraction' => is_array($stale) ? (float)($stale['fraction'] ?? 0.0) : 0.0,
+                            'state' => is_array($stale) ? (string)($stale['state'] ?? '') : (string)$stale,
                         ];
                     }
                 }
@@ -507,9 +518,13 @@ class submit_answer extends \core_external\external_api {
             'status'        => $processed ? 'processed' : 'notprocessed',
             'processed'     => $processed,
             // An explicit instruction rather than something for the client to infer: when the
-            // pageless path could not process the answer, the browser must fall back to the
-            // ordinary quiz page instead of pretending the answer landed.
-            'requiresnativefallback' => !$processed,
+            // pageless path could not store the answer, the browser falls back to the ordinary
+            // quiz page instead of pretending the answer landed. Only then: an answer the question
+            // engine stored and the game then refused to count (busy, changed meanwhile) is in the
+            // attempt - sent natively it would be submitted twice; the client shows the stored state
+            // instead (qesaved, issue #5).
+            'requiresnativefallback' => !$processed && !$qesaved,
+            'qesaved'       => $qesaved,
             'attemptid'     => $attemptid,
             'quizid'        => $quizid,
             'slot'          => $slot,
@@ -622,6 +637,10 @@ class submit_answer extends \core_external\external_api {
             'requiresnativefallback' => new \core_external\external_value(
                 PARAM_BOOL,
                 'True when the client must reload the ordinary quiz page instead of continuing'
+            ),
+            'qesaved' => new \core_external\external_value(
+                PARAM_BOOL,
+                'Whether the question engine stored the answer, also when the game did not count it'
             ),
             'attemptid'     => new \core_external\external_value(PARAM_INT, 'Quiz attempt id'),
             'quizid'        => new \core_external\external_value(PARAM_INT, 'Quiz id'),

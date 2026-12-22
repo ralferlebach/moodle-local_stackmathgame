@@ -18,14 +18,16 @@ namespace local_stackmathgame\task;
 
 /**
  * Decide each scene's question from the player's attempts, then number old tamed encounters
- * (issues #22, #30; upgrade 2026121700).
+ * (issues #22, #30; upgrade 2026122100).
  *
  * Not done inside the upgrade itself: the decision loads the attempts through the question
  * engine, and during an upgrade Moodle runs with all caches disabled, where loading more than a
  * couple of questions fails ("You can only set identifiers on initial definition creation") and
  * every question after that comes back as a missing type - each scene would have been kept apart
  * for want of evidence. Run as an adhoc task, with caches, the same decision reads every attempt.
- * Both helpers are idempotent; a second run changes nothing.
+ * Both helpers are idempotent; a second run changes nothing. Both write each profile under its
+ * lock on a fresh read (profile_service::modify_progress()): the task runs on a live site, where
+ * players solve, are paid and are reset while it works (issue #22, AK05).
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
@@ -53,15 +55,16 @@ class attribute_scenes extends \core\task\adhoc_task {
     public function execute() {
         global $CFG;
         require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
-        $version = (int)($this->get_custom_data()->version ?? 2026121700);
+        $version = (int)($this->get_custom_data()->version ?? 2026122100);
         $report = local_stackmathgame_upgrade_attribute_scene_qbe($version);
         mtrace(sprintf(
             'local_stackmathgame: scene identity from attempts - %d attributed, %d confirmed, %d corrected, '
-                . '%d kept apart as unattributed, in %d profiles',
+                . '%d kept apart as unattributed, %d left as answered meanwhile, in %d profiles',
             $report['attributed'],
             $report['confirmed'],
             $report['corrected'],
             $report['unattributed'],
+            $report['skipped'],
             $report['profiles']
         ));
         $numbers = local_stackmathgame_upgrade_number_tamed();

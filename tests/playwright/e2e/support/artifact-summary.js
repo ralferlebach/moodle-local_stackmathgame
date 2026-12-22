@@ -31,6 +31,9 @@ function watchForTrouble(page, baseurl) {
     failedRequests: [],
     badResponses: [],
     serviceErrors: [],
+    corePreferenceRejections: [],
+    coreExcluded: [],
+    uncaught: [],
   };
 
   page.on('console', (message) => {
@@ -50,18 +53,18 @@ function watchForTrouble(page, baseurl) {
   });
 
   page.on('pageerror', (error) => {
-    // Moodle core, not this plugin: the question bank's filter raises an uncaught error with the
-    // bare message "'')" and no stack in Moodle 4.5.15+ (build 20261030), on the bank's own page and
-    // in the chooser on the quiz structure page. Checked by switching this plugin's only script on
-    // the quiz page off - the error stays - and the bank page loads no script of this plugin at
-    // all. Only that message on those two pages is excluded; any other error there still counts.
-    if (error.message === "'')" && /\/(mod\/quiz|question)\/edit\.php/.test(page.url())) {
-      return;
-    }
-    // With the page and the first frame of the stack: an error whose message is empty - a
-    // rejected promise with no reason - is otherwise reported as '' and cannot be traced.
-    const where = (error.stack || '').split('\n').slice(0, 3).join(' | ');
-    collected.pageErrors.push(`${error.message || '(no message)'} on ${page.url()} ${where}`.trim());
+    // Moodle core, not this plugin (issue #20, re-audit 21.12.): on the question bank's page and the
+    // quiz structure page, qbank_managecategories' category filter stores the "include subcategories"
+    // preference through the REST API (core_user/repository setUserPreference) without a catch. With
+    // the value '' core answers 400 "Invalid parameter value detected (Invalid value for preference
+    // 'qbank_managecategories_includesubcategories_filter_default': '')"; core/fetch rejects with that
+    // status text - a string, no stack - and the browser reports it as uncaught, split at ": " into
+    // name and message ("'')" locally, "Invalid parameter value detected" in CI). Seen in the trace:
+    // the POST, its 400 and the rejection on the same page. Such an error is excluded only when it is
+    // provably that rejection: no stack, on one of those pages, and its text is the status text of a
+    // failed request for that preference from the same page (decided when the report is made, so the
+    // order of the two events does not matter). Anything else still counts; every exclusion is listed.
+    collected.uncaught.push({ name: error.name || '', message: error.message || '', stack: error.stack || '', url: page.url() });
   });
 
   page.on('requestfailed', (request) => {
@@ -77,8 +80,14 @@ function watchForTrouble(page, baseurl) {
     // Moodle core, not this plugin: the question bank's category filter reads a user preference
     // through the REST API before it has ever been set, and an unset preference is answered with
     // 400. It happens once per fresh site, on the question bank page, and the filter then sets it.
-    if (response.status() === 400
+    if (response.status() >= 400
         && /\/user\/current\/preferences\/qbank_managecategories_includesubcategories_filter_default$/.test(response.url())) {
+      // Recorded, not counted: what the page's uncaught rejection is matched against (above).
+      collected.corePreferenceRejections.push({ url: page.url(), status: response.status(), statusText: response.statusText() });
+      response.text().then((body) => {
+        collected.coreExcluded.push(`core preference request ${response.status()} "${response.statusText()}": `
+          + `${body.replace(/\s+/g, ' ').slice(0, 300)} on ${page.url()}`);
+      }).catch(() => null);
       return;
     }
     if (response.status() >= 400) {
@@ -110,12 +119,36 @@ function watchForTrouble(page, baseurl) {
 }
 
 /**
+ * Sort the uncaught errors: core's unhandled preference rejection (see watchForTrouble), or a fault.
+ *
+ * @param {Object} collected The collector from watchForTrouble().
+ */
+function classifyUncaught(collected) {
+  (collected.uncaught || []).splice(0).forEach((error) => {
+    const text = error.name && error.name !== 'Error' ? `${error.name}: ${error.message}` : error.message;
+    const core = !error.stack && /\/(mod\/quiz|question)\/edit\.php/.test(error.url) && error.message !== ''
+      && collected.corePreferenceRejections.find((r) => r.url === error.url && r.statusText !== ''
+        && (r.statusText === text || r.statusText === error.message || r.statusText.startsWith(error.message)));
+    if (core) {
+      collected.coreExcluded.push(`core_user setUserPreference/getUserPreference rejected (${core.status} "${core.statusText}") `
+        + `on ${error.url}`);
+      return;
+    }
+    // With the page and the first frame of the stack: an error whose message is empty - a
+    // rejected promise with no reason - is otherwise reported as '' and cannot be traced.
+    const where = error.stack.split('\n').slice(0, 3).join(' | ');
+    collected.pageErrors.push(`${text || '(no message)'} on ${error.url} ${where}`.trim());
+  });
+}
+
+/**
  * Turn the collector into a message, or an empty string when nothing went wrong.
  *
  * @param {Object} collected The collector from watchForTrouble().
  * @returns {string} A readable report, or ''.
  */
 function describeTrouble(collected) {
+  classifyUncaught(collected);
   const parts = [];
   const add = (label, list) => {
     if (list.length) {
@@ -131,6 +164,7 @@ function describeTrouble(collected) {
   // went wrong, the refused calls say which request was behind it.
   if (parts.length) {
     add('Web service errors (context)', collected.serviceErrors || []);
+    add('Excluded as Moodle core (context)', collected.coreExcluded || []);
   }
 
   return parts.join('\n\n');

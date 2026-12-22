@@ -306,9 +306,9 @@ final class reward_identity_test extends game_quiz_testcase {
         $giveup = new \ReflectionMethod(retry_stash_grant::class, 'note_given_up');
         $giveup->setAccessible(true);
         $qbe = (int)$this->stored()['1']['qbe'];
-        $this->assertFalse($giveup->invoke(null, $olddata, $qbe, 0, (string)$olddata->itemkey, $first['id'], 'permanent'));
+        $this->assertFalse($giveup->invoke(null, $olddata, $qbe, 0, (string)$olddata->itemkey, $first['id'], 0, 'permanent'));
         $this->assertSame($second, $this->stored()['1']['pendinggrant'], 'The old task wrote over the new debt.');
-        $this->assertTrue($giveup->invoke(null, $olddata, $qbe, 0, (string)$olddata->itemkey, $second['id'], 'permanent'));
+        $this->assertTrue($giveup->invoke(null, $olddata, $qbe, 0, (string)$olddata->itemkey, $second['id'], 0, 'permanent'));
         $this->assertSame($second['id'], $this->stored()['1']['pendinggrant']['id']);
         $this->assertNotEmpty($this->stored()['1']['pendinggrant']['gaveup']);
         // Back to owed, for the new task.
@@ -379,5 +379,264 @@ final class reward_identity_test extends game_quiz_testcase {
         $this->assertSame(1, $summary['solvedcount']);
         $this->assertSame(1, $summary['partialcount']);
         $this->assertSame([1 => true], profile_service::solved_slots($profile, $this->fixturecmid));
+    }
+    /**
+     * Point a fixed slot at another question, as replacing it in the quiz editor leaves it.
+     *
+     * @param int $slot The slot.
+     * @param int $qbe The question bank entry it holds from now on.
+     */
+    private function set_fixed(int $slot, int $qbe): void {
+        global $DB;
+        $slotid = $DB->get_field('quiz_slots', 'id', ['quizid' => $this->fixturequizid, 'slot' => $slot]);
+        $DB->set_field(
+            'question_references',
+            'questionbankentryid',
+            $qbe,
+            ['itemid' => $slotid, 'component' => 'mod_quiz', 'questionarea' => 'slot']
+        );
+        \local_stackmathgame\local\service\question_map_service::reset_request_cache($this->fixturecmid);
+        $this->new_request();
+    }
+
+    /**
+     * The scenes that own entries, and which keys: one owner per entry.
+     *
+     * @return array Current slot => storage key.
+     */
+    private function owners(): array {
+        return profile_service::scene_keys(profile_service::decode_json_field($this->profile()->progressjson), $this->fixturecmid);
+    }
+
+    /**
+     * A random slot and a fixed slot of the same question never share one stored success, in either
+     * slot order (re-audit 21.12., #22/#9/#21): the scene that holds the entry in place owns it, the
+     * other one starts afresh; answering that other one writes its own entry and leaves the first
+     * where it is. One first solve, one XP award and one entry per scene; after a reload the same.
+     *
+     * @dataProvider slot_orders
+     * @param int $randomslot The slot made random (its entry stays in place).
+     * @param int $fixedslot The slot that gets the same question, fixed.
+     */
+    public function test_a_random_and_a_fixed_slot_of_one_question_own_one_entry_each(int $randomslot, int $fixedslot): void {
+        global $DB;
+        if ($randomslot === 2) {
+            // Question A to slot 2 first, so the stored success sits at slot 2.
+            $this->swap(1, 2);
+        }
+        $layout = $this->layout();
+        $a = $layout[$randomslot];
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student), $randomslot);
+        $xp = (int)$this->profile()->xp;
+        $category = (int)$DB->get_field('question_bank_entries', 'questioncategoryid', ['id' => $a]);
+        $this->make_slot_random($randomslot, $category);
+        $this->set_fixed($fixedslot, $a);
+
+        $this->assertSame([$randomslot => (string)$randomslot], $this->owners(), 'One entry, two owners.');
+        $profile = $this->profile();
+        $this->assertSame([$randomslot => true], profile_service::solved_slots($profile, $this->fixturecmid));
+        $this->assertFalse(profile_service::is_slot_solved($profile, $fixedslot, $this->fixturecmid));
+        $this->assertSame(1, profile_service::build_summary($profile)['solvedcount']);
+        $first = $this->stored()[(string)$randomslot];
+
+        // The fixed scene is answered: its own first solve, its own entry; the random one's stays.
+        $attempt = $this->start_attempt_as($this->student, 2);
+        $this->assertSame($a, (int)$attempt->get_question_attempt($fixedslot)->get_question(false)->questionbankentryid);
+        $result = $this->solve_slot($this->student, $attempt, $fixedslot);
+        $this->assertTrue($result['firstsolve'], json_encode($result));
+        $xp += (int)$result['xpdelta'];
+        $this->assertSame($xp, (int)$this->profile()->xp);
+        $stored = $this->stored();
+        $this->assertSame($first, $stored[(string)$randomslot], 'The other scene\'s entry was changed or removed.');
+        $this->assertSame($a, (int)$stored[(string)$fixedslot]['qbe']);
+        $this->new_request();
+        $this->assertSame([1 => '1', 2 => '2'], $this->owners());
+        $this->assertSame(
+            [1 => true, 2 => true],
+            profile_service::solved_slots($this->profile(), $this->fixturecmid) + [],
+            'After a reload both scenes are solved, once each.'
+        );
+
+        // Answered again: no first solve, nothing paid, nothing moved.
+        $again = $this->solve_slot($this->student, $this->start_attempt_as($this->student, 3), $fixedslot);
+        $this->assertFalse($again['firstsolve']);
+        $this->assertSame(0, (int)$again['xpdelta']);
+        $this->assertSame($xp, (int)$this->profile()->xp);
+        $this->assertSame($first, $this->stored()[(string)$randomslot]);
+    }
+
+    /**
+     * Both slot orders: the random slot before and after the fixed one.
+     *
+     * @return array Name => [random slot, fixed slot].
+     */
+    public static function slot_orders(): array {
+        return ['random first' => [1, 2], 'fixed first' => [2, 1]];
+    }
+
+    /**
+     * With both entries stored, whichever order they were written in, each scene reads its own
+     * (re-audit 21.12., #22): ownership does not depend on the order of the stored keys.
+     */
+    public function test_ownership_does_not_depend_on_the_order_entries_were_written(): void {
+        global $DB;
+        $layout = $this->layout();
+        $a = $layout[1];
+        $category = (int)$DB->get_field('question_bank_entries', 'questioncategoryid', ['id' => $a]);
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student), 1);
+        $this->make_slot_random(1, $category);
+        $this->set_fixed(2, $a);
+        foreach ([['2', '1'], ['1', '2']] as $order) {
+            $this->edit(function (array $progress) use ($order, $a): array {
+                $slots = [];
+                foreach ($order as $key) {
+                    $slots[$key] = ['qbe' => $a, 'solved' => 1, 'fraction' => 1.0, 'state' => 'gradedright',
+                        'solvedat' => time(), 'attempts' => 1, 'mark' => $key];
+                }
+                $progress['activities'][(string)$this->fixturecmid]['slots'] = $slots;
+                return $progress;
+            });
+            $this->assertSame([1 => '1', 2 => '2'], $this->owners(), 'Order ' . implode(',', $order));
+            $progress = profile_service::decode_json_field($this->profile()->progressjson);
+            $scenes = profile_service::scene_slots($progress, $this->fixturecmid);
+            $this->assertSame('1', $scenes[1]['mark']);
+            $this->assertSame('2', $scenes[2]['mark']);
+        }
+    }
+    /**
+     * A retry whose note could not be written is bound to the solve that owed it (re-audit
+     * 21.12., #24): after a reset and a new solve - a new debt with its own note - it refuses and
+     * leaves that note alone; the new debt is paid once by its own task. A task from before debts had
+     * an identity (neither note nor solve) pays only a note of its own era, never a new debt.
+     */
+    public function test_a_retry_without_a_note_is_bound_to_its_solve(): void {
+        global $DB;
+        $item = $this->reward_path('local');
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student), 1);
+        $layout = $this->layout();
+        $profileid = (int)$this->profile()->id;
+        $generation = (int)$this->stored()['1']['solvedorder'];
+        $this->assertGreaterThan(0, $generation);
+        // Paid at the answer already: take the payment and the ledger back, so it is owed.
+        $DB->delete_records('local_stackmathgame_inventory', ['profileid' => $profileid]);
+        $this->edit(static function (array $progress): array {
+            unset($progress['activities'][array_key_first($progress['activities'])]['slots']['1']['grants']);
+            return $progress;
+        });
+        $bound = (object)['profileid' => $profileid, 'cmid' => $this->fixturecmid, 'quizid' => $this->fixturequizid, 'slot' => 1,
+            'qbe' => $layout[1], 'stashitemid' => 0, 'itemkey' => '', 'pendingid' => '', 'generation' => $generation,
+            'attempt' => 1];
+        $legacy = (object)(['generation' => 0] + (array)$bound);
+
+        // Reset, solved again with a failing grant: a new debt with a note.
+        \local_stackmathgame\local\service\lifecycle::clear_progress([$this->fixturecmid]);
+        $DB->delete_records('task_adhoc', ['classname' => '\\' . retry_stash_grant::class]);
+        stash_bridge::$faultbeforeledger = static function (): void {
+            throw new \moodle_exception('error', 'moodle', '', null, 'injected fault before the ledger entry');
+        };
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, 2), 1);
+        $this->assertDebuggingCalled();
+        stash_bridge::$faultbeforeledger = null;
+        $note = $this->stored()['1']['pendinggrant'];
+
+        foreach (['bound to the old solve' => $bound, 'from before identities' => $legacy] as $what => $data) {
+            $task = new retry_stash_grant();
+            $task->set_custom_data($data);
+            ob_start();
+            $task->execute();
+            $log = ob_get_clean();
+            $this->assertStringContainsString('refused (notowed)', $log, $what);
+            $this->assertSame(0, $this->held('local', $item), "$what: paid a debt it was not queued for");
+            $this->assertSame($note, $this->stored()['1']['pendinggrant'], "$what: changed the new debt's note");
+        }
+        $this->run_retries();
+        $this->assertSame(1, $this->held('local', $item), 'The new debt was not paid once.');
+
+        // A note of the old era (no identity) is what an old task stands for: that one it pays.
+        \local_stackmathgame\local\service\lifecycle::clear_progress([$this->fixturecmid]);
+        $DB->delete_records('local_stackmathgame_inventory', ['profileid' => $profileid]);
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, 3), 1);
+        $DB->delete_records('local_stackmathgame_inventory', ['profileid' => $profileid]);
+        $this->edit(static function (array $progress) use ($layout): array {
+            $key = array_key_first($progress['activities']);
+            unset($progress['activities'][$key]['slots']['1']['grants']);
+            $progress['activities'][$key]['slots']['1']['pendinggrant'] = ['bridge' => 'stash', 'since' => time(),
+                'qbe' => $layout[1], 'stashitemid' => 0, 'itemkey' => ''];
+            return $progress;
+        });
+        $task = new retry_stash_grant();
+        $task->set_custom_data($legacy);
+        ob_start();
+        $task->execute();
+        ob_end_clean();
+        $this->assertSame(1, $this->held('local', $item), 'The old-era debt was lost.');
+    }
+
+    /**
+     * Clearing a debt that can no longer be paid clears only that scene's own note (re-audit
+     * 21.12., #24): a random slot that drew the same question keeps its owed grant.
+     */
+    public function test_clearing_one_scenes_debt_leaves_another_scene_of_the_question(): void {
+        global $DB;
+        $this->reward_path('local');
+        $layout = $this->layout();
+        $a = $layout[1];
+        $category = (int)$DB->get_field('question_bank_entries', 'questioncategoryid', ['id' => $a]);
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student), 1);
+        $this->make_slot_random(1, $category);
+        $this->set_fixed(2, $a);
+        $note = static fn(string $id): array => ['id' => $id, 'bridge' => 'stash', 'since' => time(), 'qbe' => $a,
+            'stashitemid' => 0, 'itemkey' => ''];
+        $this->edit(static function (array $progress) use ($a, $note): array {
+            $key = array_key_first($progress['activities']);
+            unset($progress['activities'][$key]['slots']['1']['grants']);
+            $progress['activities'][$key]['slots']['1']['pendinggrant'] = $note('random');
+            // The fixed scene: answered, not solved, with a note left over.
+            $progress['activities'][$key]['slots']['2'] = ['qbe' => $a, 'state' => 'gradedwrong', 'fraction' => 0.0,
+                'solved' => 0, 'attempts' => 1, 'pendinggrant' => $note('fixed')];
+            return $progress;
+        });
+        $result = stash_bridge::grant_once($this->profile(), $this->fixturecmid, $this->fixturequizid, 2, ['qbe' => $a], $a);
+        $this->assertSame('notsolved', $result['refused'] ?? null, json_encode($result));
+        $stored = $this->stored();
+        $this->assertEmpty($stored['2']['pendinggrant'] ?? null, 'The unpayable note was not cleared.');
+        $this->assertSame('random', $stored['1']['pendinggrant']['id'] ?? null, 'The other scene\'s debt was cleared.');
+    }
+    /**
+     * An answer the question engine stored and the game refused to count right after (a busy or
+     * changed scene) asks for no native resubmission (re-audit 21.12., #5): qesaved, no fallback,
+     * one stored step, nothing counted. Checked again, it is counted once. The browser test does the
+     * same with a real concurrent holder of the scene's lock (runtime-rest.spec.js).
+     */
+    public function test_a_stored_answer_the_game_did_not_count_asks_for_no_native_resubmission(): void {
+        $attempt = $this->start_attempt_as($this->student);
+        // Refused right after the question engine stored the answer, before anything of the game
+        // was decided or written - as a busy scene or a changed one refuses it.
+        \local_stackmathgame\external\submit_answer::$afterqesaved = static function (): void {
+            throw new \moodle_exception('submitanswerbusy', 'local_stackmathgame');
+        };
+        try {
+            $refused = $this->solve_slot($this->student, $attempt, 1);
+        } finally {
+            \local_stackmathgame\external\submit_answer::$afterqesaved = null;
+        }
+        $this->assertDebuggingCalled();
+        $this->assertFalse($refused['processed']);
+        $this->assertTrue($refused['qesaved']);
+        $this->assertFalse($refused['requiresnativefallback'], 'A stored answer would be sent natively a second time.');
+        $this->assertSame(0, (int)$refused['xpdelta']);
+        $this->assertFalse($refused['firstsolve']);
+        $this->assertFalse(profile_service::is_slot_solved($this->profile(), 1, $this->fixturecmid), 'Counted although refused.');
+        $qa = \mod_quiz\quiz_attempt::create((int)$attempt->get_attemptid())->get_question_attempt(1);
+        $this->assertSame(2, $qa->get_num_steps(), 'Not exactly one stored step.');
+
+        $counted = $this->solve_slot($this->student, $attempt, 1);
+        $this->assertTrue($counted['processed']);
+        $this->assertTrue($counted['firstsolve']);
+        $xp = (int)$this->profile()->xp;
+        $again = $this->solve_slot($this->student, $attempt, 1);
+        $this->assertFalse($again['firstsolve']);
+        $this->assertSame(0, (int)$again['xpdelta']);
+        $this->assertSame($xp, (int)$this->profile()->xp);
     }
 }

@@ -223,7 +223,7 @@ class output_hooks {
                 'checkanswer', 'standardview', 'nextscene', 'previousscene', 'fairies', 'mana', 'tutorname',
                 'navstart', 'navfinish', 'navboss', 'navlocked', 'assetmissing',
                 'status_saving', 'status_saved', 'status_notsaved', 'status_refreshfailed',
-                'status_nofallback', 'status_editorlost', 'status_changedduringcheck',
+                'status_nofallback', 'status_editorlost', 'status_changedduringcheck', 'status_savednotcounted',
             ],
             'local_stackmathgame'
         );

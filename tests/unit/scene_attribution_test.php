@@ -150,7 +150,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->assertSame($layout[2], (int)$slots[2]['qbe']);
         $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
         $this->assertSame(
-            ['attributed' => 0, 'confirmed' => 0, 'corrected' => 0, 'unattributed' => 0, 'profiles' => 0],
+            ['attributed' => 0, 'confirmed' => 0, 'corrected' => 0, 'unattributed' => 0, 'skipped' => 0, 'profiles' => 0],
             local_stackmathgame_upgrade_attribute_scene_qbe(),
             'A second run changed something.'
         );
@@ -174,8 +174,8 @@ final class scene_attribution_test extends game_quiz_testcase {
         $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
         local_stackmathgame_upgrade_backfill_scene_qbe();
 
-        \local_stackmathgame\task\attribute_scenes::queue(2026121700);
-        \local_stackmathgame\task\attribute_scenes::queue(2026121700);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122100);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122100);
         $this->assertCount(1, \core\task\manager::get_adhoc_tasks(\local_stackmathgame\task\attribute_scenes::class));
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
@@ -188,7 +188,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
 
         // Once more: nothing changes.
-        \local_stackmathgame\task\attribute_scenes::queue(2026121700);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122100);
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
         $output = ob_get_clean();
@@ -338,6 +338,40 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->assertArrayNotHasKey(2, $slots);
         $this->assertSame('later', $apart[2]['reason']);
         $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid), "B ($b) was credited.");
+    }
+
+    /**
+     * Sixty seconds are no evidence either (re-audit 21.12., #22 AK04): the attempt that earned the
+     * entry at T is gone, another question was answered right in that slot at T + 60. Within the
+     * old two-minute tolerance it was the only candidate and would have been credited; it is
+     * another event, and the entry stays apart. An old answer far before T is no evidence either.
+     */
+    public function test_an_answer_one_minute_after_the_entry_is_no_evidence(): void {
+        global $DB;
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $b = $this->replace(2);
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $this->set_entry(2, ['qbe' => null, 'solvedat' => time() - 60, 'lastsubmitted' => time() - 60]);
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(0, $report['attributed'], json_encode($report));
+        [$slots, $apart] = $this->stored();
+        $this->assertArrayNotHasKey(2, $slots);
+        $this->assertSame('later', $apart[2]['reason']);
+        $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid), "B ($b) was credited.");
+    }
+
+    /**
+     * An answer long before the entry's time did not earn it (re-audit 21.12., #22 AK04): only the
+     * submission's own window counts, not every answer up to then.
+     */
+    public function test_an_old_answer_is_not_the_one_that_earned_the_entry(): void {
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1);
+        $this->set_entry(1, ['qbe' => null, 'solvedat' => time() + 3600, 'lastsubmitted' => time() + 3600]);
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        $this->assertSame('noevent', $this->stored()[1][1]['reason']);
     }
 
     /**

@@ -231,7 +231,7 @@ final class companion_service_test extends game_quiz_testcase {
      * The order is the recorded acquisition number, not a slot or a clock (re-audit #30): scenes
      * solved within the same millisecond keep the order they were solved in, and that order survives
      * a reload; entries from before the numbers keep their time order and are flagged, and the
-     * 2026121700 upgrade numbers them once, listing ties.
+     * upgrade task numbers them once, listing ties.
      */
     public function test_the_recorded_order_wins_over_slot_and_clock(): void {
         global $CFG, $DB;
@@ -279,5 +279,58 @@ final class companion_service_test extends game_quiz_testcase {
         $this->solve_slot($this->student, $this->start_attempt_as($this->student, 2), 4);
         $tamed = $this->companions($this->fixturecmid)['tamed'];
         $this->assertSame('e4', end($tamed)['encounter']);
+    }
+    /**
+     * Numbers given late (re-audit 21.12., #30): scenes first solved after the upgrade and before
+     * the task ran already have numbers 1 and 2; an old success solved long before them comes first
+     * all the same, the two keep their order after it, and the counter continues after the highest.
+     * A profile a 2026121700 run had numbered in the wrong order is put in time order once.
+     */
+    public function test_old_successes_come_first_when_the_numbers_are_given_late(): void {
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
+        $attempt = $this->start_attempt_as($this->student);
+        foreach ([1, 2, 3] as $slot) {
+            $this->solve_slot($this->student, $attempt, $slot);
+        }
+        $profile = profile_service::get_or_create_for_quiz((int)$this->student->id, $this->fixturequizid);
+        $cmid = (string)$this->fixturecmid;
+        $progress = json_decode($profile->progressjson, true);
+        // Slot 3: the old success, solved a day before, without a number. Slots 1 and 2: solved
+        // after the upgrade, numbered 1 and 2 by the server.
+        unset($progress['activities'][$cmid]['slots']['3']['tameseq']);
+        $progress['activities'][$cmid]['slots']['3']['solvedorder'] = (time() - 86400) * 1000;
+        $progress['activities'][$cmid]['slots']['1']['tameseq'] = 1;
+        $progress['activities'][$cmid]['slots']['2']['tameseq'] = 2;
+        $progress['tameseq'] = 2;
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+
+        $report = local_stackmathgame_upgrade_number_tamed();
+        $this->assertSame(['numbered' => 1, 'ties' => 0, 'profiles' => 1], $report);
+        $this->new_request();
+        $state = $this->companions($this->fixturecmid);
+        $this->assertSame([3, 1, 2], array_column($state['tamed'], 'slot'));
+        $this->assertSame(['e1', 'e2', 'e3'], array_column($state['tamed'], 'encounter'));
+        $stored = json_decode((string)$DB->get_field('local_stackmathgame_profile', 'progressjson', ['id' => $profile->id]), true);
+        $this->assertSame(3, (int)$stored['tameseq']);
+        $line = end($stored['migrations']);
+        $this->assertSame(
+            [$cmid . ':1' => ['from' => 1, 'to' => 2], $cmid . ':2' => ['from' => 2, 'to' => 3]],
+            $line['renumbered']
+        );
+        $this->assertSame(['numbered' => 0, 'ties' => 0, 'profiles' => 0], local_stackmathgame_upgrade_number_tamed());
+
+        // A 2026121700 run had put the old success last: it is put in time order once.
+        $stored['activities'][$cmid]['slots']['3']['tameseq'] = 3;
+        $stored['activities'][$cmid]['slots']['1']['tameseq'] = 1;
+        $stored['activities'][$cmid]['slots']['2']['tameseq'] = 2;
+        $stored['migrations'] = [
+            ['step' => 'number_tamed', 'version' => 2026121700, 'time' => time(), 'numbered' => [$cmid . ':3' => 3]],
+        ];
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($stored), ['id' => $profile->id]);
+        $this->assertSame(1, local_stackmathgame_upgrade_number_tamed()['profiles']);
+        $this->new_request();
+        $this->assertSame([3, 1, 2], array_column($this->companions($this->fixturecmid)['tamed'], 'slot'));
+        $this->assertSame(0, local_stackmathgame_upgrade_number_tamed()['profiles']);
     }
 }

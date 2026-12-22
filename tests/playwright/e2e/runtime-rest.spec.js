@@ -28,7 +28,7 @@ const fs = require('fs');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
 const {
-  check, helper, stackField, submitFromSummary, typeAnswer, typeChain, waitForGame, waitForValidation, goToQuestion,
+  check, helper, stackField, submitFromSummary, typeAnswer, typeChain, waitForGame, waitForValidation, goToQuestion, helperRunning,
 } = require('./support/play');
 const system = require('./support/system');
 const ui = require('./support/ui');
@@ -611,4 +611,76 @@ test('#5 the native fallback submits the answered slot itself, never another que
     expect(afterPositive.slots[n].state, `stage ${n} was graded by stage 1's fallback`).toBe(before.slots[n].state);
     expect(afterPositive.slots[n].steps, `stage ${n} got a step`).toEqual(before.slots[n].steps);
   }
+});
+
+test('#5 an answer stored and then not counted by the game is never sent a second time', async ({ page }, info) => {
+  // The scene is busy: another request holds its reward lock. The answer reaches the question
+  // engine, which stores it, and the game refuses to count it. A native resubmission of the old
+  // page would send it a second time; instead the question shows what is stored, the other stages
+  // keep what is typed in them, nothing is rewarded - and the next check, when the scene is free,
+  // counts it once.
+  const editor = helper('editor', 'on').editor === 'on';
+  const seed = helper('seed', 'quest', 'rpg_default');
+  await system.signIn(page, seed.username, seed.password);
+  await enter(page, seed);
+  const before = stored(seed);
+  const xpbefore = helper('state', seed.username, String(seed.cmid)).profile;
+  const posts = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/mod\/quiz\/processattempt\.php/.test(request.url())) {
+      posts.push(request.url());
+    }
+  });
+  const responses = [];
+  page.on('response', async (response) => {
+    if ((response.request().postData() || '').includes('local_stackmathgame_submit_answer')) {
+      const body = await response.json().catch(() => null);
+      if (body && body[0] && body[0].data) {
+        const d = body[0].data;
+        responses.push({ processed: d.processed, qesaved: d.qesaved, native: d.requiresnativefallback, state: d.state });
+      }
+    }
+  });
+
+  const hold = await helperRunning('hold-scene', seed.username, String(seed.cmid), '1', '14');
+  expect(hold.first.held).toBe(true);
+  await typeAnswer(page, editor, ['5']);
+  await waitForValidation(page, true);
+  const status = await check(page);
+  const afterRefusal = stored(seed);
+  const field = await page.locator('#responseform input[name$=":1_ans1"]').first().inputValue();
+  const scoreRefused = helper('state', seed.username, String(seed.cmid)).profile;
+  await hold.done;
+
+  // The scene is free again: the same answer is checked once more and counted, once.
+  const second = await check(page);
+  const afterCount = stored(seed);
+  const third = await check(page);
+  const end = helper('state', seed.username, String(seed.cmid)).profile;
+  const brief = (state) => Object.fromEntries([1, 2, 3].map((n) => [n, { state: state.slots[n].state, steps: state.slots[n].steps.length,
+    ans1: state.slots[n].vars.ans1 }]));
+  await record(info, 'stored-not-counted', {
+    editor, status, second, third, posts: posts.length, responses, field,
+    before: brief(before), afterRefusal: brief(afterRefusal), afterCount: brief(afterCount),
+    score: { before: xpbefore && xpbefore.score, refused: scoreRefused && scoreRefused.score, end: end && end.score },
+  });
+
+  expect(responses[0]).toEqual(expect.objectContaining({ processed: false, qesaved: true, native: false }));
+  expect(status).toBe('status_savednotcounted');
+  expect(posts, 'The stored answer was sent natively a second time').toEqual([]);
+  expect(afterRefusal.slots[1].steps.length, 'not exactly one stored step').toBe(before.slots[1].steps.length + 1);
+  expect(afterRefusal.slots[1].vars.ans1).toBe('5');
+  expect(field.replace(/\s/g, '')).toBe('5');
+  for (const n of [2, 3]) {
+    expect(afterRefusal.slots[n].steps.length, `stage ${n} got a step`).toBe(before.slots[n].steps.length);
+  }
+  expect(scoreRefused.score, 'rewarded although the game did not count it').toBe(xpbefore.score);
+  expect(second).toBe('status_saved');
+  expect(end.score).toBeGreaterThan(xpbefore.score);
+  expect(third).toBe('status_saved');
+  expect(posts).toEqual([]);
+  // Counted once: the third check (same answer) adds nothing.
+  const scoreAfterSecond = helper('state', seed.username, String(seed.cmid)).profile.score;
+  expect(scoreAfterSecond).toBe(end.score);
+  expect(afterCount.slots[1].state).toBe(stored(seed).slots[1].state);
 });

@@ -55,6 +55,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
      * @param int $stashitemid The block_stash item owed, 0 for the local inventory.
      * @param string $itemkey The local inventory key owed, '' when a block_stash item is owed.
      * @param string $pendingid The owed note this task is for; '' when no note could be written.
+     * @param int $generation When no note could be written: the solve the debt comes from (the
+     *     scene's "solvedorder"); a later solve of the scene is another debt (issue #24).
      */
     public static function queue(
         int $profileid,
@@ -65,7 +67,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
         int $qbe = 0,
         int $stashitemid = 0,
         string $itemkey = '',
-        string $pendingid = ''
+        string $pendingid = '',
+        int $generation = 0
     ): void {
         $task = new self();
         $task->set_custom_data((object)[
@@ -77,6 +80,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
             'stashitemid' => $stashitemid,
             'itemkey' => $itemkey,
             'pendingid' => $pendingid,
+            'generation' => $generation,
             'attempt' => $attempt,
         ]);
         $task->set_next_run_time(time() + self::DELAY);
@@ -104,8 +108,11 @@ class retry_stash_grant extends \core\task\adhoc_task {
         $qbe = (int)($data->qbe ?? 0);
         $item = (int)($data->stashitemid ?? 0);
         $itemkey = (string)($data->itemkey ?? '');
-        // Tasks queued before notes had an identity carry none, and bind none.
+        // Bound to its note, or - when no note could be written - to the solve that owed it. A task
+        // queued before debts had an identity carries neither: it pays only a note of that era
+        // (stash_bridge::is_this_debt()).
         $pendingid = (string)($data->pendingid ?? '');
+        $generation = (int)($data->generation ?? 0);
         $designid = (int)($DB->get_field('local_stackmathgame', 'designid', ['cmid' => (int)$data->cmid]) ?: 0);
         try {
             $result = stash_bridge::grant_once(
@@ -118,7 +125,9 @@ class retry_stash_grant extends \core\task\adhoc_task {
                 $qbe,
                 $item,
                 $itemkey,
-                $pendingid
+                $pendingid,
+                $generation,
+                true
             );
             stash_bridge::announce($profile, (int)$data->quizid, $designid, (int)$data->slot, $result, 'task.retry_stash_grant');
             if ($result === null) {
@@ -141,12 +150,13 @@ class retry_stash_grant extends \core\task\adhoc_task {
                     $qbe,
                     $item,
                     $itemkey,
-                    $pendingid
+                    $pendingid,
+                    $generation
                 );
                 mtrace('stash grant: failed again (' . $e->getMessage() . '), try ' . ($attempt + 1) . ' queued');
                 return;
             }
-            $noted = self::note_given_up($data, $qbe, $item, $itemkey, $pendingid, $e->getMessage());
+            $noted = self::note_given_up($data, $qbe, $item, $itemkey, $pendingid, $generation, $e->getMessage());
             \local_stackmathgame\external\api::log_event(
                 $profile,
                 (int)$data->quizid,
@@ -173,7 +183,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
      * @param int $qbe The question.
      * @param int $item The block_stash item owed.
      * @param string $itemkey The local inventory key owed.
-     * @param string $pendingid The owed note this task was queued for; '' for an unbound task.
+     * @param string $pendingid The owed note this task was queued for; '' when none could be written.
+     * @param int $generation The solve this task was queued for when no note could be written.
      * @param string $error The last error.
      * @return bool True when the note was written.
      */
@@ -183,6 +194,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
         int $item,
         string $itemkey,
         string $pendingid,
+        int $generation,
         string $error
     ): bool {
         $cmid = (int)$data->cmid;
@@ -193,14 +205,29 @@ class retry_stash_grant extends \core\task\adhoc_task {
         try {
             profile_service::modify_progress(
                 (int)$data->profileid,
-                static function (array $progress) use ($cmid, $slot, $qbe, $item, $itemkey, $pendingid, $error, &$written): ?array {
+                static function (array $progress) use (
+                    $cmid,
+                    $slot,
+                    $qbe,
+                    $item,
+                    $itemkey,
+                    $pendingid,
+                    $generation,
+                    $error,
+                    &$written
+                ): ?array {
                     $sceneslot = profile_service::current_scene_slot($cmid, $slot, $qbe);
                     $scene = $sceneslot === null ? null : (profile_service::scene_slots($progress, $cmid)[$sceneslot] ?? null);
                     if (
                         !is_array($scene) || profile_service::entry_status($scene) !== 'solved'
                             || ($qbe && (int)($scene['qbe'] ?? 0) !== $qbe)
-                            || !empty($scene['grants']['stash']) || empty($scene['pendinggrant'])
-                            || ($pendingid !== '' && (string)($scene['pendinggrant']['id'] ?? '') !== $pendingid)
+                            || !empty($scene['grants']['stash'])
+                            || !stash_bridge::is_this_debt(
+                                $scene,
+                                ['pendingid' => $pendingid, 'generation' => $generation, 'retry' => true]
+                            )
+                            // A debt bound to its note needs the note; one bound to its solve has none.
+                            || ($generation === 0 && empty($scene['pendinggrant']))
                     ) {
                         return null;
                     }
@@ -210,6 +237,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
                     }
                     $progress[profile_service::ACTIVITIES][(string)$cmid][profile_service::SLOTS][$key]['pendinggrant'] = [
                         'id' => (string)($scene['pendinggrant']['id'] ?? ''),
+                        'generation' => $generation ?: null,
                         'qbe' => $qbe,
                         'stashitemid' => $item,
                         'itemkey' => $itemkey,
