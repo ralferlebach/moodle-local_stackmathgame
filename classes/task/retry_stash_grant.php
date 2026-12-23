@@ -56,7 +56,10 @@ class retry_stash_grant extends \core\task\adhoc_task {
      * @param string $itemkey The local inventory key owed, '' when a block_stash item is owed.
      * @param string $pendingid The owed note this task is for; '' when no note could be written.
      * @param int $generation When no note could be written: the solve the debt comes from (the
-     *     scene's "solvedorder"); a later solve of the scene is another debt (issue #24).
+     *     scene's "solvedorder"); a later solve of the scene is another debt (issue #24). Only for
+     *     solves from before solve identities.
+     * @param string $solveid The identity of the first solve that created the debt (since
+     *     2026122200), with the item planned at that solve: the task pays exactly that debt.
      */
     public static function queue(
         int $profileid,
@@ -68,7 +71,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
         int $stashitemid = 0,
         string $itemkey = '',
         string $pendingid = '',
-        int $generation = 0
+        int $generation = 0,
+        string $solveid = ''
     ): void {
         $task = new self();
         $task->set_custom_data((object)[
@@ -81,6 +85,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
             'itemkey' => $itemkey,
             'pendingid' => $pendingid,
             'generation' => $generation,
+            'solveid' => $solveid,
             'attempt' => $attempt,
         ]);
         $task->set_next_run_time(time() + self::DELAY);
@@ -113,6 +118,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
         // (stash_bridge::is_this_debt()).
         $pendingid = (string)($data->pendingid ?? '');
         $generation = (int)($data->generation ?? 0);
+        $solveid = (string)($data->solveid ?? '');
         $designid = (int)($DB->get_field('local_stackmathgame', 'designid', ['cmid' => (int)$data->cmid]) ?: 0);
         try {
             $result = stash_bridge::grant_once(
@@ -127,7 +133,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
                 $itemkey,
                 $pendingid,
                 $generation,
-                true
+                true,
+                $solveid
             );
             stash_bridge::announce($profile, (int)$data->quizid, $designid, (int)$data->slot, $result, 'task.retry_stash_grant');
             if ($result === null) {
@@ -151,7 +158,8 @@ class retry_stash_grant extends \core\task\adhoc_task {
                     $item,
                     $itemkey,
                     $pendingid,
-                    $generation
+                    $generation,
+                    $solveid
                 );
                 mtrace('stash grant: failed again (' . $e->getMessage() . '), try ' . ($attempt + 1) . ' queued');
                 return;
@@ -199,6 +207,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
     ): bool {
         $cmid = (int)$data->cmid;
         $slot = (int)$data->slot;
+        $solveid = (string)($data->solveid ?? '');
         $written = false;
         // The layout is read inside the lock, not from what this request cached before it.
         \local_stackmathgame\local\service\question_map_service::reset_request_cache($cmid);
@@ -213,6 +222,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
                     $itemkey,
                     $pendingid,
                     $generation,
+                    $solveid,
                     $error,
                     &$written
                 ): ?array {
@@ -224,10 +234,11 @@ class retry_stash_grant extends \core\task\adhoc_task {
                             || !empty($scene['grants']['stash'])
                             || !stash_bridge::is_this_debt(
                                 $scene,
-                                ['pendingid' => $pendingid, 'generation' => $generation, 'retry' => true]
+                                ['pendingid' => $pendingid, 'generation' => $generation, 'retry' => true, 'solveid' => $solveid]
                             )
                             // A debt bound to its note needs the note; one bound to its solve has none.
-                            || ($generation === 0 && empty($scene['pendinggrant']))
+                            || ($generation === 0 && $pendingid !== '' && empty($scene['pendinggrant']))
+                            || ($generation === 0 && $solveid === '' && empty($scene['pendinggrant']))
                     ) {
                         return null;
                     }
@@ -238,6 +249,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
                     $progress[profile_service::ACTIVITIES][(string)$cmid][profile_service::SLOTS][$key]['pendinggrant'] = [
                         'id' => (string)($scene['pendinggrant']['id'] ?? ''),
                         'generation' => $generation ?: null,
+                        'solveid' => $solveid !== '' ? $solveid : null,
                         'qbe' => $qbe,
                         'stashitemid' => $item,
                         'itemkey' => $itemkey,

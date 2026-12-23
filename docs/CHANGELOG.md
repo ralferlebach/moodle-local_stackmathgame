@@ -1,5 +1,62 @@
 # Changelog
 
+## 2026122200
+
+Re-audit of 22 December 2026 on `27390e52` (open: #5, #9, #18, #20, #21, #22, #24, #30).
+
+### CI
+- **Jest on a jsdom with a fixed parse5** (GHSA-wp8c-jm64-5g84, parse5 < 8.1.1; parse5 7 has no fixed
+  release). `jest-environment-jsdom` pins jsdom 26 with parse5 7, so the tests now run on Jest 30
+  through `@jest/environment-jsdom-abstract` with jsdom 29.1.1 (`tests/jest/jsdom_environment.js`, the
+  documented way to bring one's own jsdom); `overrides` keep parse5 at 8.1.1 and glob/minimatch at
+  fixed releases. `npm audit`: 0 findings. Jest 131 tests (the 120 before, of which 3 trouble-report tests were rewritten against the real collector, plus 14 new).
+- **The audit no longer stops Jest.** Both run; either failing fails the step (Dev and Main CI), and
+  Node 22 is set up for the step.
+- **Games-E2E picks PHP for the branch it installs.** The declared matrix gets the Dev CI's PHP
+  (4.5 → 8.2, 5.0 → 8.3, 5.2 → 8.4); any other branch is announced as an additional run outside the
+  matrix and gets the minimum PHP its own checkout declares (`.github/php-for-moodle.sh`). A
+  MOODLE_503_STABLE dispatch died in the installer on PHP 8.2 before.
+
+### A permutation of scenes moves as a whole (#22, #9, #21, #24, #30)
+- `profile_service::scene_layout_plan()` puts every scene's entry under its own current slot in one
+  plan from one snapshot: every target key gets its scene's entry, every key left and not arrived at
+  is removed, nothing else is touched. A reorder A 1→3, B 2→1, C 3→2 used to write A over C before C
+  had moved when B was answered again. Checked for cycles of 3, 4 and 5 scenes, with an owed grant.
+
+### Scene attribution from the submission's own record (#22 AK04)
+- Evidence is the `answer_submitted` row the request that wrote the entry logged
+  (`local_stackmathgame_eventlog`: attempt, slot, question, outcome) at T or within 30 s after; its
+  question is the entry's question. Where the attempt still exists it must agree (quiz, user,
+  question, a graded step up to T, a right answer for a solved entry) - `conflict`, `nosolve`,
+  `nograde` otherwise. Nearness of another answer proves nothing: no record → `later`, `noevent` or
+  `norecord`. The 2026122100 decisions (time alone) are checked again; the log row now also names the
+  scene slot. Upgrade step 2026122200 queues the task.
+
+### Debts bound to the solve that created them (#24, #21)
+- A first solve writes its identity (`solveid`) and the reward planned for it (`rewardplan`) with
+  the solve, under the profile lock. The grant at the answer, the owed note, the fallback task (when
+  no note can be written - no live read any more), every retry and the neutralisation compare that
+  binding. A reset and a new solve in between is another debt; a reward changed meanwhile is refused
+  as `itemchanged`, never paid with the new item. Race scenarios for both bridge paths.
+
+### A stored-only answer holds the check (#5, #20)
+- The refresh after "stored, not counted" is part of the check's promise chain: the check stays locked
+  until the question shows what is stored, the refresh targets the answered slot, and when the question
+  cannot be refreshed the check stays locked and the player is asked to reload.
+
+### Public diagnostics redacted at the source (#18, #5)
+- `redact_artifacts.py --text` / `--stream`: the same rules for what a test writes publicly. The E2E
+  step summary, failure report and annotations go through it (withheld when not safe); URLs in
+  reports keep only plain parameter values; Playwright's own output reaches the job log line by line
+  through the filter.
+
+### Core exclusion narrowed to the documented case (#20)
+- Excluded only: 400, POST, exactly `.../preferences/qbank_managecategories_includesubcategories_filter_default`
+  without query, body `{"value":""}`, the exact core status text (with or without debug part), and an
+  uncaught error without stack on the same page whose text is exactly that status text - one error per
+  rejection. A 500, another value, method or text, or a prefix match stays red. Annotations are written
+  after the classification.
+
 ## 2026122100
 
 Re-audit of 21 December 2026 on `06d4d7c1` (open: #5, #9, #18, #20, #21, #22, #24, #30; #15 closed).

@@ -367,6 +367,17 @@ class submit_answer extends \core_external\external_api {
                     // number and none is inferred later from a slot or a timestamp (issue #30).
                     $tameseq = (int)($progress['tameseq'] ?? 0) + 1;
                     $slotpayload['tameseq'] = $tameseq;
+                    // The identity of this first solve and the reward planned for it now, written
+                    // with it (issue #24, re-audit 22.12.2026): the grant, an owed note, the
+                    // fallback task and every retry are bound to exactly this, so a reset and a new
+                    // solve is another debt, and a reward changed later is not paid for this one.
+                    $slotpayload['solveid'] = bin2hex(random_bytes(8));
+                    $slotpayload['rewardplan'] = \local_stackmathgame\local\integration\stash_bridge::planned_reward(
+                        $profile,
+                        $quizid,
+                        $sceneslot,
+                        ['config' => []]
+                    );
                     $mechanics = \local_stackmathgame\local\service\companion_service::mechanics_for((int)$cm->id);
                     if ($mechanics) {
                         $slotpayload['machine'] = (string)\local_stackmathgame\local\service\companion_service::machine_for_slot(
@@ -378,34 +389,16 @@ class submit_answer extends \core_external\external_api {
                 // Written as whole entries, not merged into what the key holds: the key may hold
                 // another question's entry, and merging would hand that question's grant record
                 // and owed grant to this one.
-                // Only what this scene owns moves (issue #22): its own entry from an old key after
-                // a reorder, and an entry under this key that another scene owns goes to that
-                // scene. Entries of the same question owned by another scene - a random slot that
-                // drew it, a second use - are left alone.
+                // Every scene of the activity is put under its own slot in one plan from this one
+                // snapshot (issue #22): a reorder that is a permutation moves as a whole, and no
+                // entry is written over another scene's entry that has not moved yet.
                 $owners = $ps::scene_keys($progress, (int)$cm->id);
-                $scenewrites = [];
-                $mine = $owners[$sceneslot] ?? null;
-                if ($mine !== null && $mine !== $slotkey) {
-                    // A moved scene leaves its old key: one question, one entry.
-                    $scenewrites[$mine] = null;
-                }
+                $scenewrites = $ps::scene_layout_plan($progress, (int)$cm->id);
                 $stale = $rawslots[$slotkey] ?? null;
-                if ($stale !== null && $mine !== $slotkey) {
-                    $owner = array_search($slotkey, $owners, true);
-                    if ($owner !== false && (int)$owner !== $sceneslot) {
-                        // The entry under this key belongs to a scene that moved elsewhere: it goes
-                        // with its scene rather than being overwritten.
-                        $scenewrites[(string)$owner] = $stale;
-                    } else {
-                        // Nobody's entry: a question that is gone, a draw the pool no longer holds,
-                        // or an old entry without its question. What it was is kept for tracing.
-                        $slotpayload['replaced'] = [
-                            'qbe' => is_array($stale) ? (int)($stale['qbe'] ?? 0) : 0,
-                            'solved' => (int)(is_array($stale) && !empty($stale['solved'])),
-                            'fraction' => is_array($stale) ? (float)($stale['fraction'] ?? 0.0) : 0.0,
-                            'state' => is_array($stale) ? (string)($stale['state'] ?? '') : (string)$stale,
-                        ];
-                    }
+                if ($stale !== null && !in_array($slotkey, $owners, true)) {
+                    // Nobody's entry: a question that is gone, a draw the pool no longer holds, or
+                    // an old entry without its question. What it was is kept for tracing.
+                    $slotpayload['replaced'] = $ps::replaced_trace($stale);
                 }
                 $scenewrites[$slotkey] = $slotpayload;
                 \local_stackmathgame\local\testing\race_barrier::reach('submit_before_write');
@@ -440,6 +433,9 @@ class submit_answer extends \core_external\external_api {
                         'questionid' => (int)$qa->get_question()->id,
                         'qbe' => $qbe,
                         'config' => [],
+                        // The first solve's own binding; empty on a repeat, which pays nothing.
+                        'solveid' => $firstsolve ? (string)($slotpayload['solveid'] ?? '') : '',
+                        'rewardplan' => $firstsolve ? (array)($slotpayload['rewardplan'] ?? []) : [],
                         ],
                         [
                         'score' => $scoredelta,
@@ -492,6 +488,9 @@ class submit_answer extends \core_external\external_api {
                 [
                     'attemptid'     => $attemptid,
                     'slot'          => $slot,
+                    // The scene the answer was stored for, when it is not the quiz slot (a reorder
+                    // during the attempt): the record the scene attribution reads (issue #22).
+                    'sceneslot'     => $sceneslot,
                     // A positive list, not the request: only this question's own response fields
                     // and its sequence check, keyed by name. Everything else the browser sent - the
                     // session key above all, but also page bookkeeping - stays out of the log.

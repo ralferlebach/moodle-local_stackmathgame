@@ -226,6 +226,65 @@ class profile_service {
     }
 
     /**
+     * The writes that put every scene's entry of an activity under its own current slot (issue #22).
+     *
+     * Computed in one go from one unchanged snapshot, so that a reorder that is a permutation -
+     * A from key 1 to slot 3, B from key 2 to slot 1, C from key 3 to slot 2 - is moved as a
+     * whole: every key that is the target of a scene gets that scene's entry, every key a scene
+     * left and no scene arrives at is removed, and nothing else is touched. Moving the owners one
+     * at a time instead wrote A over C before C had moved (re-audit 22.12.2026): C's solve, grant
+     * ledger and companion number were gone.
+     *
+     * The owners are those of scene_keys(), so this never moves an entry that the readers do not
+     * already attribute to that scene. An entry that belongs to nobody (a question that is gone, a
+     * draw the pool no longer holds) and that a scene arrives at is kept as 'replaced' on the
+     * arriving entry, for tracing - as a submit always did for its own slot.
+     *
+     * @param array $progress The decoded progressjson, as read under the profile's lock.
+     * @param int $cmid The activity's course-module ID.
+     * @return array Storage key (string) => entry to write, or null to remove the key.
+     */
+    public static function scene_layout_plan(array $progress, int $cmid): array {
+        $stored = self::node_slots($progress, $cmid);
+        $owners = self::scene_keys($progress, $cmid);
+        $ownedkeys = array_flip(array_values($owners));
+        $writes = [];
+        foreach ($owners as $slot => $key) {
+            $target = (string)$slot;
+            if ($key === $target) {
+                continue;
+            }
+            $entry = $stored[$key];
+            $old = $stored[$target] ?? null;
+            if ($old !== null && !isset($ownedkeys[$target])) {
+                $entry['replaced'] = self::replaced_trace($old);
+            }
+            $writes[$target] = $entry;
+        }
+        foreach ($owners as $slot => $key) {
+            if ($key !== (string)$slot && !isset($writes[$key]) && !isset($owners[(int)$key])) {
+                $writes[$key] = null;
+            }
+        }
+        return $writes;
+    }
+
+    /**
+     * What an entry that nobody owns was, kept on the entry that takes its key (issue #22).
+     *
+     * @param mixed $old The stored entry, or a bare state from very old data.
+     * @return array qbe, solved, fraction and state of the old entry.
+     */
+    public static function replaced_trace($old): array {
+        return [
+            'qbe' => is_array($old) ? (int)($old['qbe'] ?? 0) : 0,
+            'solved' => (int)(is_array($old) && !empty($old['solved'])),
+            'fraction' => is_array($old) ? (float)($old['fraction'] ?? 0.0) : 0.0,
+            'state' => is_array($old) ? (string)($old['state'] ?? '') : (string)$old,
+        ];
+    }
+
+    /**
      * The key an existing scene's entry is stored under, or null when the scene has none (issue #22).
      *
      * Usually the scene's current slot; after a reorder, until the scene is next written, the slot

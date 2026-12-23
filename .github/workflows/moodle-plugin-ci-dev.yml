@@ -265,6 +265,13 @@ jobs:
           done
           exit $status
 
+      - name: Node for Jest
+        # The Jest tree runs on jsdom 29 (parse5 8.1.1, GHSA-wp8c-jm64-5g84), which needs Node
+        # 20.19+ / 22.13+. Pinned here instead of relying on whatever the runner image ships.
+        if: ${{ always() }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Jest (AMD unit tests)
         if: ${{ always() }}
         run: |
@@ -272,11 +279,16 @@ jobs:
           cd plugin/tests/jest
           # The lockfile pins every version (issue #28); npm ci installs exactly that tree.
           npm ci --no-fund
-          # Gate on high/critical findings in these dev-only test tools; lower ones are listed in
-          # the log and in the session protocol.
-          set -o pipefail
-          npm audit --audit-level=high 2>&1 | tee ../../../ci-logs/jest-audit.log
-          npx jest 2>&1 | tee ../../../ci-logs/jest.log
+          # Gate on high/critical findings in these dev-only test tools. The audit no longer stops
+          # the job before Jest: on 22.12.2026 a new parse5 advisory turned the job red and the
+          # tests never ran, so the run said nothing about the tests at all. Both run; either
+          # failing fails the step, and each has its own log.
+          auditstatus=0
+          npm audit --audit-level=high 2>&1 | tee ../../../ci-logs/jest-audit.log || auditstatus=1
+          jeststatus=0
+          npx jest 2>&1 | tee ../../../ci-logs/jest.log || jeststatus=1
+          echo "npm audit: $auditstatus, jest: $jeststatus"
+          [ "$auditstatus" = 0 ] && [ "$jeststatus" = 0 ]
       - name: Collect error summary
         if: ${{ always() }}
         run: |

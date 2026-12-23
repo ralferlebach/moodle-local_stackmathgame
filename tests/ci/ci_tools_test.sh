@@ -5,6 +5,7 @@
 #   .github/start-db.sh          database from the first registry that serves it, ready before use
 #   .github/show-redacted.sh     a log in the public job log only redacted, nothing when redaction fails
 #   .github/redact-or-withhold.sh  artefacts redacted before upload, deleted when redaction fails
+#   .github/php-for-moodle.sh    Games-E2E PHP: declared matrix as in Dev CI, other branches their own minimum
 # Runs offline: git and docker are replaced by stubs, the repository is a local bare repository.
 #   bash tests/ci/ci_tools_test.sh
 set -u
@@ -188,5 +189,40 @@ print(' '.join(bad))
 PY
 )"
 check "$ungated" "" "jeder Upload wartet auf eine erfolgreiche Redaktion"
+
+# Text a test writes to a public place, and a run's output on its way to the job log (issue #18).
+printf 'GET /a.php?sesskey=SYNTHETIC1234567&x=1\nplain\nBearer SYNTHETICUNKNOWN1234567890\n' > "$work/stream.in"
+python3 -I "$red" --stream < "$work/stream.in" > "$work/stream.out"; rc=$?
+check "$rc" 0 "Stream-Filter: Exit 0, das Urteil bleibt beim Kommando"
+grep -q "SYNTHETIC" "$work/stream.out"; check $? 1 "Stream-Filter: kein Fake-Wert im Joblog"
+grep -q "^plain$" "$work/stream.out"; check $? 0 "Stream-Filter: harmlose Zeilen bleiben lesbar"
+grep -q "Zeile zurueckgehalten: suspect:bearer" "$work/stream.out"; check $? 0 "Stream-Filter: unbekanntes Format zeilenweise zurueckgehalten"
+printf 'x?sesskey=SYNTHETIC1234567' | python3 -I "$red" --text > "$work/text.out"; rc=$?
+check "$rc" 0 "Text-Filter: redigierbarer Text wird gezeigt"
+grep -q "SYNTHETIC" "$work/text.out"; check $? 1 "Text-Filter: ohne Fake-Wert"
+printf 'Basic U1lOVEhFVElDVU5LTk9XTkZPUk1BVA==' | python3 -I "$red" --text > "$work/text.out" 2>/dev/null; rc=$?
+check "$rc" 1 "Text-Filter: unbekanntes Format rot"
+[ -s "$work/text.out" ]; check $? 1 "Text-Filter: unbekanntes Format nichts gezeigt"
+# Every Playwright run's output reaches the job log only through the stream filter.
+unfiltered="$(grep -nE 'npm (test|run e2e)' "$here"/.github/workflows/*.yml | grep -v -- '--stream' | sed 's/:.*//' | sort -u | tr '\n' ' ')"
+check "$unfiltered" "" "jede Playwright-Ausgabe läuft durch den Stream-Filter"
+
+# PHP for a Games-E2E dispatch: the declared matrix like the Dev CI, any other branch the minimum
+# its own checkout declares (announced, not a gate), and no guess when there is nothing to read.
+phpfor="$here/.github/php-for-moodle.sh"
+check "$(bash "$phpfor" "$work/none" MOODLE_405_STABLE 2>/dev/null)" "php=8.2" "Games-PHP 4.5 wie Dev-CI"
+check "$(bash "$phpfor" "$work/none" MOODLE_502_STABLE 2>/dev/null)" "php=8.4" "Games-PHP 5.2 wie Dev-CI"
+mkdir -p "$work/m53/public/lib"
+printf "<?php\nfunction f() {\n    \$minimumversion = '8.3.0';\n}\n" > "$work/m53/public/lib/phpminimumversionlib.php"
+check "$(bash "$phpfor" "$work/m53" MOODLE_503_STABLE 2>"$work/err")" "php=8.3" "Games-PHP 5.3 aus der Moodle-eigenen Mindestversion"
+grep -q "not in the declared support matrix" "$work/err"; check $? 0 "5.3 als Zusatzlauf ausserhalb der Matrix angekuendigt"
+bash "$phpfor" "$work/none" MOODLE_503_STABLE > /dev/null 2>&1; check $? 1 "ohne lesbare Mindestversion rot statt geraten"
+# Jest runs even when the audit fails, and both decide the step.
+for wf in moodle-plugin-ci-dev.yml moodle-plugin-ci-main.yml; do
+  grep -q 'npm audit --audit-level=high 2>&1 | tee ../../../ci-logs/jest-audit.log || auditstatus=1' "$here/.github/workflows/$wf"
+  check $? 0 "$wf: Audit stoppt Jest nicht"
+  grep -q '\[ "\$auditstatus" = 0 \] && \[ "\$jeststatus" = 0 \]' "$here/.github/workflows/$wf"
+  check $? 0 "$wf: Audit und Jest entscheiden gemeinsam"
+done
 
 exit $fail

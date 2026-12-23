@@ -68,18 +68,6 @@ jobs:
           SMG_DB_NAME: moodle
         run: bash plugin/.github/start-db.sh postgres
 
-      - name: Set up PHP
-        uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.2'
-          extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
-          ini-values: max_input_vars=5000
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
       - name: Check out Moodle
         run: |
           set -o pipefail
@@ -87,6 +75,24 @@ jobs:
           # no credentials, no other branch. The SHA lands in the log.
           bash plugin/.github/git-clone-retry.sh https://github.com/moodle/moodle.git "$MOODLE_BRANCH" moodle \
             | tee -a "$RUNNER_TEMP/sibling-shas.txt"
+
+      - name: PHP for this Moodle branch
+        id: php
+        # Cloned first so the branch's own minimum PHP can be read. The declared matrix gets the PHP
+        # of the Dev CI; any other branch is announced as an additional run (.github/php-for-moodle.sh).
+        run: bash plugin/.github/php-for-moodle.sh moodle "$MOODLE_BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ steps.php.outputs.php }}
+          extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
+          ini-values: max_input_vars=5000
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Install Maxima and gnuplot
         run: |
@@ -250,7 +256,12 @@ jobs:
           # e2e/support/smg-e2e.php, which runs against this site's code (re-audit N09).
           SMG_MOODLE_ROOT: ${{ github.workspace }}/moodle
           SMG_GAMES: ${{ github.event.inputs.games || 'rpg,exitgames,wisewizzard' }}
-        run: npm run e2e:rpg
+        run: |
+          set -o pipefail
+          # The job log is public: the run's own output goes through the redaction on its way there,
+          # line by line, and a line that cannot be made safe is withheld (issue #18). The verdict is
+          # Playwright's exit code (pipefail), not the filter's.
+          npm run e2e:rpg 2>&1 | python3 -I "$GITHUB_WORKSPACE/plugin/.github/redact_artifacts.py" --stream
 
       # Public artefacts: the throw-away site's cookies, sesskeys and login posts are removed from
       # traces, report and results, and nothing is uploaded if any is left (issue #18).

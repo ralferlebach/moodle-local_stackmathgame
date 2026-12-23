@@ -96,6 +96,22 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
     }
 
     /**
+     * The question on the page that a check answered: its own slot, not whatever is current now.
+     *
+     * @param {Object} flow The check.
+     * @returns {Element|null} The question element, or null when the page no longer shows it.
+     */
+    function questionOfFlow(flow) {
+        const current = getCurrentQuestion();
+        if (current && slotOfQuestion(current) === flow.slot) {
+            return current;
+        }
+        return Array.from(document.querySelectorAll('.que')).find(function(question) {
+            return slotOfQuestion(question) === flow.slot;
+        }) || null;
+    }
+
+    /**
      * Read the slot number of a question element.
      *
      * @param {Element|null} question The question element.
@@ -642,7 +658,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             }
             const doc = new DOMParser().parseFromString(response.questionhtml, 'text/html');
             const replacement = doc.querySelector('.que') || doc.body.firstElementChild;
-            const current = getCurrentQuestion();
+            const current = questionOfFlow(flow);
             if (replacement && current && current.parentNode) {
                 swapQuestion(current, replacement, flow);
                 return runQuestionScripts(response.javascript || '');
@@ -729,7 +745,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
                 const replacement = Array.from(doc.querySelectorAll('.que')).find(function(question) {
                     return slotOfQuestion(question) === flow.slot;
                 });
-                const current = getCurrentQuestion();
+                const current = questionOfFlow(flow);
                 if (replacement && current && current.parentNode) {
                     swapQuestion(current, replacement, flow);
                     return true;
@@ -1107,15 +1123,10 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             // submit it a second time (issue #5). The question shows what is stored - a newer edit
             // in it is carried over - the other questions keep their unsaved input, and nothing is
             // rewarded: only the server decides that, and it said no.
+            // The question is refreshed by the check itself (settleStoredOnly), inside its chain:
+            // the check stays locked until the page shows what is stored (re-audit 22.12.2026).
             flow.storedonly = true;
             Object.assign(state.baseline, flow.sent);
-            refreshQuestion(flow).then(function(refreshed) {
-                syncDirtyState();
-                showStatus(refreshed ? 'status_savednotcounted' : 'status_refreshfailed', refreshed ? 'info' : 'error');
-                return refreshed;
-            }).catch(function() {
-                showStatus('status_refreshfailed', 'error');
-            });
             return false;
         }
         if (!response || response.requiresnativefallback) {
@@ -1140,6 +1151,34 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         // on the page keep their own saved state.
         Object.assign(state.baseline, flow.sent);
         return true;
+    }
+
+    /**
+     * Show what the attempt stored for an answer the game did not count, before the next check.
+     *
+     * Part of the check's own promise chain, so the check control stays locked until the question
+     * on the page is the stored one: a second click before that would be judged against the old
+     * sequence check, and a second fragment would be swapped in over the first (re-audit
+     * 22.12.2026). When the question cannot be refreshed the page no longer matches the attempt;
+     * the check then stays locked and the player is asked to reload - nothing is submitted against
+     * a question state the page does not show.
+     *
+     * @param {Object} flow The check.
+     * @returns {Promise<boolean>} Resolves false: nothing was counted.
+     */
+    function settleStoredOnly(flow) {
+        return refreshQuestion(flow).catch(function() {
+            return false;
+        }).then(function(refreshed) {
+            syncDirtyState();
+            if (refreshed) {
+                showStatus('status_savednotcounted', 'info');
+            } else {
+                flow.stale = true;
+                showStatus('status_refreshfailed', 'error');
+            }
+            return false;
+        });
     }
 
     /**
@@ -1245,6 +1284,9 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         }, function(error) {
             return rejectSubmit(flow, error);
         }).then(function(accepted) {
+            if (flow.storedonly) {
+                return settleStoredOnly(flow);
+            }
             return accepted ? refreshQuestion(flow) : false;
         }).then(function(refreshed) {
             flow.refreshed = !!refreshed;
@@ -1266,7 +1308,8 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             }
             return flow.response;
         }).then(function(result) {
-            if (!flow.native) {
+            // A native submission leaves the page; a stale question must be reloaded first.
+            if (!flow.native && !flow.stale) {
                 setChecking(false);
             }
             return result;

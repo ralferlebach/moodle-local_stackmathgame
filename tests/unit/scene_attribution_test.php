@@ -126,6 +126,21 @@ final class scene_attribution_test extends game_quiz_testcase {
     }
 
     /**
+     * Remove the game's own submission records of the student, as the log retention does.
+     *
+     * @param int|null $slot Only the records of this slot; null for all.
+     */
+    private function forget_records(?int $slot = null): void {
+        global $DB;
+        foreach ($DB->get_records('local_stackmathgame_eventlog', ['userid' => $this->student->id]) as $row) {
+            $payload = json_decode((string)$row->payloadjson, true);
+            if ($slot === null || (int)($payload['slot'] ?? 0) === $slot) {
+                $DB->delete_records('local_stackmathgame_eventlog', ['id' => $row->id]);
+            }
+        }
+    }
+
+    /**
      * Run both identity steps as an upgrade from 2026090258 would.
      *
      * @return array The attribution step's report.
@@ -174,8 +189,8 @@ final class scene_attribution_test extends game_quiz_testcase {
         $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
         local_stackmathgame_upgrade_backfill_scene_qbe();
 
-        \local_stackmathgame\task\attribute_scenes::queue(2026122100);
-        \local_stackmathgame\task\attribute_scenes::queue(2026122100);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122200);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122200);
         $this->assertCount(1, \core\task\manager::get_adhoc_tasks(\local_stackmathgame\task\attribute_scenes::class));
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
@@ -188,7 +203,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
 
         // Once more: nothing changes.
-        \local_stackmathgame\task\attribute_scenes::queue(2026122100);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122200);
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
         $output = ob_get_clean();
@@ -231,15 +246,20 @@ final class scene_attribution_test extends game_quiz_testcase {
     }
 
     /**
-     * Two attempts held two different questions in the slot and both were answered right: the entry
-     * cannot be told apart. It is kept apart, uncounted, with all its data; nothing is lost.
+     * Two submissions in the slot, to two different questions, both logged at the entry's time: the
+     * entry cannot be told apart. It is kept apart, uncounted, with all its data; nothing is lost.
      */
     public function test_an_ambiguous_entry_is_kept_apart(): void {
+        global $DB;
         $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
         $this->replace(2);
         $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
         $score = (int)$this->profile()->score;
         $this->make_legacy([2]);
+        // Both submissions logged at the entry's time: their records name two questions.
+        $t = (int)$DB->get_field('local_stackmathgame_eventlog', 'MAX(timecreated)', ['userid' => $this->student->id]);
+        $DB->set_field('local_stackmathgame_eventlog', 'timecreated', $t, ['userid' => $this->student->id]);
+        $this->set_entry(2, ['solvedat' => $t]);
 
         $report = $this->upgrade();
         $this->assertSame(1, $report['unattributed'], json_encode($report));
@@ -254,19 +274,21 @@ final class scene_attribution_test extends game_quiz_testcase {
     }
 
     /**
-     * Without any attempt there is no evidence: the entry is kept apart.
+     * Without any attempt and without the submission's record there is no evidence: the entry is
+     * kept apart.
      */
     public function test_an_entry_without_attempts_is_kept_apart(): void {
         global $DB;
         $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1);
         $this->make_legacy([1]);
         $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $this->forget_records();
 
         $report = $this->upgrade();
         $this->assertSame(1, $report['unattributed'], json_encode($report));
         [$slots, $apart] = $this->stored();
         $this->assertArrayNotHasKey(1, $slots);
-        $this->assertSame('noattempt', $apart[1]['reason']);
+        $this->assertSame('norecord', $apart[1]['reason']);
         $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid));
     }
 
@@ -278,6 +300,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1);
         $this->make_legacy([1]);
         $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $this->forget_records();
         $this->upgrade();
         $this->assertNotEmpty($this->stored()[1]);
         \local_stackmathgame\local\service\lifecycle::reset_course((int)$this->fixturecourse->id);
@@ -382,8 +405,11 @@ final class scene_attribution_test extends game_quiz_testcase {
         global $DB;
         $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1);
         $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $this->forget_records();
         $this->answer_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1, 'cat');
-        $this->set_entry(1, ['qbe' => null, 'solved' => 1, 'fraction' => 1.0, 'solvedat' => time() + 30]);
+        // The entry claims a solve at the time of the wrong answer's own submission.
+        $at = (int)$DB->get_field('local_stackmathgame_eventlog', 'MAX(timecreated)', ['userid' => $this->student->id]);
+        $this->set_entry(1, ['qbe' => null, 'solved' => 1, 'fraction' => 1.0, 'solvedat' => $at]);
 
         $report = local_stackmathgame_upgrade_attribute_scene_qbe();
         $this->assertSame(1, $report['unattributed'], json_encode($report));
@@ -403,8 +429,9 @@ final class scene_attribution_test extends game_quiz_testcase {
     }
 
     /**
-     * A decision of the 2026121600 form (any attempt, no time) is checked again by the 2026121700
-     * step: proven by the attempt that earned it, it is confirmed; a second run changes nothing.
+     * A decision of the 2026121600 form (any attempt, no time) is checked again: proven by the
+     * submission that earned it, it is confirmed; without attempt and record it is kept apart; a
+     * second run changes nothing.
      */
     public function test_the_earlier_decisions_are_checked_again_once(): void {
         global $DB;
@@ -421,13 +448,14 @@ final class scene_attribution_test extends game_quiz_testcase {
         $DB->delete_records_select('quiz_attempts', 'quiz = ? AND userid = ? AND attempt = ?', [
             $this->fixturequizid, $this->student->id, $this->number,
         ]);
+        $this->forget_records(2);
 
         $report = local_stackmathgame_upgrade_attribute_scene_qbe(2026121700);
         $this->assertSame(1, $report['confirmed'], json_encode($report));
         $this->assertSame(1, $report['unattributed'], json_encode($report));
         [$slots, $apart] = $this->stored();
         $this->assertSame($layout[1], (int)$slots[1]['qbe']);
-        $this->assertSame('noattempt', $apart[2]['reason']);
+        $this->assertSame('norecord', $apart[2]['reason']);
         $this->assertSame(0, local_stackmathgame_upgrade_attribute_scene_qbe(2026121700)['profiles'], 'Not idempotent.');
     }
 
@@ -523,5 +551,145 @@ final class scene_attribution_test extends game_quiz_testcase {
         $result = $this->solve_slot($this->student, $stale, 1);
         $this->assertFalse($result['firstsolve']);
         $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
+    }
+
+    /**
+     * The re-audit's counterexamples for the evidence (22.12.2026, #22 AK04).
+     *
+     * @return array[] Name => [A's own record kept, B's answer near T is graded, expected reason or '' for A].
+     */
+    public static function nearby_answers(): array {
+        return [
+            'A\'s attempt gone, its record kept, B saved (not graded) shortly before' => [true, false, ''],
+            'A\'s attempt and record gone, B saved (not graded) shortly before' => [false, false, 'noevent'],
+            'A\'s attempt and record gone, B answered right on its own a minute before' => [false, true, 'noevent'],
+        ];
+    }
+
+    /**
+     * Nearness is no evidence (re-audit 22.12.2026, #22 AK04): A earned the entry at T; A's attempt is
+     * gone. B, now in the slot, was answered right long before, and either saved without grading
+     * at T - 30 or answered right on its own at T - 60. Only the entry's own submission record names
+     * its question: with it, A is proven, from the record alone; without it the entry is kept apart -
+     * B is never credited.
+     *
+     * @dataProvider nearby_answers
+     * @param bool $keeprecord Whether A's own submission record is still there.
+     * @param bool $graded Whether B's answer near T is a graded one (else a save).
+     * @param string $reason Expected reason for keeping the entry apart; '' when A is proven.
+     */
+    public function test_a_nearby_answer_to_another_question_is_no_evidence(bool $keeprecord, bool $graded, string $reason): void {
+        global $DB;
+        $layout = $this->layout();
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $profile = $this->profile();
+        $aentry = json_decode((string)$profile->progressjson, true)['activities'][(string)$this->fixturecmid]['slots']['2'];
+        $arecord = (int)$DB->get_field('local_stackmathgame_eventlog', 'MAX(id)', ['userid' => $this->student->id]);
+        $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        if (!$keeprecord) {
+            $this->forget_records();
+        }
+        $b = $this->replace(2);
+        $battempt = $this->start_attempt_as($this->student, ++$this->number);
+        $this->solve_slot($this->student, $battempt, 2);
+        $t = time() + 1000;
+        $quba = \question_engine::load_questions_usage_by_activity(
+            (int)$DB->get_field('quiz_attempts', 'uniqueid', ['id' => $battempt->get_attemptid()])
+        );
+        $qaid = (int)$DB->get_field('question_attempts', 'id', ['questionusageid' => $quba->get_id(), 'slot' => 2]);
+        // B's right answer, and its record, long before T - or a minute before T.
+        $DB->set_field_select(
+            'question_attempt_steps',
+            'timecreated',
+            $graded ? $t - 60 : $t - 3000,
+            'questionattemptid = ?',
+            [$qaid]
+        );
+        foreach ($DB->get_records('local_stackmathgame_eventlog', ['userid' => $this->student->id]) as $row) {
+            if ((int)$row->id > $arecord) {
+                $DB->set_field('local_stackmathgame_eventlog', 'timecreated', $graded ? $t - 60 : $t - 3000, ['id' => $row->id]);
+            } else {
+                // A's own record: written by the request that wrote A's entry at T.
+                $DB->set_field('local_stackmathgame_eventlog', 'timecreated', $t, ['id' => $row->id]);
+            }
+        }
+        if (!$graded) {
+            // B saved again, not graded, half a minute before T.
+            $quba = \question_engine::load_questions_usage_by_activity($quba->get_id());
+            $quba->process_action(2, ['answer' => 'frog'], $t - 30);
+            \question_engine::save_questions_usage_by_activity($quba);
+            $last = $DB->get_record_sql(
+                'SELECT * FROM {question_attempt_steps} WHERE questionattemptid = ? ORDER BY sequencenumber DESC',
+                [$qaid],
+                IGNORE_MULTIPLE
+            );
+            // What a save or a validation leaves: a step without a grade (this behaviour grades
+            // every action of a shortanswer question, so the grade is taken off the step).
+            $DB->set_field('question_attempt_steps', 'fraction', null, ['id' => $last->id]);
+            $DB->set_field('question_attempt_steps', 'state', 'complete', ['id' => $last->id]);
+            $DB->delete_records_select(
+                'question_attempt_step_data',
+                "attemptstepid = ? AND name LIKE '-%'",
+                [$last->id]
+            );
+            $DB->set_field('question_attempt_steps', 'timecreated', $t - 30, ['id' => $last->id]);
+        }
+        // A's entry as it was earned at T, without its question (old data).
+        unset($aentry['qbe']);
+        $aentry['solvedat'] = $t;
+        $aentry['lastsubmitted'] = $t;
+        $progress = json_decode((string)$this->profile()->progressjson, true);
+        $progress['activities'][(string)$this->fixturecmid]['slots']['2'] = $aentry;
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+        $xp = (int)$this->profile()->xp;
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        [$slots, $apart, $migrations] = $this->stored();
+        $line = end($migrations);
+        $this->assertSame('submitrecord', $line['evidence']);
+        if ($reason === '') {
+            $this->assertSame(1, $report['attributed'], json_encode($report));
+            $this->assertSame($layout[2], (int)$slots[2]['qbe'], "Not A's own question.");
+            $this->assertSame('record', $line['basis'][$this->fixturecmid . ':2'], 'The evidence is not named.');
+            $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid), 'A, gone, counts.');
+        } else {
+            $this->assertSame(1, $report['unattributed'], json_encode($report));
+            $this->assertArrayNotHasKey(2, $slots);
+            $this->assertSame($reason, $apart[2]['reason']);
+            $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid), "B ($b) was credited.");
+        }
+        $this->assertSame($xp, (int)$this->profile()->xp, 'XP changed.');
+        $this->assertSame(0, local_stackmathgame_upgrade_attribute_scene_qbe()['profiles'], 'Not idempotent.');
+    }
+
+    /**
+     * A decision of the 2026122100 run ("requestwindow", time alone) is checked again against the
+     * record: a scene it credited to a nearby answer of another question is kept apart now.
+     */
+    public function test_a_decision_by_time_alone_is_checked_against_the_record(): void {
+        global $DB;
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $this->forget_records();
+        $b = $this->replace(2);
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $t = time() + 60;
+        // The earlier run credited B to the entry (B answered within its two minutes); B's record is
+        // a minute before T, the entry's own record is gone.
+        $DB->set_field('local_stackmathgame_eventlog', 'timecreated', $t - 60, ['userid' => $this->student->id]);
+        $this->set_entry(2, ['qbe' => $b, 'solvedat' => $t, 'lastsubmitted' => $t - 3600]);
+        $profile = $this->profile();
+        $progress = json_decode((string)$profile->progressjson, true);
+        $progress['migrations'][] = ['step' => 'attribute_scene_qbe', 'version' => 2026122100, 'evidence' => 'requestwindow',
+            'time' => $t - 1800, 'attributed' => [$this->fixturecmid . ':2' => $b]];
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        [$slots, $apart] = $this->stored();
+        $this->assertArrayNotHasKey(2, $slots);
+        $this->assertSame('noevent', $apart[2]['reason']);
+        $this->assertSame($b, (int)$apart[2]['guessedqbe'], 'The earlier decision is not kept for tracing.');
+        $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid));
     }
 }

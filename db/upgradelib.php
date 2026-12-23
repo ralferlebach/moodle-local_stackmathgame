@@ -554,29 +554,38 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
 }
 
 /**
- * Give scene entries without a proven question identity the question the player's attempts prove,
+ * Give scene entries without a proven question identity the question their own submission proves,
  * and keep the others apart (issue #22, AK04).
  *
  * Which question a scene entry was earned for cannot be read from its slot number: before the
  * entry was written the teacher may have replaced the question or reordered the quiz. The
  * 2026121500 step nevertheless gave every entry without "qbe" the question in its slot at upgrade
- * time. This step replaces that guess with evidence of the very event that earned the entry:
+ * time. This step replaces that guess with the record of the very submission that wrote the entry:
  *
  * - Candidates are entries without qbe; entries the 2026121500 step gave a qbe ("given" in its
  *   migration line) that were not written by a submission since; and entries an earlier run of
- *   this step decided without time-bound evidence (its 2026121600 form) that were not written since.
- * - The entry's time is when it was earned: solvedat for a solved entry, otherwise lastsubmitted.
- *   An entry without either cannot be tied to an attempt ("notime").
- * - Evidence is the submission that earned the entry: the steps the player's attempts got in that
- *   slot within the two minutes before the entry's time - the request that wrote the entry created
- *   its steps first - and the unpenalised mark they gave (answer_mark). Nothing after the entry's
- *   time counts: an answer given later, even seconds later and to another question, is another
- *   event. Nothing long before counts either: an old answer is not the one that earned the entry.
- * - A solved entry is proven by exactly one question answered right in that window ("nosolve" when
- *   none was, "ambiguous" when several were). An entry not solved is proven by exactly one question
- *   answered in that window ("ambiguous" when several). Without any answer in the window the entry
- *   stays unproven: "noevent" when there are only earlier answers, "later" when only later ones,
- *   "noattempt" when none.
+ *   this step decided by time alone - its 2026121600 form, the 2026121700 run ("attempttime") and
+ *   the 2026122100 run ("requestwindow") - that were not written since.
+ * - The entry's time T is when it was earned: solvedat for a solved entry, otherwise lastsubmitted.
+ *   An entry without either cannot be tied to a submission ("notime").
+ * - Evidence is the submission's own record: every game submission has logged an
+ *   "answer_submitted" row (local_stackmathgame_eventlog) since the first release, with its attempt,
+ *   slot, question and outcome, at the end of the request that wrote the entry. The record that
+ *   belongs to the entry is a processed submission of this profile, quiz and slot logged at T or
+ *   within 30 seconds after it (the rest of that request); its question is the entry's question.
+ *   Nearness alone proves nothing any more (re-audit 22.12.2026): an answer to another question
+ *   in the same slot - earlier, later, graded or not - is another submission with a record of its
+ *   own, and is never taken for this one.
+ * - Records in that span naming different questions are "ambiguous". No record there: "later" when
+ *   the slot has records only after it, "noevent" when only before, "norecord" when none (the log
+ *   was purged, or the entry never came from a submission).
+ * - Where the record's attempt still exists it must agree: the attempt is the player's attempt at
+ *   this quiz, it holds the record's question in that slot, and it shows what the entry says - a
+ *   solved entry a right answer graded within the two minutes up to T ("nosolve" when the attempt
+ *   was not right by then), any entry a graded step in that span ("nograde": a save or a
+ *   validation earned nothing). A contradiction keeps the entry apart ("conflict"). An attempt
+ *   deleted since leaves the record as the evidence, and the line says so ("record" instead of
+ *   "record+attempt").
  * - Random slots are decided the same way; the question proven is kept, and it counts for the slot
  *   only while the slot's pool holds it (profile_service::scene_keys()).
  * - Proven: the entry gets (or keeps, or is corrected to) that qbe; it then follows its question
@@ -586,14 +595,13 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
  *   quest stages or the HUD. Nothing is deleted; score, XP and currencies are never changed.
  * - Entries of activities that no longer exist are left as they are (nothing counts them).
  *
- * Every profile touched gets one migration line listing each decision, marked as decided from the
- * submission's window ("evidence": "requestwindow"); a profile with that mark is not looked at
- * again, so a second run changes nothing. Decisions of the 2026121700 run ("attempttime") are
- * checked again: that run also accepted answers given after the entry's time. Entries it kept apart
- * stay apart - its evidence was wider, so what it could not prove is not proven by less.
+ * Every profile touched gets one migration line listing each decision and its evidence, marked
+ * "evidence": "submitrecord"; a profile with that mark is not looked at again, so a second run
+ * changes nothing. Entries earlier runs kept apart stay apart: what wider evidence could not prove
+ * is not proven by narrower.
  *
  * It runs as an adhoc task on a live site (task\attribute_scenes), so it writes like every other
- * writer: the question engine work on one read, then each profile under its lock on a fresh read
+ * writer: the reading on one read, then each profile under its lock on a fresh read
  * (profile_service::modify_progress()), changing only entries whose submission fields are still the
  * ones decided on. An entry answered, reset or deleted in between keeps what the live path wrote
  * ("skipped" in the line); a deleted profile is not brought back.
@@ -602,14 +610,14 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
  * @param int $onlyprofile One profile only (tests, a later re-run by an administrator); 0 for all.
  * @return array Counts: attributed, confirmed, corrected, unattributed, skipped (entries), profiles (changed).
  */
-function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 2026122100, int $onlyprofile = 0): array {
+function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 2026122200, int $onlyprofile = 0): array {
     global $CFG, $DB;
     require_once($CFG->dirroot . '/question/engine/lib.php');
 
-    // The submission that earned an entry created its steps within its own request, before the
-    // entry was written: only steps from this window before the entry's time are its evidence.
-    // Nothing after the entry's time counts - a later answer is another event (issue #22, AK04).
-    $window = 120;
+    // The request that wrote an entry logs its record at its end: at T or a few seconds after.
+    $recordspan = 30;
+    // The request graded its answer before it wrote the entry: the graded step is at T or before.
+    $gradespan = 120;
     $report = ['attributed' => 0, 'confirmed' => 0, 'corrected' => 0, 'unattributed' => 0, 'skipped' => 0, 'profiles' => 0];
     $activities = [];
     $activity = static function (int $cmid) use ($DB, &$activities): ?array {
@@ -625,46 +633,89 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261221
         }
         return $activities[$cmid];
     };
-    // What the player's attempts held in one slot around a time: the questions answered within the
-    // window [from, until] with their mark at until, and whether answers exist only outside it.
-    $evidence = static function (int $quizid, int $userid, int $slot, int $from, int $until): array {
-        global $DB;
-        $result = ['inwindow' => [], 'earlier' => false, 'after' => false];
-        $attempts = $DB->get_records('quiz_attempts', ['quiz' => $quizid, 'userid' => $userid], 'attempt', 'id, uniqueid');
-        foreach ($attempts as $attempt) {
-            try {
-                $quba = question_engine::load_questions_usage_by_activity((int)$attempt->uniqueid);
-                $qa = $quba->get_question_attempt($slot);
-            } catch (\Throwable $e) {
-                // An attempt the question engine cannot read (a question type gone, a slot that
-                // attempt never had) is no evidence either way.
+    $entryofquestion = [];
+    $qbeof = static function (int $questionid) use ($DB, &$entryofquestion): int {
+        if (!array_key_exists($questionid, $entryofquestion)) {
+            $entryofquestion[$questionid] = $questionid
+                ? (int)$DB->get_field('question_versions', 'questionbankentryid', ['questionid' => $questionid])
+                : 0;
+        }
+        return $entryofquestion[$questionid];
+    };
+    // The processed game submissions of a profile in one quiz slot, as their requests logged them.
+    $records = static function (int $profileid, int $quizid, int $slot) use ($DB, $qbeof): array {
+        $rows = $DB->get_records(
+            'local_stackmathgame_eventlog',
+            ['profileid' => $profileid, 'quizid' => $quizid, 'eventtype' => 'answer_submitted'],
+            'timecreated, id',
+            'id, questionid, payloadjson, timecreated'
+        );
+        $found = [];
+        foreach ($rows as $row) {
+            $payload = json_decode((string)$row->payloadjson, true);
+            if (!is_array($payload)) {
                 continue;
             }
-            $qbe = (int)($qa->get_question(false)->questionbankentryid ?? 0);
-            if (!$qbe) {
+            $logged = (int)($payload['sceneslot'] ?? ($payload['slot'] ?? 0));
+            if ($logged !== $slot || (array_key_exists('processed', $payload) && empty($payload['processed']))) {
                 continue;
             }
-            $inwindow = false;
-            foreach ($qa->get_step_iterator() as $seq => $step) {
-                if ($seq === 0) {
-                    // The step that started the attempt: nothing was answered there.
-                    continue;
-                }
-                $time = (int)$step->get_timecreated();
-                if ($time > $until) {
-                    $result['after'] = true;
-                } else if ($time < $from) {
-                    $result['earlier'] = true;
-                } else {
-                    $inwindow = true;
-                }
+            $found[] = [
+                'time' => (int)$row->timecreated,
+                'attemptid' => (int)($payload['attemptid'] ?? 0),
+                'qslot' => (int)($payload['slot'] ?? $slot),
+                'qbe' => $qbeof((int)($row->questionid ?: ($payload['questionid'] ?? 0))),
+                'state' => (string)($payload['state'] ?? ''),
+            ];
+        }
+        return $found;
+    };
+    // Whether the record's attempt, where it still exists, agrees with the record and the entry.
+    $agrees = static function (array $record, int $quizid, int $userid, int $time, bool $solved) use ($DB, $gradespan): string {
+        $attempt = $record['attemptid']
+            ? $DB->get_record('quiz_attempts', ['id' => $record['attemptid']], 'id, quiz, userid, uniqueid')
+            : false;
+        if (!$attempt) {
+            return 'record';
+        }
+        if ((int)$attempt->quiz !== $quizid || (int)$attempt->userid !== $userid) {
+            return 'conflict';
+        }
+        try {
+            $quba = question_engine::load_questions_usage_by_activity((int)$attempt->uniqueid);
+            $qa = $quba->get_question_attempt($record['qslot']);
+        } catch (\Throwable $e) {
+            // An attempt the question engine cannot read (a question type gone) cannot contradict.
+            return 'record';
+        }
+        if ((int)($qa->get_question(false)->questionbankentryid ?? 0) !== $record['qbe']) {
+            return 'conflict';
+        }
+        $graded = false;
+        foreach ($qa->get_step_iterator() as $seq => $step) {
+            $at = (int)$step->get_timecreated();
+            if ($seq === 0 || $at < $time - $gradespan || $at > $record['time']) {
+                continue;
             }
-            if ($inwindow) {
-                $mark = (float)(\local_stackmathgame\local\service\answer_mark::raw_fraction($qa, $until) ?? 0.0);
-                $result['inwindow'][$qbe] = max($result['inwindow'][$qbe] ?? 0.0, $mark);
+            $raw = $step->get_behaviour_var('_rawfraction');
+            $parts = array_filter(
+                array_keys($step->get_all_data()),
+                static fn($name) => strpos((string)$name, '-_rawfraction') === 0
+            );
+            if ($step->get_fraction() !== null || ($raw !== null && $raw !== '') || $parts) {
+                $graded = true;
             }
         }
-        return $result;
+        if (!$graded) {
+            return 'nograde';
+        }
+        if ($solved) {
+            $mark = \local_stackmathgame\local\service\answer_mark::raw_fraction($qa, $record['time']);
+            if ($mark === null || $mark < 0.999) {
+                return 'nosolve';
+            }
+        }
+        return 'record+attempt';
     };
     // What a decision rests on: the fields a submission rewrites. A ledger or an owed grant written
     // in the meantime does not change it; a new submission, a reset or a deletion does.
@@ -686,7 +737,7 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261221
         'id, userid, progressjson'
     );
     foreach ($rs as $profile) {
-        // Phase 1, from this read: which entries are candidates and what the attempts prove. The
+        // Phase 1, from this read: which entries are candidates and what their records prove. The
         // question engine work happens here, without holding the profile.
         $progress = json_decode((string)$profile->progressjson, true);
         if (!is_array($progress) || empty($progress['activities']) || !is_array($progress['activities'])) {
@@ -708,23 +759,34 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261221
             $time = (int)($solved && !empty($kept['solvedat']) ? $kept['solvedat'] : ($kept['lastsubmitted'] ?? 0));
             $proven = 0;
             $reason = '';
+            $basis = '';
             if ($time <= 0) {
                 $reason = 'notime';
             } else {
-                $held = $evidence($act['quizid'], (int)$profile->userid, (int)$slot, $time - $window, $time);
-                $found = $solved
-                    ? array_keys(array_filter($held['inwindow'], static fn($mark) => $mark >= 0.999))
-                    : array_keys($held['inwindow']);
-                if (count($found) === 1) {
-                    $proven = (int)$found[0];
-                } else if (count($found) > 1) {
+                $all = $records((int)$profile->id, $act['quizid'], (int)$slot);
+                $own = array_values(array_filter(
+                    $all,
+                    static fn($r) => $r['time'] >= $time && $r['time'] <= $time + $recordspan
+                ));
+                $questions = array_unique(array_column($own, 'qbe'));
+                if (count($questions) > 1) {
                     $reason = 'ambiguous';
-                } else if ($held['inwindow']) {
-                    $reason = 'nosolve';
-                } else if ($held['earlier']) {
-                    $reason = 'noevent';
+                } else if (!$own) {
+                    $later = array_filter($all, static fn($r) => $r['time'] > $time + $recordspan);
+                    $reason = $later ? 'later' : ($all ? 'noevent' : 'norecord');
+                } else if (!$own[0]['qbe']) {
+                    $reason = 'noquestion';
+                } else if (!$solved && $own[count($own) - 1]['state'] !== (string)($kept['state'] ?? '')) {
+                    // The entry's state is the one its last submission wrote.
+                    $reason = 'conflict';
                 } else {
-                    $reason = $held['after'] ? 'later' : 'noattempt';
+                    $basis = $agrees($own[0], $act['quizid'], (int)$profile->userid, $time, $solved);
+                    if (in_array($basis, ['record', 'record+attempt'], true)) {
+                        $proven = (int)$own[0]['qbe'];
+                    } else {
+                        $reason = $basis;
+                        $basis = '';
+                    }
                 }
             }
             $plan[$key] = [
@@ -733,6 +795,7 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261221
                 'fingerprint' => $fingerprint($entry),
                 'isguess' => $isguess,
                 'proven' => $proven,
+                'basis' => $basis,
                 'reason' => $reason,
             ];
         }
@@ -787,12 +850,18 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261221
                 if (!array_filter($decisions) && !$skipped) {
                     return null;
                 }
+                $basis = [];
+                foreach ($plan as $key => $item) {
+                    if ($item['basis'] !== '' && !in_array($key, $skipped, true)) {
+                        $basis[$key] = $item['basis'];
+                    }
+                }
                 $fresh['migrations'][] = [
                     'step' => 'attribute_scene_qbe',
                     'version' => $version,
-                    'evidence' => 'requestwindow',
+                    'evidence' => 'submitrecord',
                     'time' => time(),
-                ] + array_filter($decisions) + array_filter(['skipped' => $skipped]);
+                ] + array_filter($decisions) + array_filter(['basis' => $basis, 'skipped' => $skipped]);
                 return $fresh;
             }
         );
@@ -813,10 +882,10 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261221
  * The scene entries of a profile whose question identity is still to be decided (issue #22).
  *
  * Entries without qbe; entries the 2026121500 step gave a qbe ("given") that no submission has
- * written since; entries an earlier run of the attribution decided - without time-bound evidence,
- * or by the 2026121700 run ("attempttime"), which also counted answers after the entry's time -
- * that no submission has written since. Null when the profile was already decided from the
- * submission's own window ("evidence": "requestwindow"): a second run changes nothing.
+ * written since; entries an earlier run of the attribution decided by time alone - its 2026121600
+ * form, the 2026121700 run ("attempttime"), the 2026122100 run ("requestwindow") - that no
+ * submission has written since. Null when the profile was already decided from the submission's
+ * own record ("evidence": "submitrecord"): a second run changes nothing.
  *
  * @param array $progress The decoded progressjson.
  * @return array|null Key "cmid:slot" => [cmid, slot, entry, isguess], or null when already decided.
@@ -831,11 +900,13 @@ function local_stackmathgame_upgrade_scene_candidates(array $progress): ?array {
                 $guessed[(string)$key] = (int)($line['time'] ?? 0);
             }
         } else if ($step === 'attribute_scene_qbe') {
-            if (($line['evidence'] ?? '') === 'requestwindow') {
+            if (($line['evidence'] ?? '') === 'submitrecord') {
                 return null;
             }
-            // Decisions of the 2026121700 run ("attempttime") also counted answers up to two
-            // minutes after the entry's time: what they proved is checked again, like a guess.
+            // Decisions of the earlier runs rested on time alone - the 2026121700 run
+            // ("attempttime") even on answers after the entry's time, the 2026122100 run
+            // ("requestwindow") on any answer shortly before it: what they proved is checked
+            // again against the submission's own record, like a guess (re-audit 22.12.2026).
             foreach (['attributed', 'confirmed', 'corrected'] as $kind) {
                 foreach (array_keys((array)($line[$kind] ?? [])) as $key) {
                     $recheck[(string)$key] = (int)($line['time'] ?? 0);

@@ -44,6 +44,13 @@ final class stash_bridge {
     public static $faultbeforeledger = null;
 
     /**
+     * @var callable|null Fault injection for tests only: called before an owed grant's note is
+     *     written, so a test can drive the fallback that queues the retry without a note (issue #24,
+     *     re-audit 22.12.2026). Always null in production.
+     */
+    public static $faultbeforenote = null;
+
+    /**
      * Dispatch a stash item grant after a scene is solved for the first time.
      *
      * Grants follow the first solve of a scene and nothing else (issue #24): $deltas['firstsolve']
@@ -80,20 +87,38 @@ final class stash_bridge {
         $cm = get_coursemodule_from_instance('quiz', $quizid, 0, false, IGNORE_MISSING);
         $cmid = $cm ? (int)$cm->id : 0;
         $qbe = (int)($slotdata['qbe'] ?? 0);
+        // The debt as the first solve created it, under the profile's lock (issue #24, re-audit
+        // 22.12.2026): that solve's own identity and the reward planned for it then. The grant,
+        // its owed note, the fallback task, the retry and the neutralisation all compare this one
+        // binding - never a later read of the scene or of the reward configuration.
+        $binding = self::binding_of($slotdata);
         if ($cmid > 0 && $DB->is_transaction_started()) {
             // Inside someone else's transaction the grant's locks would be released before that
             // transaction commits, and a rollback there would undo the item but not the reason it
             // was owed. The grant is owed instead and paid by the retry task, outside (issue #24).
-            self::record_pending($profile, $cmid, $quizid, $slot, $qbe, $slotdata, 'deferred: caller transaction open');
+            self::record_pending($profile, $cmid, $quizid, $slot, $qbe, $slotdata, 'deferred: caller transaction open', $binding);
             return ['available' => $stashavailable, 'dispatched' => false, 'stash' => false, 'pending' => true];
         }
         try {
-            $result = self::grant_once($profile, $cmid, $quizid, $slot, $slotdata, $qbe);
+            $result = self::grant_once(
+                $profile,
+                $cmid,
+                $quizid,
+                $slot,
+                $slotdata,
+                $qbe,
+                $binding['stashitemid'],
+                $binding['itemkey'],
+                '',
+                0,
+                false,
+                $binding['solveid']
+            );
         } catch (\Throwable $e) {
             // Nothing was written: the grant and its ledger entry are one transaction. The scene
             // stays solved and the reward is owed - recorded, and retried by a task that checks
             // the ledger first, so it can never be paid twice (issue #24).
-            self::record_pending($profile, $cmid, $quizid, $slot, $qbe, $slotdata, $e->getMessage());
+            self::record_pending($profile, $cmid, $quizid, $slot, $qbe, $slotdata, $e->getMessage(), $binding);
             debugging('local_stackmathgame stash_bridge grant failed, queued for retry: ' . $e->getMessage(), DEBUG_DEVELOPER);
             return ['available' => $stashavailable, 'dispatched' => false, 'stash' => false, 'pending' => true];
         }
@@ -190,13 +215,14 @@ final class stash_bridge {
         string $expecteditemkey = '',
         string $pendingid = '',
         int $generation = 0,
-        bool $retry = false
+        bool $retry = false,
+        string $solveid = ''
     ): ?array {
         global $DB;
 
         $ps = \local_stackmathgame\local\service\profile_service::class;
         $expected = ['stashitemid' => $expecteditem, 'itemkey' => $expecteditemkey, 'pendingid' => $pendingid,
-            'generation' => $generation, 'retry' => $retry];
+            'generation' => $generation, 'retry' => $retry, 'solveid' => $solveid];
         $grantlock = \core\lock\lock_config::get_lock_factory('local_stackmathgame_grant')
             ->get_lock('grant' . (int)$profile->id . '_' . $cmid . '_' . ($qbe ? 'q' . $qbe : 's' . $slot), 10);
         if (!$grantlock) {
@@ -449,13 +475,52 @@ final class stash_bridge {
     }
 
     /**
+     * The reward a first solve of a scene is owed, planned at that solve (issue #24, re-audit 22.12.2026).
+     *
+     * Called by submit_answer under the profile's lock, together with the solve: the item planned
+     * then is written with the solve ("rewardplan") and is what any later grant of this debt pays -
+     * or refuses as "itemchanged", when the reward was changed before it could be paid.
+     *
+     * @param \stdClass $profile The game profile.
+     * @param int $quizid The quiz.
+     * @param int $sceneslot The scene's current slot.
+     * @param array $slotdata Slot state data (config may name a local inventory key).
+     * @return array stashitemid (0 for the local inventory) and itemkey ('' for block_stash).
+     */
+    public static function planned_reward(\stdClass $profile, int $quizid, int $sceneslot, array $slotdata): array {
+        $plan = self::plan_grant($profile, $quizid, $sceneslot, $slotdata);
+        return [
+            'stashitemid' => (int)($plan['stashitemid'] ?? 0),
+            'itemkey' => $plan['kind'] === 'local' ? (string)$plan['itemkey'] : '',
+        ];
+    }
+
+    /**
+     * The binding of a debt as its solve created it, from the answer's slot data.
+     *
+     * @param array $slotdata Slot state data from submit_answer (solveid, rewardplan).
+     * @return array solveid ('' for a solve from before solve identities), stashitemid, itemkey.
+     */
+    private static function binding_of(array $slotdata): array {
+        $plan = (array)($slotdata['rewardplan'] ?? []);
+        $solveid = (string)($slotdata['solveid'] ?? '');
+        return [
+            'solveid' => $solveid,
+            'stashitemid' => $solveid !== '' ? (int)($plan['stashitemid'] ?? 0) : 0,
+            'itemkey' => $solveid !== '' ? (string)($plan['itemkey'] ?? '') : '',
+        ];
+    }
+
+    /**
      * Whether the scene still owes the very debt a grant was asked for (issue #24).
      *
-     * The grant at the answer itself (not a retry) is the debt. A retry is bound to the note it was
-     * queued for (its id); a retry whose note could not be written is bound to the solve that owed
-     * it ("solvedorder"): after a reset and a new solve the scene owes another grant, with a note
-     * and a task of its own. A retry bound to neither - queued before debts had an identity - pays
-     * only a note without identity of that era; it never takes over a debt it was not queued for.
+     * Since 2026122200 every debt carries the identity of the first solve that created it
+     * ("solveid", written with the solve under the profile's lock): the grant at the answer, its
+     * note, the fallback task and every retry are bound to it, and a scene solved anew after a
+     * reset is another debt. Older bindings: a retry is bound to the note it was queued for (its
+     * id); a retry whose note could not be written to the solve that owed it ("solvedorder"); a
+     * retry bound to neither - queued before debts had an identity - pays only a note without
+     * identity of that era; it never takes over a debt it was not queued for.
      *
      * @param array $scene The scene's entry, read under the profile lock or for the first read.
      * @param array $expected The grant's binding (see grant_once()).
@@ -464,6 +529,14 @@ final class stash_bridge {
     public static function is_this_debt(array $scene, array $expected): bool {
         $note = is_array($scene['pendinggrant'] ?? null) ? $scene['pendinggrant'] : null;
         $noteid = $note !== null ? (string)($note['id'] ?? '') : null;
+        if ((string)($expected['solveid'] ?? '') !== '') {
+            // Bound to the solve that created it: the scene must still be that solve - a reset and a
+            // new solve is another debt - and, for a retry bound to its note, still carry that note.
+            if ((string)($scene['solveid'] ?? '') !== (string)$expected['solveid']) {
+                return false;
+            }
+            return $expected['pendingid'] === '' || $noteid === $expected['pendingid'];
+        }
         if ($expected['pendingid'] !== '') {
             return $noteid === $expected['pendingid'];
         }
@@ -510,6 +583,9 @@ final class stash_bridge {
      * @param int $qbe The question bank entry the scene was solved for.
      * @param array $slotdata Slot state data.
      * @param string $error Why the grant failed.
+     * @param array $binding The debt as its solve created it (binding_of()): solveid and the item
+     *     planned then. With a solveid, the note and the task carry exactly that - a reset and a new
+     *     solve in between, or a reward changed meanwhile, never become this debt (re-audit 22.12.2026).
      */
     private static function record_pending(
         \stdClass $profile,
@@ -518,7 +594,8 @@ final class stash_bridge {
         int $slot,
         int $qbe,
         array $slotdata,
-        string $error
+        string $error,
+        array $binding = ['solveid' => '', 'stashitemid' => 0, 'itemkey' => '']
     ): void {
         global $DB;
         if ($cmid <= 0) {
@@ -529,6 +606,9 @@ final class stash_bridge {
         $locked = false;
         try {
             \local_stackmathgame\local\testing\race_barrier::reach('pending_before_profile_lock');
+            if (self::$faultbeforenote !== null) {
+                (self::$faultbeforenote)();
+            }
             // The note in the profile and the queued task commit together: a crash between the two
             // would otherwise leave a grant owed that nobody retries, or a task for nothing owed. The
             // profile stays locked until that commit, so no other writer reads the row without it.
@@ -538,7 +618,7 @@ final class stash_bridge {
             $transaction = $DB->start_delegated_transaction();
             try {
                 $current = $DB->get_record('local_stackmathgame_profile', ['id' => $profileid]);
-                $owed = $current ? self::owed_now($current, $cmid, $quizid, $slot, $qbe, $slotdata) : null;
+                $owed = $current ? self::owed_now($current, $cmid, $quizid, $slot, $qbe, $slotdata, $binding) : null;
                 if ($owed !== null) {
                     $pendingid = bin2hex(random_bytes(8));
                     $ps::apply_progress_holding_lock($profileid, [
@@ -546,6 +626,7 @@ final class stash_bridge {
                             $ps::SLOTS => [$owed['key'] => [
                                 'pendinggrant' => [
                                     'id' => $pendingid,
+                                    'solveid' => $binding['solveid'] !== '' ? $binding['solveid'] : null,
                                     'bridge' => 'stash',
                                     'since' => time(),
                                     'qbe' => $qbe,
@@ -565,7 +646,9 @@ final class stash_bridge {
                         $qbe,
                         $owed['stashitemid'],
                         $owed['itemkey'],
-                        $pendingid
+                        $pendingid,
+                        0,
+                        $binding['solveid']
                     );
                 }
                 $transaction->allow_commit();
@@ -575,12 +658,13 @@ final class stash_bridge {
         } catch (\Throwable $e) {
             debugging('local_stackmathgame stash_bridge could not record the owed grant: ' . $e->getMessage(), DEBUG_DEVELOPER);
             // The note could not be written (a busy profile, say); the retry must not be lost with it.
-            // Without a note it is bound to the solve that owes it - the scene's "solvedorder", read
-            // here without the lock - so after a reset and a new solve it cannot pay that new debt
-            // (issue #24). A scene without that mark owes nothing this task could prove.
+            // It carries the binding its solve created - solve identity and the item planned then -
+            // not anything read now: a reset and a new solve before this point, or a reward changed
+            // meanwhile, are not this debt (re-audit 22.12.2026). Only a solve from before solve
+            // identities existed is bound, as before, to its "solvedorder", read here (issue #24).
             try {
-                $generation = self::solve_generation($profileid, $cmid, $slot, $qbe);
-                if ($generation > 0) {
+                \local_stackmathgame\local\testing\race_barrier::reach('fallback_before_queue');
+                if ($binding['solveid'] !== '') {
                     \local_stackmathgame\task\retry_stash_grant::queue(
                         $profileid,
                         $cmid,
@@ -588,11 +672,28 @@ final class stash_bridge {
                         $slot,
                         1,
                         $qbe,
+                        $binding['stashitemid'],
+                        $binding['itemkey'],
+                        '',
                         0,
-                        '',
-                        '',
-                        $generation
+                        $binding['solveid']
                     );
+                } else {
+                    $generation = self::solve_generation($profileid, $cmid, $slot, $qbe);
+                    if ($generation > 0) {
+                        \local_stackmathgame\task\retry_stash_grant::queue(
+                            $profileid,
+                            $cmid,
+                            $quizid,
+                            $slot,
+                            1,
+                            $qbe,
+                            0,
+                            '',
+                            '',
+                            $generation
+                        );
+                    }
                 }
             } catch (\Throwable $queueerror) {
                 debugging(
@@ -641,9 +742,18 @@ final class stash_bridge {
      * @param int $slot The slot in the attempt's layout.
      * @param int $qbe The question the scene was solved for.
      * @param array $slotdata Slot state data.
+     * @param array $binding The debt as its solve created it (binding_of()).
      * @return array|null key (the scene's storage key), stashitemid, itemkey; null when nothing is owed.
      */
-    private static function owed_now(\stdClass $current, int $cmid, int $quizid, int $slot, int $qbe, array $slotdata): ?array {
+    private static function owed_now(
+        \stdClass $current,
+        int $cmid,
+        int $quizid,
+        int $slot,
+        int $qbe,
+        array $slotdata,
+        array $binding
+    ): ?array {
         $ps = \local_stackmathgame\local\service\profile_service::class;
         $progress = $ps::decode_json_field($current->progressjson);
         $sceneslot = $ps::current_scene_slot($cmid, $slot, $qbe);
@@ -653,6 +763,16 @@ final class stash_bridge {
                 || !empty($scene['grants']['stash'])
         ) {
             return null;
+        }
+        if ($binding['solveid'] !== '') {
+            // Owed only by the solve that failed to pay: a reset and a new solve since is another
+            // debt, paid by its own answer. What is owed is what was planned at that solve.
+            if ((string)($scene['solveid'] ?? '') !== $binding['solveid']) {
+                return null;
+            }
+            $key = $ps::scene_entry_key($progress, $cmid, $sceneslot, $qbe);
+            return $key === null ? null
+                : ['key' => $key, 'stashitemid' => $binding['stashitemid'], 'itemkey' => $binding['itemkey']];
         }
         $key = $ps::scene_entry_key($progress, $cmid, $sceneslot, $qbe);
         if ($key === null) {
@@ -713,7 +833,7 @@ final class stash_bridge {
      */
     private static function without_pending(array $progress, int $cmid, int $qbe, int $slot, array $expected): ?array {
         $ps = \local_stackmathgame\local\service\profile_service::class;
-        if (!empty($expected['generation'])) {
+        if (!empty($expected['generation']) && (string)($expected['solveid'] ?? '') === '') {
             // Bound to a solve because no note could be written: there is no note of its own.
             return null;
         }

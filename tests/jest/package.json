@@ -7,11 +7,22 @@
     "test": "jest"
   },
   "devDependencies": {
-    "jest": "^29.7.0",
-    "jest-environment-jsdom": "^29.7.0"
+    "@jest/environment-jsdom-abstract": "30.5.2",
+    "jest": "30.5.2",
+    "jsdom": "29.1.1"
   },
   "jest": {
-    "testEnvironment": "jsdom",
-    "testMatch": ["**/*.test.js"]
+    "testEnvironment": "<rootDir>/jsdom_environment.js",
+    "testMatch": [
+      "**/*.test.js"
+    ]
+  },
+  "overrides": {
+    "parse5": "8.1.1",
+    "glob": "15.0.9",
+    "minimatch": "11.0.21"
+  },
+  "engines": {
+    "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
   }
 }

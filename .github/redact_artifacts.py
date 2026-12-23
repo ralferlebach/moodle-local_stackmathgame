@@ -178,12 +178,58 @@ def files(paths):
                     yield os.path.join(root, n)
 
 
+def public_text(text, secrets):
+    """Redacted text and the rules still found in it afterwards (empty: safe to show)."""
+    counts, hits = {}, []
+    clean = redact_text(text, counts)
+    scan_bytes('text', clean.encode('utf-8'), secrets, hits)
+    return clean, sorted({what for _, what in hits})
+
+
+def filter_text(secrets):
+    """--text: one diagnostic text from stdin, redacted to stdout - or nothing and exit 1.
+
+    For what a test writes to a public place itself (the GitHub step summary, annotations, failure
+    messages; issue #18, re-audit 22.12.2026): shown only when nothing is left after the redaction.
+    """
+    clean, left = public_text(sys.stdin.read(), secrets)
+    if left:
+        print('Abbruch: nach der Redaktion noch gefunden: %s' % ', '.join(left), file=sys.stderr)
+        return 1
+    sys.stdout.write(clean)
+    return 0
+
+
+def filter_stream(secrets):
+    """--stream: a running job's output, line by line, redacted on its way to the public job log.
+
+    A line that still holds anything after the redaction is withheld - replaced by a marker that
+    names the rules, never the value - so the rest of the output stays readable. Always exit 0:
+    the job's verdict is the command's own exit code (run with pipefail), not this filter's.
+    """
+    for line in sys.stdin:
+        clean, left = public_text(line, secrets)
+        if left:
+            sys.stdout.write('[Zeile zurueckgehalten: %s]\n' % ', '.join(left))
+        else:
+            sys.stdout.write(clean)
+        sys.stdout.flush()
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--secret-env', action='append', default=[])
     ap.add_argument('--scan-only', action='store_true')
-    ap.add_argument('paths', nargs='+')
+    ap.add_argument('--text', action='store_true', help='redact stdin as one text; exit 1 if unclean')
+    ap.add_argument('--stream', action='store_true', help='redact stdin line by line; withhold unclean lines')
+    ap.add_argument('paths', nargs='*')
     a = ap.parse_args()
+    if a.text or a.stream:
+        secrets = [(n, os.environ.get(n, '')) for n in a.secret_env]
+        return filter_text(secrets) if a.text else filter_stream(secrets)
+    if not a.paths:
+        ap.error('paths are required unless --text or --stream is given')
     counts, nfiles = {}, 0
     if not a.scan_only:
         for f in files(a.paths):

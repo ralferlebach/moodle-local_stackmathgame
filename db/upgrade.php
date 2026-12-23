@@ -300,18 +300,25 @@ function xmldb_local_stackmathgame_upgrade(int $oldversion): bool {
     }
 
     if ($oldversion < 2026122100) {
-        // Each scene without a question of its own, each earlier guess and each decision of the
-        // 2026121700 run (which also counted answers given after the entry's time) is decided
-        // against the submission that earned it: the answers in the two minutes before the entry's
-        // time, nothing later; unproven entries are kept apart as unattributed (issue #22, AK04).
-        // Then scenes solved before 2026121700 get their acquisition number, in time order also
-        // when scenes were first solved before the task ran (issue #30). Both run as an adhoc
-        // task, not here: the decision reads attempts through the question engine, which fails
-        // with the caches an upgrade disables; and both write each profile under its lock on a
-        // fresh read, like every other writer (issue #22, AK05). See \local_stackmathgame\task\attribute_scenes.
-        \local_stackmathgame\task\attribute_scenes::queue(2026122100);
-        mtrace('local_stackmathgame: scene identity and acquisition numbers queued as an adhoc task (next cron run)');
+        // Queued the scene decision by the answers shortly before each entry's time; that is decided
+        // again by the 2026122200 task below, so nothing is queued here any more.
         upgrade_plugin_savepoint(true, 2026122100, 'local', 'stackmathgame');
+    }
+
+    if ($oldversion < 2026122200) {
+        // Each scene without a question of its own, each earlier guess and each decision of the
+        // earlier runs (which rested on time alone) is decided against the submission's own record:
+        // the game's "answer_submitted" log row of the request that wrote the entry, checked against
+        // its attempt where that still exists; unproven entries are kept apart as unattributed
+        // (issue #22, AK04, re-audit 22.12.2026). Then scenes solved before 2026121700 get their
+        // acquisition number, in time order also when scenes were first solved before the task ran
+        // (issue #30). Both run as an adhoc task, not here: the decision reads attempts through the
+        // question engine, which fails with the caches an upgrade disables; and both write each
+        // profile under its lock on a fresh read, like every other writer (issue #22, AK05). See
+        // \local_stackmathgame\task\attribute_scenes.
+        \local_stackmathgame\task\attribute_scenes::queue(2026122200);
+        mtrace('local_stackmathgame: scene identity and acquisition numbers queued as an adhoc task (next cron run)');
+        upgrade_plugin_savepoint(true, 2026122200, 'local', 'stackmathgame');
     }
 
     return true;

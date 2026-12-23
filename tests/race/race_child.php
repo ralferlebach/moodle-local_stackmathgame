@@ -55,6 +55,12 @@ try {
                     throw new \dml_write_exception('simulated');
                 };
             }
+            if (!empty($args['faultnote'])) {
+                // ... and its note cannot be written either: the retry is queued without a note.
+                \local_stackmathgame\local\integration\stash_bridge::$faultbeforenote = static function (): void {
+                    throw new \dml_write_exception('simulated note failure');
+                };
+            }
             \core\session\manager::set_user($DB->get_record('user', ['id' => (int)$args['userid']], '*', MUST_EXIST));
             $_POST['sesskey'] = sesskey();
             $attemptobj = \mod_quiz\quiz_attempt::create((int)$args['attemptid']);
@@ -90,7 +96,7 @@ try {
         case 'migrate':
             // The adhoc task's scene decision, for one profile (issue #22, AK05).
             require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
-            $out['report'] = local_stackmathgame_upgrade_attribute_scene_qbe(2026122100, (int)$args['profileid']);
+            $out['report'] = local_stackmathgame_upgrade_attribute_scene_qbe(2026122200, (int)$args['profileid']);
             break;
         case 'number':
             // The adhoc task's acquisition numbers, for one profile (issue #30).

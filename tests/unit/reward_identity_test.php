@@ -65,6 +65,7 @@ final class reward_identity_test extends game_quiz_testcase {
      */
     protected function tearDown(): void {
         stash_bridge::$faultbeforeledger = null;
+        stash_bridge::$faultbeforenote = null;
         unset($_POST['sesskey']);
         parent::tearDown();
     }
@@ -308,7 +309,12 @@ final class reward_identity_test extends game_quiz_testcase {
         $qbe = (int)$this->stored()['1']['qbe'];
         $this->assertFalse($giveup->invoke(null, $olddata, $qbe, 0, (string)$olddata->itemkey, $first['id'], 0, 'permanent'));
         $this->assertSame($second, $this->stored()['1']['pendinggrant'], 'The old task wrote over the new debt.');
-        $this->assertTrue($giveup->invoke(null, $olddata, $qbe, 0, (string)$olddata->itemkey, $second['id'], 0, 'permanent'));
+        // The new task's data: the new note and the new solve it was queued for.
+        $newdata = clone $olddata;
+        $newdata->pendingid = $second['id'];
+        $newdata->solveid = $second['solveid'];
+        $this->assertNotSame($olddata->solveid, $newdata->solveid, 'The new solve has no identity of its own.');
+        $this->assertTrue($giveup->invoke(null, $newdata, $qbe, 0, (string)$olddata->itemkey, $second['id'], 0, 'permanent'));
         $this->assertSame($second['id'], $this->stored()['1']['pendinggrant']['id']);
         $this->assertNotEmpty($this->stored()['1']['pendinggrant']['gaveup']);
         // Back to owed, for the new task.
@@ -638,5 +644,52 @@ final class reward_identity_test extends game_quiz_testcase {
         $this->assertFalse($again['firstsolve']);
         $this->assertSame(0, (int)$again['xpdelta']);
         $this->assertSame($xp, (int)$this->profile()->xp);
+    }
+
+    /**
+     * An owed grant carries its solve's identity and the item planned at that solve, from the start
+     * (re-audit 22.12.2026, #21/#24): the note, the queued task and the solve agree; a reward changed
+     * afterwards is not paid for this solve, and the item earned is refused as "itemchanged" - once,
+     * for good. The local inventory path carries the planned key the same way.
+     *
+     * @dataProvider payment_paths
+     * @param string $path stash or local.
+     */
+    public function test_an_owed_grant_is_bound_to_its_solve_and_the_item_planned_then(string $path): void {
+        global $DB;
+        $item = $this->reward_path($path);
+        $owed = $this->solve_with_owed_grant();
+        $entry = $this->stored()['1'];
+        $this->assertNotEmpty($entry['solveid'] ?? '', 'The solve has no identity.');
+        $this->assertSame($entry['solveid'], $owed['solveid'] ?? null, 'The note is not bound to its solve.');
+        $tasks = $DB->get_records('task_adhoc', ['classname' => '\\' . retry_stash_grant::class]);
+        $this->assertCount(1, $tasks);
+        $data = json_decode((string)reset($tasks)->customdata, true);
+        $this->assertSame($entry['solveid'], $data['solveid'], 'The task is not bound to its solve.');
+        $this->assertSame($owed['id'], $data['pendingid']);
+        $this->assertSame((int)($entry['rewardplan']['stashitemid'] ?? -1), (int)$data['stashitemid']);
+        $this->assertSame((string)($entry['rewardplan']['itemkey'] ?? '-'), (string)$data['itemkey']);
+        if ($path === 'local') {
+            $this->assertNotSame('', (string)$data['itemkey'], 'No planned local key.');
+            $this->run_retries();
+            $this->assertSame(1, $this->held($path, $item), 'The planned local reward was not paid once.');
+            return;
+        }
+        $this->assertSame($item, (int)$data['stashitemid']);
+        // The teacher gives the scene another reward before the retry runs.
+        $other = (int)$DB->insert_record('block_stash_items', (object)[
+            'stashid' => (int)$DB->get_field('block_stash_items', 'stashid', ['id' => $item]), 'name' => 'Other',
+            'detail' => '', 'detailformat' => FORMAT_HTML, 'amounttopickup' => 0, 'timecreated' => time(), 'timemodified' => time(),
+        ]);
+        $config = flow_service::get_slot_config($this->fixturecmid, 1);
+        $config['rewards']['stash'] = ['itemid' => $other, 'quantity' => 1];
+        $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 1, $config));
+        $this->run_retries();
+        $this->run_retries();
+        $this->assertSame(0, $this->held('stash', $other), 'The new reward was paid for a solve that did not earn it.');
+        $this->assertSame(0, $this->held('stash', $item), 'The earned item is no longer the reward.');
+        $stored = $this->stored()['1'];
+        $this->assertSame('itemchanged', $stored['grants']['stash']['refused'] ?? null);
+        $this->assertEmpty($stored['pendinggrant'] ?? null);
     }
 }

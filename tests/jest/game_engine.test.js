@@ -402,6 +402,76 @@ describe('the check under failure (re-audit N03)', () => {
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
+  test('a second click while a stored-only answer is being shown is blocked until the question is refreshed', async () => {
+    // Re-audit 22.12.2026: the question engine stored the answer, the game did not count it, and
+    // the question is still being refreshed - the fragment request is held open. The check stays
+    // locked meanwhile: a second click sends nothing (one submit), nothing goes natively, and only
+    // once the stored question is on the page can the player check again.
+    const form = page(questionHtml(1, { ans1: '' }));
+    form.requestSubmit = jest.fn();
+    const held = deferred();
+    const fragments = jest.fn(() => held.promise);
+    const h = startEngine({
+      handlers: {
+        local_stackmathgame_submit_answer: () => Promise.resolve(
+          { status: 'notprocessed', processed: false, qesaved: true, requiresnativefallback: false }
+        ),
+        local_stackmathgame_get_question_fragment: fragments,
+      },
+    });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:1_ans1').value = 'x^3';
+
+    const first = h.engine.check();
+    await settle();
+    expect(fragments).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.smg-action-check').disabled).toBe(true);
+    // The second click while the fragment is still on its way.
+    await h.engine.check();
+    await settle();
+    expect(h.submits()).toHaveLength(1);
+    expect(fragments).toHaveBeenCalledTimes(1);
+
+    held.resolve({ status: 'ok', questionhtml: questionHtml(1, { ans1: 'x^3' }, { seq: 2 }) });
+    await first;
+    await settle();
+    expect(status().getAttribute('data-smg-status')).toBe('status_savednotcounted');
+    expect(document.querySelector('.smg-action-check').disabled).toBe(false);
+    expect(form.requestSubmit).not.toHaveBeenCalled();
+    // Now it can be checked again, against the refreshed question: exactly one more submit.
+    await h.engine.check();
+    await settle();
+    expect(h.submits()).toHaveLength(2);
+    expect(form.requestSubmit).not.toHaveBeenCalled();
+  });
+
+  test('a stored-only answer whose question cannot be refreshed keeps the check locked', async () => {
+    // Neither the fragment nor the page can be fetched: the page no longer shows what the attempt
+    // holds. A check now would be judged against the old sequence check; it stays locked and the
+    // player is asked to reload. Nothing is sent, natively or otherwise.
+    const form = page(questionHtml(1, { ans1: '' }));
+    form.requestSubmit = jest.fn();
+    const h = startEngine({
+      handlers: {
+        local_stackmathgame_submit_answer: () => Promise.resolve(
+          { status: 'notprocessed', processed: false, qesaved: true, requiresnativefallback: false }
+        ),
+        local_stackmathgame_get_question_fragment: () => Promise.reject(new Error('offline')),
+      },
+    });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:1_ans1').value = 'x^3';
+    await h.engine.check();
+    await settle();
+    expect(status().getAttribute('data-smg-status')).toBe('status_refreshfailed');
+    expect(document.querySelector('.smg-action-check').disabled).toBe(true);
+    await h.engine.check();
+    await settle();
+    expect(h.submits()).toHaveLength(1);
+    expect(form.requestSubmit).not.toHaveBeenCalled();
+    expect(field('q9:1_ans1').value).toBe('x^3');
+  });
+
   test('without its own native button the active slot is not submitted through another question\'s', async () => {
     // A quest page: slot 1 answered, its own check button is gone; slot 2's button is there.
     const form = page(questionHtml(1, { ans1: '' }) + questionHtml(2, { ans1: 'stage two' }));

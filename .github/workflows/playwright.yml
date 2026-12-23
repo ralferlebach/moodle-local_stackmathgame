@@ -212,7 +212,10 @@ jobs:
             bash "$GITHUB_WORKSPACE/plugin/.github/show-redacted.sh" -n 50 /tmp/moodle-server.log
             exit 1
           fi
-          npm test
+          # The job log is public: the run's output goes through the redaction, line by line
+          # (issue #18); the verdict is Playwright's exit code.
+          set -o pipefail
+          npm test 2>&1 | python3 -I "$GITHUB_WORKSPACE/plugin/.github/redact_artifacts.py" --stream
 
       - name: Show the tail of the server log on failure
         if: failure()

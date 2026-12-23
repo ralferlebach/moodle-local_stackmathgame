@@ -901,8 +901,8 @@ $scenarios['retry_vs_new_debt'] = static function (): void {
  * @return array The child's result.
  */
 function race_answer_faulty(array $f, int $attemptid, int $slot): array {
-    return race_wait(race_start(['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attemptid,
-        'slot' => $slot, 'answer' => 'frog', 'faultledger' => true]));
+    return race_run(['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attemptid,
+        'slot' => $slot, 'answer' => 'frog', 'faultledger' => true]);
 }
 
 /**
@@ -923,6 +923,185 @@ function race_pending_task(array $f): ?array {
     }
     return null;
 }
+
+/**
+ * Start a child and wait for it.
+ *
+ * @param array $args The child's arguments.
+ * @return array The child's result.
+ */
+function race_run(array $args): array {
+    $child = race_start($args);
+    return race_wait($child);
+}
+
+// C (re-audit 22.12.): the first solve's grant has failed and is about to be noted as owed; before
+// the note takes the profile lock the teacher resets the progress and the player answers again. The
+// new answer is refused while the old one still holds the scene (one submission per scene at a
+// time), so no new solve can slip in between; under the lock the old failure finds the scene reset:
+// no note, no task. Answered again afterwards, the scene is a first solve, paid once at once.
+$scenarios['pending_vs_reset_and_new_solve'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $itemid = race_stash_item($f, [1]);
+    $attempt = race_attempt($f, 1);
+    $second = race_attempt($f, 2);
+    $between = [];
+    $a = race_hold(
+        ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 1, 'answer' => 'frog',
+            'faultledger' => true],
+        'pending_before_profile_lock',
+        static function () use ($f, $second, &$between): void {
+            race_run(['action' => 'reset', 'cmids' => [$f['cmid']]]);
+            $between = race_answer($f, $second, 1, 'frog');
+        }
+    );
+    race_check(!empty($a['ok']), 'the first answer completed ' . json_encode($a));
+    race_check(empty($between['processed']) && empty($between['firstsolve']), 'no new solve while the old debt is noted');
+    [, $scenes] = race_state($f);
+    race_check(empty($scenes[1]['pendinggrant']) && race_pending_task($f) === null, 'no note, no task for the reset debt');
+    $again = race_answer($f, $second, 1, 'frog');
+    [, $scenes] = race_state($f);
+    race_check(!empty($again['firstsolve']), 'answered again: a first solve');
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 1, 'the new solve paid once');
+    race_check(!empty($scenes[1]['grants']['stash']) && empty($scenes[1]['pendinggrant']), 'paid at its own entry, nothing owed');
+    race_cleanup($f);
+};
+
+// C: as above, but the old failure's note cannot be written either, so it takes the fallback and
+// queues its retry without a note - after the reset, with the old solve's binding. The scene is then
+// solved anew and that grant fails too: a new debt with a note and a task of its own. The fallback
+// task carries the old solve's identity: it pays nothing and leaves the new note alone; the new debt
+// is paid once by its own task, and running both again pays nothing.
+$scenarios['fallback_vs_reset_and_new_solve'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $itemid = race_stash_item($f, [1]);
+    $attempt = race_attempt($f, 1);
+    $second = race_attempt($f, 2);
+    $a = race_hold(
+        ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 1, 'answer' => 'frog',
+            'faultledger' => true, 'faultnote' => true],
+        'fallback_before_queue',
+        static function () use ($f): void {
+            race_run(['action' => 'reset', 'cmids' => [$f['cmid']]]);
+        }
+    );
+    race_check(!empty($a['ok']), 'the first answer completed ' . json_encode($a));
+    $fallback = race_pending_task($f);
+    race_check(
+        $fallback !== null && ($fallback['pendingid'] ?? '') === '' && !empty($fallback['solveid']),
+        'the fallback task carries its solve identity'
+    );
+    race_answer_faulty($f, $second, 1);
+    [, $scenes] = race_state($f);
+    $own = null;
+    foreach ($DB->get_records('task_adhoc', ['classname' => '\\local_stackmathgame\\task\\retry_stash_grant']) as $task) {
+        $data = json_decode((string)$task->customdata, true);
+        if (($data['pendingid'] ?? '') !== '') {
+            $own = $data;
+        }
+    }
+    race_check(
+        $own !== null && $own['pendingid'] === (string)($scenes[1]['pendinggrant']['id'] ?? ''),
+        'the new debt has its own note'
+    );
+    race_check(
+        (string)($scenes[1]['solveid'] ?? '') !== '' && $fallback['solveid'] !== (string)$scenes[1]['solveid'],
+        'the fallback is bound to the old solve, not the new one'
+    );
+    race_run(['action' => 'retry', 'data' => $fallback]);
+    [, $scenes] = race_state($f);
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 0, 'the old fallback paid nothing');
+    race_check(!empty($scenes[1]['pendinggrant']['id']), 'the new note was not cleared by the old fallback');
+    race_run(['action' => 'retry', 'data' => $own]);
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 1, 'the new debt paid once');
+    race_run(['action' => 'retry', 'data' => $fallback]);
+    race_run(['action' => 'retry', 'data' => $own]);
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 1, 'no second payment by either task');
+    race_cleanup($f);
+};
+
+// C: the first solve's grant has failed; before its note is written the teacher changes the scene's
+// reward to another item. The note and the task carry the item planned at the solve, not the new
+// one: the retry pays neither (the reward that was earned is no longer the reward - "itemchanged",
+// decided for good in the ledger), and the new item is never paid for a solve that did not earn it.
+$scenarios['pending_vs_reward_change'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $itemid = race_stash_item($f, [1]);
+    $other = (int)$DB->insert_record('block_stash_items', (object)[
+        'stashid' => (int)$DB->get_field('block_stash_items', 'stashid', ['id' => $itemid]), 'name' => 'Other item',
+        'maxnumber' => null, 'detail' => '', 'detailformat' => FORMAT_HTML, 'timecreated' => time(), 'timemodified' => time(),
+    ]);
+    $attempt = race_attempt($f, 1);
+    $a = race_hold(
+        ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 1, 'answer' => 'frog',
+            'faultledger' => true],
+        'pending_before_profile_lock',
+        static function () use ($f, $other): void {
+            $card = flow_service::get_slot_config($f['cmid'], 1);
+            $card['rewards']['stash'] = ['itemid' => $other, 'quantity' => 1];
+            flow_service::save_slot_config($f['cmid'], 1, $card);
+        }
+    );
+    race_check(!empty($a['ok']), 'the answer completed ' . json_encode($a));
+    [, $scenes] = race_state($f);
+    $task = race_pending_task($f);
+    race_check((int)($scenes[1]['pendinggrant']['stashitemid'] ?? 0) === $itemid, 'the note names the item planned at the solve');
+    race_check($task !== null && (int)$task['stashitemid'] === $itemid, 'the task names the item planned at the solve');
+    race_run(['action' => 'retry', 'data' => $task]);
+    race_run(['action' => 'retry', 'data' => $task]);
+    [, $scenes] = race_state($f);
+    race_check(race_quantity((int)$f['student']->id, $other) === 0, 'the new item was not paid for the old solve');
+    race_check(race_quantity((int)$f['student']->id, $itemid) === 0, 'the old item is no longer the reward');
+    race_check(($scenes[1]['grants']['stash']['refused'] ?? '') === 'itemchanged', 'decided for good as itemchanged');
+    race_check(empty($scenes[1]['pendinggrant']), 'nothing owed any more');
+    race_cleanup($f);
+};
+
+// C, local inventory: as pending_vs_reset_and_new_solve, with block_stash out of play: the reward is
+// the local inventory. The old failure owes nothing after the reset; the scene answered again is a
+// first solve, paid once.
+$scenarios['pending_vs_reset_and_new_solve_local'] = static function (): void {
+    global $DB;
+    $f = race_fixture(3);
+    $DB->set_field('block', 'visible', 0, ['name' => 'stash']);
+    race_forget();
+    try {
+        $attempt = race_attempt($f, 1);
+        $second = race_attempt($f, 2);
+        $between = [];
+        $a = race_hold(
+            ['action' => 'submit', 'userid' => $f['student']->id, 'attemptid' => $attempt, 'slot' => 1, 'answer' => 'frog',
+                'faultledger' => true],
+            'pending_before_profile_lock',
+            static function () use ($f, $second, &$between): void {
+                race_run(['action' => 'reset', 'cmids' => [$f['cmid']]]);
+                $between = race_answer($f, $second, 1, 'frog');
+            }
+        );
+        race_check(!empty($a['ok']), 'the first answer completed ' . json_encode($a));
+        race_check(empty($between['firstsolve']), 'no new solve while the old debt is noted');
+        race_check(race_pending_task($f) === null, 'no task for the reset debt');
+        $again = race_answer($f, $second, 1, 'frog');
+        [$profile, $scenes] = race_state($f);
+        $held = (int)$DB->get_field_sql(
+            'SELECT SUM(quantity) FROM {local_stackmathgame_inventory} WHERE profileid = ?',
+            [$profile->id]
+        );
+        race_check(!empty($again['firstsolve']), 'answered again: a first solve');
+        race_check($held === 1, 'the new solve paid once (local inventory)');
+        race_check(
+            !empty($scenes[1]['grants']['stash']) && empty($scenes[1]['pendinggrant']),
+            'paid at its own entry, nothing owed'
+        );
+    } finally {
+        $DB->set_field('block', 'visible', 1, ['name' => 'stash']);
+        race_forget();
+    }
+    race_cleanup($f);
+};
 
 if (!$options['scenario']) {
     // Every scenario in a process of its own: a scenario deletes its course at the end, and what a

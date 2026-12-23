@@ -7,6 +7,43 @@
  */
 
 const fs = require('fs');
+const { publicText, safeUrl } = require('./redact');
+
+// Moodle core's one known unhandled rejection (issue #20, re-audit 21./22.12.2026), and only that:
+// qbank_managecategories' category filter POSTs the "include subcategories" preference with the
+// value '' through the REST API, core refuses it with 400 and this status text, and core/fetch
+// rejects with the status text - uncaught, without a stack.
+const CORE_PREFERENCE = 'qbank_managecategories_includesubcategories_filter_default';
+const CORE_PREFERENCE_PATH = new RegExp(`^(?:/r\\.php)?/api/rest/v2/user/current/preferences/${CORE_PREFERENCE}$`);
+const CORE_STATUS = 'Invalid parameter value detected';
+// With debugging on, core appends its debug information to the status text.
+const CORE_STATUS_DEBUG = `${CORE_STATUS} (Invalid value for preference '${CORE_PREFERENCE}': '')`;
+
+/**
+ * Whether a response is that rejection: 400, POST, exactly that preference, value '', that text.
+ *
+ * @param {import('@playwright/test').Response} response The response.
+ * @param {string} baseurl The site's origin.
+ * @returns {boolean} True only for the documented core rejection.
+ */
+function isCorePreferenceRejection(response, baseurl) {
+  const request = response.request();
+  let parsed;
+  let body;
+  try {
+    parsed = new URL(response.url());
+    body = JSON.parse(request.postData() || 'null');
+  } catch (e) {
+    return false;
+  }
+  return response.status() === 400
+    && request.method() === 'POST'
+    && response.url().startsWith(baseurl)
+    && parsed.search === ''
+    && CORE_PREFERENCE_PATH.test(parsed.pathname.slice(new URL(baseurl).pathname.replace(/\/$/, '').length))
+    && body !== null && typeof body === 'object' && Object.keys(body).length === 1 && body.value === ''
+    && [CORE_STATUS, CORE_STATUS_DEBUG].includes(response.statusText());
+}
 
 /**
  * Watch a page for the failures that never raise an exception.
@@ -61,15 +98,18 @@ function watchForTrouble(page, baseurl) {
     // status text - a string, no stack - and the browser reports it as uncaught, split at ": " into
     // name and message ("'')" locally, "Invalid parameter value detected" in CI). Seen in the trace:
     // the POST, its 400 and the rejection on the same page. Such an error is excluded only when it is
-    // provably that rejection: no stack, on one of those pages, and its text is the status text of a
-    // failed request for that preference from the same page (decided when the report is made, so the
-    // order of the two events does not matter). Anything else still counts; every exclusion is listed.
-    collected.uncaught.push({ name: error.name || '', message: error.message || '', stack: error.stack || '', url: page.url() });
+    // provably that rejection: no stack, on one of those pages, and its text is exactly the status
+    // text of one such rejected request from the same page (isCorePreferenceRejection: 400, POST,
+    // that preference, value ''); each rejection excuses one error. Decided when the report is made,
+    // so the order of the two events does not matter. Anything else still counts - a 500 or another
+    // 400 on that endpoint, another method, a text that only begins the same; every exclusion is listed.
+    collected.uncaught.push({ name: error.name || '', message: error.message || '', stack: error.stack || '', url: page.url(),
+      where: safeUrl(page.url(), baseurl) });
   });
 
   page.on('requestfailed', (request) => {
     if (request.url().startsWith(baseurl)) {
-      collected.failedRequests.push(`${request.url()} (${request.failure()?.errorText})`);
+      collected.failedRequests.push(`${safeUrl(request.url(), baseurl)} (${request.failure()?.errorText})`);
     }
   });
 
@@ -77,21 +117,15 @@ function watchForTrouble(page, baseurl) {
     if (!response.url().startsWith(baseurl)) {
       return;
     }
-    // Moodle core, not this plugin: the question bank's category filter reads a user preference
-    // through the REST API before it has ever been set, and an unset preference is answered with
-    // 400. It happens once per fresh site, on the question bank page, and the filter then sets it.
-    if (response.status() >= 400
-        && /\/user\/current\/preferences\/qbank_managecategories_includesubcategories_filter_default$/.test(response.url())) {
-      // Recorded, not counted: what the page's uncaught rejection is matched against (above).
+    // Moodle core, not this plugin: see isCorePreferenceRejection(). Recorded, not counted: what the
+    // page's uncaught rejection is matched against (above). Any other failure of that endpoint - a
+    // 500, a 400 for another value, a GET - is an HTTP failure like any other.
+    if (isCorePreferenceRejection(response, baseurl)) {
       collected.corePreferenceRejections.push({ url: page.url(), status: response.status(), statusText: response.statusText() });
-      response.text().then((body) => {
-        collected.coreExcluded.push(`core preference request ${response.status()} "${response.statusText()}": `
-          + `${body.replace(/\s+/g, ' ').slice(0, 300)} on ${page.url()}`);
-      }).catch(() => null);
       return;
     }
     if (response.status() >= 400) {
-      collected.badResponses.push(`${response.status()} ${response.url()}`);
+      collected.badResponses.push(`${response.status()} ${safeUrl(response.url(), baseurl)}`);
     }
     // A web service call answers 200 with an error in the body. Which call failed, and with what,
     // is what an uncaught "Invalid parameter value detected" on a page does not say (issue #18).
@@ -108,7 +142,7 @@ function watchForTrouble(page, baseurl) {
             const exception = result.exception || {};
             const call = calls[index] || {};
             collected.serviceErrors.push(`${call.methodname || '?'}(${JSON.stringify(call.args || {}).slice(0, 200)}): `
-              + `${exception.errorcode || ''} ${exception.message || ''} on ${page.url()}`);
+              + `${exception.errorcode || ''} ${exception.message || ''} on ${safeUrl(page.url(), baseurl)}`);
           }
         });
       }).catch(() => null);
@@ -124,20 +158,23 @@ function watchForTrouble(page, baseurl) {
  * @param {Object} collected The collector from watchForTrouble().
  */
 function classifyUncaught(collected) {
+  const rejections = (collected.corePreferenceRejections || []).map((r) => Object.assign({ used: false }, r));
   (collected.uncaught || []).splice(0).forEach((error) => {
     const text = error.name && error.name !== 'Error' ? `${error.name}: ${error.message}` : error.message;
-    const core = !error.stack && /\/(mod\/quiz|question)\/edit\.php/.test(error.url) && error.message !== ''
-      && collected.corePreferenceRejections.find((r) => r.url === error.url && r.statusText !== ''
-        && (r.statusText === text || r.statusText === error.message || r.statusText.startsWith(error.message)));
+    const page = (error.url || '').replace(/[?#].*$/, '');
+    // Exactly the status text - not a text that merely begins the same.
+    const core = !error.stack && error.message !== '' && /\/(mod\/quiz|question)\/edit\.php$/.test(page)
+      && rejections.find((r) => !r.used && r.url === error.url && (r.statusText === text || r.statusText === error.message));
     if (core) {
-      collected.coreExcluded.push(`core_user setUserPreference/getUserPreference rejected (${core.status} "${core.statusText}") `
-        + `on ${error.url}`);
+      core.used = true;
+      collected.coreExcluded.push(`core_user setUserPreference('${CORE_PREFERENCE}', '') rejected `
+        + `(${core.status} POST "${core.statusText}"), unhandled by core, on ${error.where || page}`);
       return;
     }
     // With the page and the first frame of the stack: an error whose message is empty - a
     // rejected promise with no reason - is otherwise reported as '' and cannot be traced.
     const where = error.stack.split('\n').slice(0, 3).join(' | ');
-    collected.pageErrors.push(`${text || '(no message)'} on ${error.url} ${where}`.trim());
+    collected.pageErrors.push(`${text || '(no message)'} on ${error.where || page} ${where}`.trim());
   });
 }
 
@@ -167,7 +204,18 @@ function describeTrouble(collected) {
     add('Excluded as Moodle core (context)', collected.coreExcluded || []);
   }
 
-  return parts.join('\n\n');
+  // Public: the report becomes a failure message, a reporter line and the step summary.
+  return publicText(parts.join('\n\n'));
+}
+
+/**
+ * What was excluded as Moodle core, for the run's annotations: after the classification, redacted.
+ *
+ * @param {Object} collected The collector, after describeTrouble().
+ * @returns {string[]} One line per exclusion.
+ */
+function coreExclusions(collected) {
+  return (collected.coreExcluded || []).map((line) => publicText(line));
 }
 
 /**
@@ -207,7 +255,8 @@ function writeStepSummary(completed, failed, detail, game) {
     ''
   );
 
-  fs.appendFileSync(target, lines.join('\n'));
+  // The step summary is public: written only through the redaction, withheld when unsafe.
+  fs.appendFileSync(target, publicText(lines.join('\n')));
 }
 
-module.exports = { describeTrouble, watchForTrouble, writeStepSummary };
+module.exports = { coreExclusions, describeTrouble, isCorePreferenceRejection, watchForTrouble, writeStepSummary };
