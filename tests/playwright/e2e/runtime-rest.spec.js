@@ -13,7 +13,8 @@
  *  - #5 L05b: each request after a recorded answer fails on its own - narrative, prefetch, profile,
  *    question fragment, and fragment plus full page. The answer stays recorded once, the way on and
  *    the editor come back, nothing is paid twice, and only a lost refresh is reported as an error.
- *  - #20 AK02/04/16: slow optional requests keep the frame without a native flash; and in every mode
+ *  - #20 AK01/02/04/05/16: slow optional requests hold back neither the stage nor the editor, late scripts
+ *    keep the frame, a missing engine gives way at once - never a native flash; and in every mode
  *    a real level boundary - the quest solved through the interface - shows the question, the
  *    editor, the feedback, the HUD where the mode has one and the mode's own way on, also after a
  *    reload.
@@ -369,9 +370,14 @@ for (const fault of [
   });
 }
 
-test('#20 slow optional requests keep the frame, without a native flash', async ({ page }) => {
-  helper('editor', 'off');
-  const seed = helper('seed');
+/**
+ * Record every frame in which the native question is painted while the game has neither started nor
+ * given way (#20 AK01/AK05), from the page's first script on.
+ *
+ * @param {import('@playwright/test').Page} page The page.
+ * @returns {Promise<void>}
+ */
+async function watchFlashes(page) {
   await page.addInitScript(() => {
     window.__smgFlashes = [];
     const tick = () => {
@@ -389,17 +395,27 @@ test('#20 slow optional requests keep the frame, without a native flash', async 
     };
     requestAnimationFrame(tick);
   });
+}
+
+test('#20 slow optional requests keep the frame, without a native flash', async ({ page }) => {
+  helper('editor', 'off');
+  const seed = helper('seed');
+  await watchFlashes(page);
   let slowed = 0;
+  let released = 0;
   await page.route('**/lib/ajax/service.php**', async (route) => {
     const body = route.request().postData() || '';
     if (/local_stackmathgame_(get_profile_state|get_narrative|prefetch_next_node)/.test(body)) {
       slowed++;
       await new Promise((resolve) => setTimeout(resolve, 6000));
+      released++;
     }
     await route.continue();
   });
   await system.signIn(page, seed.username, seed.password);
   await enter(page, seed);
+  // The stage stands and none of them has been answered yet: they did not hold it back (AK04).
+  expect(released, 'The stage waited for the optional requests').toBe(0);
   expect(slowed, 'No optional request was slowed').toBeGreaterThan(0);
   await expect(page.locator('body')).toHaveClass(/smg-game-ready/);
   expect(await page.evaluate(() => window.__smgFlashes), 'The native view flashed while optional requests were slow')
@@ -408,6 +424,49 @@ test('#20 slow optional requests keep the frame, without a native flash', async 
   await typeAnswer(page, false, ['5']);
   await waitForValidation(page, true);
   expect(await check(page)).toBe('status_saved');
+});
+
+test('#20 scripts that arrive late keep the frame and then start the game, once', async ({ page }) => {
+  helper('editor', 'off');
+  const seed = helper('seed');
+  await system.signIn(page, seed.username, seed.password);
+  await watchFlashes(page);
+  // A cold cache on a slow line: Moodle's bundle with the engine in it takes longer than the 8 seconds
+  // after which the stylesheet used to show the native page.
+  let late = 0;
+  await page.route(/\/lib\/(requirejs\.php|javascript\.php).*(core\/first|game_engine)/, async (route) => {
+    if (/\/attempt\.php/.test(route.request().headers().referer || '')) {
+      late++;
+      await new Promise((resolve) => setTimeout(resolve, 11000));
+    }
+    await route.continue();
+  });
+  await enter(page, seed, async (p) => {
+    // While nothing of the engine is there: the frame with its status, not the question, not an empty page.
+    await expect(p.locator('#smg-early-status')).toBeVisible();
+    await expect(p.locator('#smg-early-status')).not.toHaveText('');
+    await waitForGame(p);
+  });
+  expect(late, 'No script was held back').toBeGreaterThan(0);
+  expect(await page.evaluate(() => performance.getEntriesByName('smg-stage')[0].startTime)).toBeGreaterThan(8000);
+  expect(await page.evaluate(() => window.__smgFlashes), 'The native view flashed while the scripts were late').toEqual([]);
+  await typeAnswer(page, false, ['5']);
+  await waitForValidation(page, true);
+  expect(await check(page)).toBe('status_saved');
+});
+
+test('#20 an engine that cannot be loaded gives way at once to a usable standard view', async ({ page }) => {
+  helper('editor', 'off');
+  const seed = helper('seed');
+  await system.signIn(page, seed.username, seed.password);
+  await page.route(/\/lib\/(requirejs\.php|javascript\.php).*(core\/first|game_engine)/, (route) => (
+    /\/attempt\.php/.test(route.request().headers().referer || '') ? route.abort() : route.continue()));
+  await enter(page, seed, async (p) => {
+    await expect(p.locator('body')).toHaveClass(/smg-game-failed/, { timeout: 5000 });
+  });
+  await expect(page.locator('.formulation input[type="text"]').first()).toBeVisible();
+  await expect(page.locator('#smg-early-status')).toBeVisible();
+  await expect(page.locator('body')).not.toHaveClass(/smg-game-(pending|ready)/);
 });
 
 for (const [slug, mode] of Object.entries({ rpg: 'rpg_default', exitgames: 'exitgames_default', wisewizzard: 'wisewizzard_default' })) {

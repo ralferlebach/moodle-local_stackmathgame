@@ -42,6 +42,10 @@ on:
           - 'development'
           - 'none'
 
+# The job token only reads the repository; nothing here writes to it (issue #31).
+permissions:
+  contents: read
+
 jobs:
   e2e-rpg:
     name: 'Games, built and played through the UI'
@@ -56,18 +60,10 @@ jobs:
 
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
-      - name: Start the database (mirrored registries, not Docker Hub only)
-        # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
-        # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
-        env:
-          SMG_DB_USER: moodle
-          SMG_DB_PASSWORD: moodle
-          SMG_DB_NAME: moodle
-        run: bash plugin/.github/start-db.sh postgres
-
       - name: Check out Moodle
         run: |
           set -o pipefail
@@ -82,15 +78,28 @@ jobs:
         # of the Dev CI; any other branch is announced as an additional run (.github/php-for-moodle.sh).
         run: bash plugin/.github/php-for-moodle.sh moodle "$MOODLE_BRANCH" >> "$GITHUB_OUTPUT"
 
+      - name: PostgreSQL for this Moodle branch
+        run: bash plugin/.github/postgres-for-moodle.sh moodle "$MOODLE_BRANCH" > "$RUNNER_TEMP/postgres-image"
+
+      - name: Start the database (mirrored registries, not Docker Hub only)
+        # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
+        # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
+        env:
+          SMG_DB_USER: moodle
+          SMG_DB_PASSWORD: moodle
+          SMG_DB_NAME: moodle
+        # After the Moodle checkout, which says what it needs: 16 for the support matrix, 17 for 5.3.
+        run: bash plugin/.github/start-db.sh postgres "$(sed 's/^image=//' "$RUNNER_TEMP/postgres-image")"
+
       - name: Set up PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ steps.php.outputs.php }}
           extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
           ini-values: max_input_vars=5000
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
@@ -256,12 +265,15 @@ jobs:
           # e2e/support/smg-e2e.php, which runs against this site's code (re-audit N09).
           SMG_MOODLE_ROOT: ${{ github.workspace }}/moodle
           SMG_GAMES: ${{ github.event.inputs.games || 'rpg,exitgames,wisewizzard' }}
+          JOB_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           # The job log is public: the run's own output goes through the redaction on its way there,
-          # line by line, and a line that cannot be made safe is withheld (issue #18). The verdict is
+          # in whole objects, and what cannot be made safe is withheld (issue #18). The verdict is
           # Playwright's exit code (pipefail), not the filter's.
-          npm run e2e:rpg 2>&1 | python3 -I "$GITHUB_WORKSPACE/plugin/.github/redact_artifacts.py" --stream
+          # The filter knows the job token by value; the run itself does not get to see it.
+          token="$JOB_TOKEN"; unset JOB_TOKEN
+          npm run e2e:rpg 2>&1 | GITHUB_TOKEN="$token" python3 -I "$GITHUB_WORKSPACE/plugin/.github/redact_artifacts.py" --secret-env GITHUB_TOKEN --stream
 
       # Public artefacts: the throw-away site's cookies, sesskeys and login posts are removed from
       # traces, report and results, and nothing is uploaded if any is left (issue #18).
@@ -285,7 +297,7 @@ jobs:
         # warning on the artefact everybody downloads is a warning everybody learns to ignore.
         # This half is video, screenshots and JSON: no nested archive, no bundled application.
         if: ${{ always() && steps.redact.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-rpg-recording
           path: |
@@ -301,7 +313,7 @@ jobs:
         # matter of course. If a scanner objects to an artefact, it will be this one - see the
         # note on the step above for why, and tests/playwright/README.md for what to do about it.
         if: ${{ always() && steps.redact.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-rpg-trace
           path: |

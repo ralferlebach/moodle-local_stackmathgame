@@ -1,31 +1,28 @@
 name: Load test (k6)
 
 # Read-endpoint load test (AP6) - k6 twin of load-jmeter.yml. Manual only.
-#   selfcontained (default): build a fresh Moodle + STACK Math Game siblings, seed and load-test here.
-#   external: point at a Moodle you already run and seeded (enter base_url + courseid).
+# It builds a fresh Moodle with the plugin and its siblings, seeds it and load-tests that site - only
+# that one. The former "external" mode is gone (re-audit 23.12.2026): it never worked (no quiz id and
+# no token reached the plan), and a workflow that aims load at an address typed into a form is not
+# something a public repository should offer. For another site of your own, run the plan locally:
+# tests/load/README.md.
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: 'selfcontained (build+seed here) or external (your own site)'
-        type: choice
-        options: [selfcontained, external]
-        default: selfcontained
-        required: true
-      base_url:
-        description: '[external mode] Base URL of your seeded Moodle'
-        required: false
-      courseid:
-        description: '[external mode] Course id of a STACK Math Game course offering anonymous entry'
-        required: false
       vus:
-        description: Concurrent virtual users
-        default: '25'
+        description: Concurrent virtual users (1-100)
+        type: number
+        default: 25
         required: false
       duration:
-        description: Plateau duration seconds
-        default: '90'
+        description: Plateau duration seconds (10-600)
+        type: number
+        default: 90
         required: false
+
+# The job token only reads the repository; nothing here writes to it (issue #31).
+permissions:
+  contents: read
 
 jobs:
   k6:
@@ -39,9 +36,18 @@ jobs:
 
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
+      - name: Check the run parameters
+        # As environment variables, never pasted into the script; whole numbers within limits only.
+        env:
+          INPUT_VUS: ${{ inputs.vus }}
+          INPUT_DURATION: ${{ inputs.duration }}
+        run: |
+          bash plugin/.github/load-params.sh number VUS 1 100
+          bash plugin/.github/load-params.sh number DURATION 10 600
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
         # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
@@ -51,8 +57,7 @@ jobs:
           SMG_DB_NAME: moodle
         run: bash plugin/.github/start-db.sh postgres
       - name: Set up PHP
-        if: ${{ github.event.inputs.mode == 'selfcontained' }}
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
           extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
@@ -66,8 +71,6 @@ jobs:
           bash plugin/.github/check-maxima.sh
 
       - name: Build, install and seed a self-contained site
-        id: selfcontained
-        if: ${{ github.event.inputs.mode == 'selfcontained' }}
         run: |
           bash plugin/.github/git-clone-retry.sh https://github.com/moodle/moodle.git "$MOODLE_BRANCH" moodle
           mkdir -p moodle/local && cp -a plugin moodle/local/stackmathgame
@@ -110,38 +113,18 @@ jobs:
           # No web server is started here: seeding below is a CLI script and does not need one,
           # and a background server does not reliably survive beyond the step that started it.
           # Every step that needs HTTP starts and awaits its own server.
-          # seed_large.php prints "export KEY='value'" lines. The load plans address the web
-          # services, so they need QUIZID and the token as well as the base URL - passing only
-          # base_url and courseid left the plan with nothing to call and it aborted in setup().
-          php local/stackmathgame/tests/load/seed_large.php > /tmp/seed.env
-          get() { sed -n "s/^export $1='\(.*\)'$/\1/p" /tmp/seed.env; }
-          {
-            echo "base_url=$(get BASE_URL)"
-            echo "courseid=$(get COURSEID)"
-            echo "cmid=$(get CMID)"
-            echo "quizid=$(get QUIZID)"
-            echo "token=$(get TOKEN)"
-          } >> "$GITHUB_OUTPUT"
-      - name: Resolve run parameters
-        id: params
-        run: |
-          if [ "${{ github.event.inputs.mode }}" = "external" ]; then
-            echo "base_url=${{ github.event.inputs.base_url }}" >> "$GITHUB_OUTPUT"
-            echo "courseid=${{ github.event.inputs.courseid }}" >> "$GITHUB_OUTPUT"
-            echo "cmid=" >> "$GITHUB_OUTPUT"
-            echo "quizid=" >> "$GITHUB_OUTPUT"
-            echo "token=" >> "$GITHUB_OUTPUT"
-          else
-            echo "base_url=${{ steps.selfcontained.outputs.base_url }}" >> "$GITHUB_OUTPUT"
-            echo "courseid=${{ steps.selfcontained.outputs.courseid }}" >> "$GITHUB_OUTPUT"
-            echo "cmid=${{ steps.selfcontained.outputs.cmid }}" >> "$GITHUB_OUTPUT"
-            echo "quizid=${{ steps.selfcontained.outputs.quizid }}" >> "$GITHUB_OUTPUT"
-            echo "token=${{ steps.selfcontained.outputs.token }}" >> "$GITHUB_OUTPUT"
-          fi
+          # seed_large.php prints "export KEY='value'" lines with a web service token. They go to a
+          # file only this user can read; load-params.sh masks the token before anything else and
+          # writes the plan's parameters to another such file. Nothing of it goes through a step
+          # output, a command line or an expression pasted into a script.
+          umask 077
+          php local/stackmathgame/tests/load/seed_large.php > "$RUNNER_TEMP/seed.env"
+          bash "$GITHUB_WORKSPACE/plugin/.github/load-params.sh" target "$RUNNER_TEMP/seed.env" "$RUNNER_TEMP/target.env"
       - name: Set up k6
-        uses: grafana/setup-k6-action@v1
+        uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
       - name: Run load plan
         run: |
+          set -o pipefail
           # Serve with multiple workers so parallel requests don't serialise. Started inside THIS
           # step so it is guaranteed to be alive for the whole run.
           #
@@ -161,33 +144,22 @@ jobs:
             bash plugin/.github/show-redacted.sh -n 200 /tmp/moodle-server.log || true
             exit 1
           fi
-          # Pre-flight: confirm the target answers before generating load. A dead server otherwise
-          # surfaces as "100% of requests failed" and looks like a plugin problem.
-          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 \
-            "${{ steps.params.outputs.base_url }}/login/index.php" || true)
-          if [ "$code" != "200" ]; then
-            echo "Ziel ist nicht erreichbar (HTTP $code): ${{ steps.params.outputs.base_url }}"
-            bash plugin/.github/show-redacted.sh -n 200 /tmp/moodle-server.log || true
-            exit 1
-          fi
-          k6 run \
-            -e BASE_URL='${{ steps.params.outputs.base_url }}' \
-            -e COURSEID='${{ steps.params.outputs.courseid }}' \
-            -e QUIZID='${{ steps.params.outputs.quizid }}' \
-            -e CMID='${{ steps.params.outputs.cmid }}' \
-            -e TOKEN='${{ steps.params.outputs.token }}' \
-            -e VUS='${{ github.event.inputs.vus }}' \
-            -e DURATION='${{ github.event.inputs.duration }}s' \
-            --summary-export=k6-summary.json \
-            plugin/tests/load/stackmathgame-read-endpoints.js
+          # k6 reads its environment (__ENV): the token is on no command line.
+          set -a
+          . "$RUNNER_TEMP/target.env"
+          DURATION="${DURATION}s"
+          set +a
+          k6 run --summary-export=k6-summary.json plugin/tests/load/stackmathgame-read-endpoints.js 2>&1 \
+            | python3 -I plugin/.github/redact_artifacts.py --secret-env TOKEN --stream
       - name: Seed a capacity fixture and run the capacity race
         run: |
           # A read-load run cannot show whether the at-most-once reward guarantee holds; only
           # genuinely parallel writes can. The fixture configures a non-zero reward on one slot
           # and opens an attempt, so the expected outcome is unambiguous: the XP may grow by that
           # reward once, never by a multiple of it.
+          set -o pipefail
           cd moodle
-          php local/stackmathgame/tests/load/seed_capacity.php > /tmp/cap.env
+          (umask 077; php local/stackmathgame/tests/load/seed_capacity.php > /tmp/cap.env)
           cd ..
           PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:8000 -t moodle >/tmp/moodle-server.log 2>&1 &
           ready=0
@@ -206,19 +178,20 @@ jobs:
           # masks the tokens and hands on k6's exit status unchanged. Local runs use the same
           # wrapper, so CI and local evidence cannot drift apart again (issue #19).
           bash plugin/tests/load/run_capacity_race.sh /tmp/cap.env \
-            --summary-export=k6-capacity-summary.json
+            --summary-export=k6-capacity-summary.json 2>&1 \
+            | python3 -I plugin/.github/redact_artifacts.py --stream
           # Negative check of the oracle: a fresh fixture, setup and race succeed, but the final
           # profile cannot be read. The run must fail - a race that cannot verify its outcome must
           # never be reported green.
           cd moodle
-          php local/stackmathgame/tests/load/seed_capacity.php > /tmp/cap-neg.env
+          (umask 077; php local/stackmathgame/tests/load/seed_capacity.php > /tmp/cap-neg.env)
           cd ..
           set +e
           FAULT=teardown-profile bash plugin/tests/load/run_capacity_race.sh /tmp/cap-neg.env \
             > /tmp/k6-negative.log 2>&1
           negexit=$?
           set -e
-          tail -40 /tmp/k6-negative.log
+          bash plugin/.github/show-redacted.sh -n 40 /tmp/k6-negative.log
           if [ "$negexit" = "0" ] || ! grep -q 'Race-Orakel' /tmp/k6-negative.log; then
             echo "Negativprobe: Erwartet wurde ein Fehlschlag mit Race-Orakel-Meldung (Exit $negexit)."
             exit 1
@@ -226,7 +199,7 @@ jobs:
           echo "Negativprobe korrekt fehlgeschlagen (k6 exit $negexit)."
 
       - name: Show Moodle server log on failure
-        if: failure() && github.event.inputs.mode == 'selfcontained'
+        if: failure()
         # Only through the redaction, fail closed (issue #18).
         run: bash plugin/.github/show-redacted.sh -n 100 /tmp/moodle-server.log
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
@@ -238,7 +211,7 @@ jobs:
         run: bash plugin/.github/redact-or-withhold.sh "k6-summary.json" "k6-capacity-summary.json"
       - name: Upload results
         if: ${{ always() && steps.redact1.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: k6-summary
           path: |

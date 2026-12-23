@@ -219,6 +219,18 @@ test('eight encounters: tamed only by right answers, the last three follow the h
         const friends = Array.from(row.querySelectorAll('.smg-rpg-companion'));
         return {
           stage: { left: stage.left, right: stage.right, top: stage.top, bottom: stage.bottom },
+          // What a companion may never cover: the machine, the ways on and back, the question.
+          others: ['.smg-rpg-enemy', '.smg-rpg-arrow.is-back', '.smg-rpg-arrow.is-next', '.smg-rpg-panel', '.smg-action-check']
+            .map((name) => [name, document.querySelector(name)]).filter(([, el]) => el)
+            .map(([name, el]) => {
+              const box = el.getBoundingClientRect();
+              return { name, left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+            }),
+          world: (() => {
+            const track = document.querySelector('.smg-rpg-world-track');
+            const box = track && track.getBoundingClientRect();
+            return box ? { left: box.left, right: box.right, height: box.height } : null;
+          })(),
           boxes: friends.map((el) => {
             const box = el.getBoundingClientRect();
             return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height };
@@ -245,6 +257,18 @@ test('eight encounters: tamed only by right answers, the last three follow the h
           expect(box.left, `companion ${i + 1} overlaps its neighbour`).toBeGreaterThanOrEqual(measured.boxes[i - 1].right - 1);
         }
       }
+      expect(measured.others.map((other) => other.name)).toContain('.smg-rpg-enemy');
+      for (const other of measured.others) {
+        for (const [i, box] of measured.boxes.entries()) {
+          const apart = box.right <= other.left + 1 || box.left >= other.right - 1
+            || box.bottom <= other.top + 1 || box.top >= other.bottom - 1;
+          expect(apart, `companion ${i + 1} covers ${other.name} (${view.name}, limit ${limit})`).toBe(true);
+        }
+      }
+      // The world reaches past both edges of the stage: no bare strip on either side.
+      expect(measured.world, 'the design\'s world is not drawn').not.toBeNull();
+      expect(measured.world.left).toBeLessThanOrEqual(measured.stage.left + 1);
+      expect(measured.world.right).toBeGreaterThanOrEqual(measured.stage.right - 1);
       expect(measured.elements, 'more than a window and a strip per companion').toBe(2 * limit);
       expect(measured.elsewhere).toBe(0);
       expect(measured.missingart).toBe(0);

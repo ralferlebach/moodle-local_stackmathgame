@@ -10,10 +10,11 @@
  *
  * Fallbacks, so the page can never stay unusable:
  *  - without JavaScript nothing here applies: every rule requires body.jsenabled;
- *  - if no engine runs, the reveal animation shows the native page after 8 seconds;
- *  - a running engine marks the body "smg-game-booting" before that, which stops the timed reveal:
- *    it keeps its own, longer limit and settles the page once, so a slow but successful start
- *    shows the stage without the native question flashing up in between.
+ *  - an inline guard (output_hooks::boot_guard_script()) marks the body "smg-game-booting" as it is
+ *    parsed, which stops the timed reveal below: the frame stays until the page is settled once - by
+ *    the engine, or by the guard when the engine cannot be loaded or takes longer than 30 seconds -
+ *    so a slow but successful start never lets the native question flash up in between;
+ *  - if not even that guard ran, the reveal animation shows the native page after 8 seconds.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach

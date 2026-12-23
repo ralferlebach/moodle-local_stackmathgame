@@ -65,8 +65,65 @@ class output_hooks {
         $hook->add_html(\html_writer::div(
             get_string('gameloading', 'local_stackmathgame'),
             'sr-only smg-early-status',
-            ['role' => 'status', 'aria-live' => 'polite', 'id' => 'smg-early-status']
-        ));
+            [
+                'role' => 'status',
+                'aria-live' => 'polite',
+                'id' => 'smg-early-status',
+                'data-failed' => get_string('gamefailed', 'local_stackmathgame'),
+            ]
+        ) . \html_writer::script(self::boot_guard_script()));
+    }
+
+    /**
+     * The inline guard of the early frame, run as the body is parsed (issue #20, re-audit 23.12.2026).
+     *
+     * The engine arrives with Moodle's bundled JavaScript. On a cold cache or a slow machine that is
+     * later than the stylesheet's 8 seconds, and the native question flashed up before the stage. So
+     * the page itself, not the engine, stops the timed reveal: from the first paint on, with
+     * JavaScript running, there is the frame until the page is settled once - by the engine
+     * ("ready" or "failed"), or by this guard when the engine's own script cannot be loaded (at
+     * once) or has not taken over within 30 seconds. After that the standard view stays; a late
+     * engine does not replace it. Without JavaScript none of this applies and the quiz is shown
+     * at once.
+     *
+     * @return string The script.
+     */
+    public static function boot_guard_script(): string {
+        return <<<'JS'
+(function(w, d) {
+    var body = d.body;
+    if (!body || !body.classList || !body.classList.contains('smg-game-pending')) {
+        return;
+    }
+    var now = w.performance && w.performance.now ? w.performance.now() : 0;
+    var guard = w.smgBootGuard = {timer: null};
+    guard.stop = function() {
+        w.clearTimeout(guard.timer);
+        w.removeEventListener('error', guard.error, true);
+    };
+    guard.giveWay = function() {
+        guard.stop();
+        if (!body.classList.contains('smg-game-pending')) {
+            return;
+        }
+        body.classList.remove('smg-game-pending', 'smg-game-booting');
+        body.classList.add('smg-game-failed');
+        var status = d.getElementById('smg-early-status');
+        if (status) {
+            status.textContent = status.getAttribute('data-failed');
+        }
+    };
+    guard.error = function(e) {
+        var src = e.target && e.target.tagName === 'SCRIPT' ? String(e.target.src) : '';
+        if (/\/(require(\.min)?|core\/first|local_stackmathgame\/game_(engine|core))(\.min)?\.js/.test(src)) {
+            guard.giveWay();
+        }
+    };
+    body.classList.add('smg-game-booting');
+    w.addEventListener('error', guard.error, true);
+    guard.timer = w.setTimeout(guard.giveWay, Math.max(0, 30000 - now));
+})(window, document);
+JS;
     }
 
     /**
@@ -203,8 +260,8 @@ class output_hooks {
         // The game frame from the first paint (issue #20). The page is rendered with the quiz's
         // native question area hidden behind the mode's frame (styles.css), so the player never
         // sees the plain quiz flash up and then be rearranged. The engine lifts the state when
-        // the mode has built its stage, or on failure - and styles.css reveals the native page
-        // by itself after a few seconds, so a script that never runs cannot leave it unusable.
+        // the mode has built its stage, or on failure; boot_guard_script() gives way when the engine
+        // never arrives, and styles.css reveals the native page by itself where not even that ran.
         // Without JavaScript the rules do not apply at all (they require body.jsenabled).
         $modekey = preg_replace('/^stackmathgamemode_/', '', (string)($design->modecomponent ?? ''));
         $PAGE->add_body_class('smg-game-pending');
@@ -222,6 +279,7 @@ class output_hooks {
                 'nextlevel', 'levelentered',
                 'checkanswer', 'standardview', 'nextscene', 'previousscene', 'fairies', 'mana', 'tutorname',
                 'navstart', 'navfinish', 'navboss', 'navlocked', 'assetmissing',
+                'encounterwild', 'encountertamed',
                 'status_saving', 'status_saved', 'status_notsaved', 'status_refreshfailed',
                 'status_nofallback', 'status_editorlost', 'status_changedduringcheck', 'status_savednotcounted',
             ],
@@ -244,6 +302,7 @@ class output_hooks {
                 'isfirst' => $level['isfirst'],
                 // Which level, from 0: a design with several worlds shows one per level (issue #30).
                 'index' => (int)$level['index'],
+                'position' => (int)$level['position'],
             ] : null,
             // Where the player stands in a quest or set of alternatives as the page opens
             // (issue #9): "Stage 2 of 3" is shown before any answer, not only after one.
@@ -334,7 +393,7 @@ class output_hooks {
             \local_stackmathgame\local\service\profile_service::solved_slots($profile, $cmid)
         );
         $scenes = \local_stackmathgame\local\service\slot_config_schema::GROUP_MODE_SCENES;
-        if ($group === null || $group['mode'] === $scenes) {
+        if ($group['mode'] === $scenes) {
             return null;
         }
         return ['mode' => (string)$group['mode'], 'total' => (int)$group['total'], 'done' => (int)$group['done']];

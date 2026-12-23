@@ -1103,6 +1103,57 @@ $scenarios['pending_vs_reset_and_new_solve_local'] = static function (): void {
     race_cleanup($f);
 };
 
+// C (re-audit 23.12.): the scene's reward keeps its item and changes its quantity while the debt is
+// open - before the item is written at the answer itself, before the owed note, and before the retry.
+// Every time the quantity planned at the solve is paid, once, and the ledger names it.
+foreach (
+    [
+        'quantity_change_vs_immediate_grant' => ['grant_before_profile_lock', []],
+        'quantity_change_vs_pending' => ['pending_before_profile_lock', ['faultledger' => true]],
+        'quantity_change_vs_fallback' => ['fallback_before_queue', ['faultledger' => true, 'faultnote' => true]],
+    ] as $name => [$point, $faults]
+) {
+    $scenarios[$name] = static function () use ($point, $faults): void {
+        $f = race_fixture(3);
+        $itemid = race_stash_item($f, [1]);
+        $card = static function (int $quantity) use ($f, $itemid): void {
+            $config = flow_service::get_slot_config($f['cmid'], 1);
+            $config['rewards']['stash'] = ['itemid' => $itemid, 'quantity' => $quantity];
+            flow_service::save_slot_config($f['cmid'], 1, $config);
+            race_forget();
+        };
+        $card(3);
+        $attempt = race_attempt($f, 1);
+        $a = race_hold(
+            [
+                'action' => 'submit',
+                'userid' => $f['student']->id,
+                'attemptid' => $attempt,
+                'slot' => 1,
+                'answer' => 'frog',
+            ] + $faults,
+            $point,
+            static function () use ($card): void {
+                $card(9);
+            }
+        );
+        race_check(!empty($a['ok']), 'the answer completed ' . json_encode($a));
+        [, $scenes] = race_state($f);
+        race_check((int)($scenes[1]['rewardplan']['quantity'] ?? 0) === 3, 'the solve planned three');
+        if ($faults) {
+            $task = race_pending_task($f);
+            race_check($task !== null && race_quantity((int)$f['student']->id, $itemid) === 0, 'owed, not paid yet');
+            race_run(['action' => 'retry', 'data' => $task]);
+            race_run(['action' => 'retry', 'data' => $task]);
+        }
+        [, $scenes] = race_state($f);
+        race_check(race_quantity((int)$f['student']->id, $itemid) === 3, 'three paid, not nine, once');
+        race_check((int)($scenes[1]['grants']['stash']['quantity'] ?? 0) === 3, 'the ledger names three');
+        race_check(empty($scenes[1]['pendinggrant']), 'nothing owed any more');
+        race_cleanup($f);
+    };
+}
+
 if (!$options['scenario']) {
     // Every scenario in a process of its own: a scenario deletes its course at the end, and what a
     // process has cached about it must not reach the next one.

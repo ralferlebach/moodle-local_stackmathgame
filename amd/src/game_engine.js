@@ -370,9 +370,13 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * @returns {Promise} Resolves to the response, or to null on failure.
      */
     function optionalCall(methodname, args) {
+        state.optionalrunning = (state.optionalrunning || 0) + 1;
         return call(methodname, args).catch(function(error) {
             window.console.warn('[stackmathgame] ' + methodname + ' failed; continuing without it', error);
             return null;
+        }).then(function(result) {
+            state.optionalrunning--;
+            return result;
         });
     }
 
@@ -712,7 +716,10 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             const poll = function() {
                 const pending = (typeof M !== 'undefined' && M.util && M.util.pending_js) || [];
                 const others = pending.filter(function(key) {
-                    return String(key).indexOf('local_stackmathgame') !== 0;
+                    // Moodle marks any running AJAX request as "jq", without saying whose. While the
+                    // game's own optional ones run it says nothing about the page's scripts - waiting
+                    // for it made the stage wait for them after all (issue #20, AK04).
+                    return String(key).indexOf('local_stackmathgame') !== 0 && !(key === 'jq' && state.optionalrunning);
                 });
                 if (!others.length || Date.now() - started > 4000) {
                     resolve();
@@ -887,7 +894,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
                     return;
                 }
                 if (gameModule && typeof gameModule.init === 'function') {
-                    state.activeGame = gameModule.init({
+                    state.gamestate = {
                         config: state.config,
                         design: state.store.design,
                         profile: state.store.profile,
@@ -912,7 +919,8 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
                         // Kept for the shared fallback directory only. Not a place to append
                         // filenames to - use assets[key].
                         assetBaseUrl: state.config.themeAssetUrl || ''
-                    });
+                    };
+                    state.activeGame = gameModule.init(state.gamestate);
                 }
                 resolve();
             }, reject);
@@ -1043,35 +1051,47 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
     /** When styles.css shows the native page by itself if no engine has answered (ms). */
     var CSS_REVEAL_MS = 8000;
 
+    /** How long the stage waits for the optional requests of the start (ms). */
+    var OPTIONAL_GRACE_MS = 1500;
+
     /** How long a running engine keeps the frame up before it gives way itself (ms). */
     var BOOT_LIMIT_MS = 30000;
 
     /**
      * Take the early frame over from the CSS fallback (issue #20).
      *
-     * The stylesheet shows the native page after 8 seconds in case no engine ever runs. An engine
-     * that does run but builds slowly (a slow network, a busy server) would then flash the native
-     * question and replace it again when the stage arrives. So once the engine is running it marks
-     * the body "smg-game-booting", which stops the timed reveal, and keeps its own limit instead:
-     * the stage within BOOT_LIMIT_MS, or the standard view, once and for good. Too late to take
-     * over (the reveal has already happened) the engine leaves the page as it is.
+     * The page's inline guard (output_hooks::boot_guard_script()) has held the frame since the first
+     * paint; from here on the engine keeps the limit itself: the stage within BOOT_LIMIT_MS, or the
+     * standard view, once and for good. Where the page has already been settled - the guard gave
+     * way, or without a guard the stylesheet's timed reveal has happened - the engine does not take
+     * over any more: replacing the native question then is the flash this is all about.
      *
      * @param {number} limit The limit in ms.
+     * @returns {boolean} False when the standard view is already shown and stays.
      */
     function holdFrame(limit) {
         var body = document.body;
-        if (!body || !body.classList || !body.classList.contains('smg-game-pending')) {
-            return;
+        if (!body || !body.classList || body.classList.contains('smg-game-failed')) {
+            state.frameOutcome = body && body.classList ? 'failed' : null;
+            return !state.frameOutcome;
+        }
+        if (!body.classList.contains('smg-game-pending')) {
+            return true;
         }
         var now = (window.performance && typeof window.performance.now === 'function') ? window.performance.now() : 0;
-        if (now >= CSS_REVEAL_MS - 250) {
-            return;
+        if (now >= CSS_REVEAL_MS - 250 && !body.classList.contains('smg-game-booting')) {
+            setFrameState('failed');
+            return false;
+        }
+        if (window.smgBootGuard) {
+            window.smgBootGuard.stop();
         }
         body.classList.add('smg-game-booting');
         state.bootTimer = window.setTimeout(function() {
             state.bootTimer = null;
             setFrameState('failed');
         }, Math.max(0, limit - now));
+        return true;
     }
 
     /**
@@ -1096,6 +1116,10 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
         body.classList.remove('smg-game-pending', 'smg-game-booting');
         body.classList.add(outcome === 'ready' ? 'smg-game-ready' : 'smg-game-failed');
         if (outcome === 'ready') {
+            if (window.performance && typeof window.performance.mark === 'function') {
+                // When the stage stood, for measurements in the browser's timeline.
+                window.performance.mark('smg-stage');
+            }
             showLevelBanner(state.config.level);
         }
         var status = document.getElementById('smg-early-status');
@@ -1329,6 +1353,7 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
      * @returns {Promise<boolean>}
      */
     function followUp(response, slot, attemptid) {
+        state.answered = true;
         return Promise.all([
             optionalCall('local_stackmathgame_get_narrative', {
                 quizid: state.config.quizid,
@@ -1447,28 +1472,70 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
     }
 
     /**
+     * Hand an optional answer of the start that came after the stage was built to the mode.
+     *
+     * Before the mode exists there is nothing to do: it is started with what the store holds. After
+     * an answer was recorded nothing of the start counts any more: the server's answer is newer.
+     *
+     * @returns {boolean} True when the mode was told.
+     */
+    function applyLate() {
+        if (!state.gamestate || state.answered || state.frameOutcome === 'failed') {
+            return false;
+        }
+        state.gamestate.profile = state.store.profile;
+        state.gamestate.narrative = state.store.narrative;
+        state.gamestate.navigation = state.store.navigation;
+        if (state.activeGame && typeof state.activeGame.onLate === 'function') {
+            state.activeGame.onLate();
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Bootstrap all initial game data from the server, then load the game module.
      *
      * Only the configuration is required. The profile, the opening narrative and the prefetch
      * each make the game richer, and each used to be able to stop it from starting at all: one
-     * failing request rejected the whole bootstrap (re-audit N03).
+     * failing request rejected the whole bootstrap (re-audit N03). Nor may a slow one hold the stage
+     * back (issue #20, AK04): the stage waits for them for OPTIONAL_GRACE_MS, is then built with
+     * what is there, and the mode is told when the rest arrives (applyLate()).
      *
      * @returns {Promise<string>} Resolves to "ready" once the mode has started, or "failed" when
      *     the engine had already given way to the standard view.
      */
     function bootstrapData() {
-        return Promise.all([
-            call('local_stackmathgame_get_quiz_config', {quizid: state.config.quizid}),
-            optionalCall('local_stackmathgame_get_profile_state', {quizid: state.config.quizid}),
+        const optional = [
+            optionalCall('local_stackmathgame_get_profile_state', {quizid: state.config.quizid}).then(function(result) {
+                state.store.profile = result && result.profile ? result.profile : null;
+                return applyLate();
+            }),
             optionalCall('local_stackmathgame_get_narrative', {
                 quizid: state.config.quizid,
                 scene: 'world_enter'
+            }).then(function(result) {
+                state.store.narrative = result && result.lines ? result.lines : [];
+                return applyLate();
             }),
             optionalCall('local_stackmathgame_prefetch_next_node', {
                 quizid: state.config.quizid,
                 currentslot: getCurrentSlot() || 0,
                 attemptid: getAttemptId()
+            }).then(function(result) {
+                state.store.nextnode = result && result.nextnode ? result.nextnode : null;
+                state.store.navigation = result && result.navigation ? result.navigation : null;
+                return applyLate();
             })
+        ];
+        return Promise.all([
+            call('local_stackmathgame_get_quiz_config', {quizid: state.config.quizid}),
+            Promise.race([
+                Promise.all(optional),
+                new Promise(function(resolve) {
+                    window.setTimeout(resolve, OPTIONAL_GRACE_MS);
+                })
+            ])
         ]).then(function(results) {
             var quizconfig = results[0] || {};
             state.store.design = quizconfig.design || null;
@@ -1481,12 +1548,6 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
                 (state.store.design && state.store.design.runtimejson) || '{}',
                 {}
             );
-            state.store.profile = results[1] ? results[1].profile : null;
-            state.store.narrative = results[2] && results[2].lines ? results[2].lines : [];
-            state.store.nextnode = results[3] && results[3].nextnode ? results[3].nextnode : null;
-            state.store.navigation = results[3] && results[3].navigation
-                ? results[3].navigation
-                : null;
             // The question types initialise first; the mode may rearrange their markup.
             return waitForPageScripts();
         }).then(function() {
@@ -1527,7 +1588,9 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             setFrameState('failed');
             return Promise.resolve();
         }
-        holdFrame(parseInt(state.config.bootlimit || 0, 10) || BOOT_LIMIT_MS);
+        if (!holdFrame(parseInt(state.config.bootlimit || 0, 10) || BOOT_LIMIT_MS)) {
+            return Promise.resolve('failed');
+        }
         bootPending(true);
         markActiveQuestion(parseInt(state.config.activeslot || 0, 10) || 0);
         // Once the page is being left, nothing may reload it any more.

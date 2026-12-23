@@ -27,6 +27,7 @@ use local_stackmathgame\local\packaging\package_registry;
  * @package    local_stackmathgame
  * @covers     \local_stackmathgame\game\theme_manager::asset_base_url
  * @covers     \local_stackmathgame\external\api::export_design
+ * @covers     \local_stackmathgame\local\packaging\package_registry
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */

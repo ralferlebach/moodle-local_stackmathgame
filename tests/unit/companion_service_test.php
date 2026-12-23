@@ -232,6 +232,9 @@ final class companion_service_test extends game_quiz_testcase {
      * solved within the same millisecond keep the order they were solved in, and that order survives
      * a reload; entries from before the numbers keep their time order and are flagged, and the
      * upgrade task numbers them once, listing ties.
+     *
+     * @covers ::local_stackmathgame_upgrade_number_tamed
+     * @covers ::local_stackmathgame_upgrade_number_tamed_progress
      */
     public function test_the_recorded_order_wins_over_slot_and_clock(): void {
         global $CFG, $DB;
@@ -285,6 +288,9 @@ final class companion_service_test extends game_quiz_testcase {
      * the task ran already have numbers 1 and 2; an old success solved long before them comes first
      * all the same, the two keep their order after it, and the counter continues after the highest.
      * A profile a 2026121700 run had numbered in the wrong order is put in time order once.
+     *
+     * @covers ::local_stackmathgame_upgrade_number_tamed
+     * @covers ::local_stackmathgame_upgrade_number_tamed_progress
      */
     public function test_old_successes_come_first_when_the_numbers_are_given_late(): void {
         global $CFG, $DB;

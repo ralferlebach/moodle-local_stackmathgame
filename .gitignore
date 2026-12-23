@@ -60,3 +60,6 @@ tests/jest/node_modules/
 tests/playwright/e2e-report/
 tests/playwright/e2e-results/
 tests/playwright/e2e-artifacts/
+
+# Release packages built by tools/build_release.sh
+/dist/

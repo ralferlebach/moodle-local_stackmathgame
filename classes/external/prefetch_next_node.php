@@ -25,8 +25,6 @@
 namespace local_stackmathgame\external;
 
 use local_stackmathgame\local\service\navigation_resolver;
-use xmldb_field;
-use xmldb_table;
 
 /**
  * Return the next mapped node or next quiz slot as prefetch data.
@@ -96,31 +94,6 @@ class prefetch_next_node extends \core_external\external_api {
             'nextnode' => (array)$result['nextnode'],
             'navigation' => (array)$result['navigation'],
         ];
-    }
-
-    /**
-     * Resolve the quiz slot field that stores the question identifier.
-     *
-     * Moodle versions differ here. Older installations expose quiz_slots.questionid,
-     * newer ones expose quiz_slots.question.
-     *
-     * @return string SQL-safe field name or 0 fallback.
-     */
-    private static function get_quiz_slot_question_field(): string {
-        global $DB;
-
-        $manager = $DB->get_manager();
-        $table = new xmldb_table('quiz_slots');
-
-        if ($manager->field_exists($table, new xmldb_field('question'))) {
-            return 'question';
-        }
-
-        if ($manager->field_exists($table, new xmldb_field('questionid'))) {
-            return 'questionid';
-        }
-
-        return '0';
     }
 
     /**

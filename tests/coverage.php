@@ -17,9 +17,11 @@
 /**
  * Coverage scope for this plugin.
  *
- * Limited to the code that carries the behaviour worth measuring: the classes and the plugin's
- * library/callback files. Entry-point scripts are exercised by Behat rather than PHPUnit, so
- * including them would depress the figure without saying anything about test quality.
+ * Everything the plugin runs in production counts (issue #32): the classes, the library, the page
+ * scripts, settings, database definitions and upgrade steps, backup/restore and the CLI scripts.
+ * PHPUnit does not reach the page scripts - Behat and Playwright do - and that is visible here as
+ * uncovered code, not hidden by leaving them out. What is left out, and why, is listed in
+ * tools/coverage_gate.php, which also fails when a file of this scope is missing from a report.
  *
  * @package    local_stackmathgame
  * @copyright  2026 Ralf Erlebach
@@ -42,9 +44,23 @@ defined('MOODLE_INTERNAL') || die();
 return new class extends \phpunit_coverage_info {
     /** @var array Directories whose files are included in coverage. */
     protected $includelistfolders = [
+        'backup',
         'classes',
+        'cli',
+        'db',
     ];
 
     /** @var array Individual files included in coverage. */
-    protected $includelistfiles = [];
+    protected $includelistfiles = [
+        'flow.php',
+        'lib.php',
+        'quiz_settings.php',
+        'settings.php',
+        'studio.php',
+    ];
+
+    /** @var array Test support that lives below classes/ so that other plugins' tests can load it. */
+    protected $excludelistfolders = [
+        'classes/tests',
+    ];
 };

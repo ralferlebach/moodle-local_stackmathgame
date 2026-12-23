@@ -380,7 +380,7 @@ class shortcodes {
         }
         $context = (!empty($env->context) && $env->context instanceof context) ? $env->context : null;
         $coursecontext = $context ? $context->get_course_context(false) : null;
-        if (!$coursecontext || (int)$coursecontext->instanceid === SITEID) {
+        if (!$coursecontext || (int)$coursecontext->instanceid === (int)SITEID) {
             return '';
         }
         if (!has_capability('local/stackmathgame:viewleaderboard', $context)) {

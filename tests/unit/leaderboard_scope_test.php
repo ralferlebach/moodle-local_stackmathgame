@@ -152,6 +152,30 @@ final class leaderboard_scope_test extends advanced_testcase {
     }
 
     /**
+     * The site home is a course by its context only: not even somebody who may see every leaderboard
+     * gets a list there - SITEID is a string, and compared strictly with a number it never matched.
+     */
+    public function test_the_site_home_is_not_a_course(): void {
+        global $DB;
+
+        // A game quiz on the site home plays the label, so only the rule about the site home is left.
+        $quiz = $this->getDataGenerator()->create_module('quiz', ['course' => SITEID]);
+        $config = quiz_configurator::ensure_default((int)$quiz->cmid);
+        $labelid = $DB->get_field('local_stackmathgame_label', 'id', ['name' => $this->label], MUST_EXIST);
+        $DB->set_field('local_stackmathgame', 'labelid', $labelid, ['id' => $config->id]);
+        set_config('leaderboardscope', shortcodes::LEADERBOARD_CAMPAIGN, 'local_stackmathgame');
+        $this->setAdminUser();
+        $env = (object)['context' => \context_course::instance(SITEID)];
+        $this->assertSame('', shortcodes::leaderboard('smgleaderboard', ['label' => $this->label], null, $env, fn($s) => $s));
+        // The same viewer, setting and label on a course page: the list is there.
+        $env = (object)['context' => \context_course::instance($this->coursea->id)];
+        $this->assertStringContainsString(
+            'Nameb1',
+            shortcodes::leaderboard('smgleaderboard', ['label' => $this->label], null, $env, fn($s) => $s)
+        );
+    }
+
+    /**
      * A course that withdraws the capability shows nothing.
      */
     public function test_prohibited_capability(): void {

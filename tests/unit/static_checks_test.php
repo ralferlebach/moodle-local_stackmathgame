@@ -96,6 +96,43 @@ final class static_checks_test extends \basic_testcase {
     }
 
     /**
+     * Both languages use the same placeholders in every string, and no string is empty: a lost {$a}
+     * drops a number or a name from the German site without any error.
+     */
+    public function test_language_placeholders_match(): void {
+        $root = self::root();
+        foreach (glob($root . '/{lang,mode/*/lang}/en/*.php', GLOB_BRACE) as $en) {
+            $english = self::strings($en);
+            $german = self::strings(str_replace('/lang/en/', '/lang/de/', $en));
+            $different = [];
+            foreach ($english as $key => $text) {
+                $placeholders = array_map(static function (string $value): array {
+                    preg_match_all('/\{\$a(?:->\w+)?\}/', $value, $m);
+                    $found = array_unique($m[0]);
+                    sort($found);
+                    return $found;
+                }, [$text, $german[$key] ?? '']);
+                if ($placeholders[0] !== $placeholders[1] || trim($text) === '' || trim($german[$key] ?? '') === '') {
+                    $different[] = $key;
+                }
+            }
+            $this->assertSame([], $different, 'Strings that differ: ' . substr($en, strlen($root)));
+        }
+    }
+
+    /**
+     * The strings of a language file.
+     *
+     * @param string $file The file.
+     * @return string[] Key => text.
+     */
+    private static function strings(string $file): array {
+        $string = [];
+        include($file);
+        return $string;
+    }
+
+    /**
      * The string keys of a language file.
      *
      * @param string $file The file.
@@ -129,6 +166,11 @@ final class static_checks_test extends \basic_testcase {
      */
     public function test_removed_files_are_gone(): void {
         $present = [];
+        if (!is_file(self::root() . '/db/removed_files.txt')) {
+            // The release package leaves the list out: it was built from a tree checked against it.
+            $this->assertDirectoryDoesNotExist(self::root() . '/tools');
+            return;
+        }
         foreach (file(self::root() . '/db/removed_files.txt', FILE_IGNORE_NEW_LINES) as $line) {
             $line = trim($line);
             if ($line === '' || $line[0] === '#') {

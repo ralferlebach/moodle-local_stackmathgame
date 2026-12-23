@@ -37,6 +37,7 @@ use local_stackmathgame\tests\game_quiz_testcase;
  * @covers     \local_stackmathgame\local\integration\stash_bridge
  * @covers     \local_stackmathgame\task\retry_stash_grant
  * @covers     \local_stackmathgame\privacy\provider
+ * @covers     \local_stackmathgame\event\stash_item_granted
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */

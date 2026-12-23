@@ -29,31 +29,36 @@ concurrency:
   group: ci-dev-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# The job token only reads the repository; nothing here writes to it (issue #31).
+permissions:
+  contents: read
+
 jobs:
 
   lint-php:
     name: "PHP lint (phplint)"
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
       - name: Prepare log directory
         run: mkdir -p ci-logs
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           ini-values: max_input_vars=5000
           coverage: none
       - name: Cache Composer downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer
           key: composer-${{ runner.os }}-${{ github.sha }}
           restore-keys: composer-${{ runner.os }}-
       - name: Initialise moodle-plugin-ci
         run: |
-          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci 4.5.13
           echo $(cd ci/bin; pwd) >> $GITHUB_PATH
           echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
           sudo locale-gen en_AU.UTF-8
@@ -63,7 +68,7 @@ jobs:
       - name: Collect error summary
         if: ${{ always() }}
         run: |
-          { echo "job: lint-php"; echo "status: ${{ job.status }}"; echo "ref: ${{ github.ref }}"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
+          { echo "job: lint-php"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
           cat ci-logs/summary.txt
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
       - name: Redact before upload
@@ -74,7 +79,7 @@ jobs:
         run: bash plugin/.github/redact-or-withhold.sh "ci-logs"
       - name: Upload error summary (ZIP)
         if: ${{ always() && steps.redact1.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: error-summary-dev-lint-php
           path: ci-logs
@@ -85,8 +90,9 @@ jobs:
     name: "Code analysis (phpcs + phpmd + phpcpd)"
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
@@ -94,20 +100,20 @@ jobs:
         run: bash plugin/.github/start-db.sh postgres
       - name: Prepare log directory
         run: mkdir -p ci-logs
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           ini-values: max_input_vars=5000
           coverage: none
       - name: Cache Composer downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer
           key: composer-${{ runner.os }}-${{ github.sha }}
           restore-keys: composer-${{ runner.os }}-
       - name: Initialise moodle-plugin-ci
         run: |
-          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci 4.5.13
           echo $(cd ci/bin; pwd) >> $GITHUB_PATH
           echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
           sudo locale-gen en_AU.UTF-8
@@ -145,7 +151,7 @@ jobs:
       - name: Collect error summary
         if: ${{ always() }}
         run: |
-          { echo "job: codeanalysis"; echo "status: ${{ job.status }}"; echo "ref: ${{ github.ref }}"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
+          { echo "job: codeanalysis"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
           cat ci-logs/summary.txt
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
       - name: Redact before upload
@@ -156,7 +162,7 @@ jobs:
         run: bash plugin/.github/redact-or-withhold.sh "ci-logs"
       - name: Upload error summary (ZIP)
         if: ${{ always() && steps.redact2.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: error-summary-dev-codeanalysis
           path: ci-logs
@@ -171,8 +177,9 @@ jobs:
     # than it could have been, inside a job named after PHPUnit.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
@@ -180,20 +187,20 @@ jobs:
         run: bash plugin/.github/start-db.sh postgres
       - name: Prepare log directory
         run: mkdir -p ci-logs
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           ini-values: max_input_vars=5000
           coverage: none
       - name: Cache Composer downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer
           key: composer-${{ runner.os }}-${{ github.sha }}
           restore-keys: composer-${{ runner.os }}-
       - name: Initialise moodle-plugin-ci
         run: |
-          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci 4.5.13
           echo $(cd ci/bin; pwd) >> $GITHUB_PATH
           echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
           sudo locale-gen en_AU.UTF-8
@@ -269,7 +276,7 @@ jobs:
         # The Jest tree runs on jsdom 29 (parse5 8.1.1, GHSA-wp8c-jm64-5g84), which needs Node
         # 20.19+ / 22.13+. Pinned here instead of relying on whatever the runner image ships.
         if: ${{ always() }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       - name: Jest (AMD unit tests)
@@ -292,7 +299,7 @@ jobs:
       - name: Collect error summary
         if: ${{ always() }}
         run: |
-          { echo "job: lint-js"; echo "status: ${{ job.status }}"; echo "ref: ${{ github.ref }}"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
+          { echo "job: lint-js"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
           cat ci-logs/summary.txt
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
       - name: Redact before upload
@@ -303,7 +310,7 @@ jobs:
         run: bash plugin/.github/redact-or-withhold.sh "ci-logs"
       - name: Upload error summary (ZIP)
         if: ${{ failure() && steps.redact3.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: error-summary-dev-lint-js
           path: ci-logs
@@ -314,8 +321,9 @@ jobs:
     name: "Quality (phpdoc / savepoints / validate)"
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
@@ -323,20 +331,20 @@ jobs:
         run: bash plugin/.github/start-db.sh postgres
       - name: Prepare log directory
         run: mkdir -p ci-logs
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           ini-values: max_input_vars=5000
           coverage: none
       - name: Cache Composer downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer
           key: composer-${{ runner.os }}-${{ github.sha }}
           restore-keys: composer-${{ runner.os }}-
       - name: Initialise moodle-plugin-ci
         run: |
-          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci 4.5.13
           echo $(cd ci/bin; pwd) >> $GITHUB_PATH
           echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
           sudo locale-gen en_AU.UTF-8
@@ -375,7 +383,7 @@ jobs:
       - name: Collect error summary
         if: ${{ always() }}
         run: |
-          { echo "job: quality"; echo "status: ${{ job.status }}"; echo "ref: ${{ github.ref }}"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
+          { echo "job: quality"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
           cat ci-logs/summary.txt
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
       - name: Redact before upload
@@ -386,7 +394,7 @@ jobs:
         run: bash plugin/.github/redact-or-withhold.sh "ci-logs"
       - name: Upload error summary (ZIP)
         if: ${{ always() && steps.redact4.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: error-summary-dev-quality
           path: ci-logs
@@ -408,8 +416,9 @@ jobs:
           - { moodle: MOODLE_500_STABLE, php: '8.3', database: mariadb }
           - { moodle: MOODLE_502_STABLE, php: '8.4', database: pgsql }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
@@ -417,20 +426,20 @@ jobs:
         run: bash plugin/.github/start-db.sh ${{ matrix.database == 'pgsql' && 'postgres' || 'mariadb' }}
       - name: Prepare log directory
         run: mkdir -p ci-logs
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
           ini-values: max_input_vars=5000
           coverage: none
       - name: Cache Composer downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer
           key: composer-${{ runner.os }}-${{ github.sha }}
           restore-keys: composer-${{ runner.os }}-
       - name: Initialise moodle-plugin-ci
         run: |
-          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci 4.5.13
           echo $(cd ci/bin; pwd) >> $GITHUB_PATH
           echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
           sudo locale-gen en_AU.UTF-8
@@ -486,7 +495,7 @@ jobs:
       - name: Collect error summary
         if: ${{ always() }}
         run: |
-          { echo "job: phpunit (${{ matrix.moodle }} / PHP ${{ matrix.php }} / ${{ matrix.database }})"; echo "status: ${{ job.status }}"; echo "ref: ${{ github.ref }}"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
+          { echo "job: phpunit (${{ matrix.moodle }} / PHP ${{ matrix.php }} / ${{ matrix.database }})"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
           cat ci-logs/summary.txt
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
       - name: Redact before upload
@@ -497,7 +506,7 @@ jobs:
         run: bash plugin/.github/redact-or-withhold.sh "ci-logs"
       - name: Upload error summary (ZIP)
         if: ${{ always() && steps.redact5.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: error-summary-dev-phpunit-${{ matrix.moodle }}-${{ matrix.php }}-${{ matrix.database }}
           path: ci-logs
@@ -509,8 +518,9 @@ jobs:
     runs-on: ubuntu-22.04
     needs: [lint-php]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: plugin
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
@@ -518,20 +528,20 @@ jobs:
         run: bash plugin/.github/start-db.sh mariadb
       - name: Prepare log directory
         run: mkdir -p ci-logs
-      - uses: shivammathur/setup-php@v2
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
           ini-values: max_input_vars=5000
           coverage: none
       - name: Cache Composer downloads
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/composer
           key: composer-${{ runner.os }}-${{ github.sha }}
           restore-keys: composer-${{ runner.os }}-
       - name: Initialise moodle-plugin-ci
         run: |
-          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci 4.5.13
           echo $(cd ci/bin; pwd) >> $GITHUB_PATH
           echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
           sudo locale-gen en_AU.UTF-8
@@ -598,7 +608,7 @@ jobs:
             mkdir -p ci-logs/behat_dump
             cp -a "$GITHUB_WORKSPACE/moodledata/behat_dump/." ci-logs/behat_dump/
           fi
-          { echo "job: behat"; echo "status: ${{ job.status }}"; echo "ref: ${{ github.ref }}"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
+          { echo "job: behat"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
           cat ci-logs/summary.txt
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
       - name: Redact before upload
@@ -609,7 +619,7 @@ jobs:
         run: bash plugin/.github/redact-or-withhold.sh "ci-logs"
       - name: Upload error summary (ZIP)
         if: ${{ always() && steps.redact6.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: error-summary-dev-behat
           path: ci-logs
@@ -621,10 +631,10 @@ jobs:
         if: ${{ failure() && steps.behat.outcome == 'failure' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash plugin/.github/redact-or-withhold.sh "${{ github.workspace }}/moodledata/behat_dump"
+        run: bash plugin/.github/redact-or-withhold.sh "$GITHUB_WORKSPACE/moodledata/behat_dump"
       - name: Upload Behat screenshots (ZIP)
         if: ${{ failure() && steps.behat.outcome == 'failure' && steps.redact7.outcome == 'success' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: behat-screenshots-dev
           path: ${{ github.workspace }}/moodledata/behat_dump
@@ -636,8 +646,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Check out plugin
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Files removed in earlier releases must not still be present
         run: |
           # Unpacking a plugin ZIP adds and overwrites files but never deletes any, so a file

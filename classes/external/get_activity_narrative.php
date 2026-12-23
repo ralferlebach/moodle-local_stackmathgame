@@ -66,9 +66,6 @@ class get_activity_narrative extends \core_external\external_api {
         [, , $config, $profile, $design, $activity] = api::validate_activity_access($cmid, $modname, $instanceid);
 
         $lines = narrative_resolver::resolve($design, $scene);
-        if (!is_array($lines)) {
-            $lines = [$lines];
-        }
 
         api::log_event(
             $profile,

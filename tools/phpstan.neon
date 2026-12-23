@@ -1,0 +1,67 @@
+# PHPStan over every productive PHP file (issue #32). Run it on the plugin inside a Moodle site:
+#   MOODLE_ROOT=/path/to/moodle phpstan analyse -c local/stackmathgame/tools/phpstan.neon
+# Level 5: types of arguments, return values and conditions. There is no baseline file: what is left
+# out is written here, one reason each. No merge gate (issue #32): the result is for reading.
+parameters:
+    level: 5
+    treatPhpDocTypesAsCertain: false
+    reportUnmatchedIgnoredErrors: true
+    bootstrapFiles:
+        - phpstan-bootstrap.php
+    paths:
+        - ../backup
+        - ../classes
+        - ../cli
+        - ../db
+        - ../flow.php
+        - ../lib.php
+        - ../quiz_settings.php
+        - ../settings.php
+        - ../studio.php
+    excludePaths:
+        # Test support, loaded by PHPUnit only.
+        - ../classes/tests/*
+    ignoreErrors:
+        # Page and CLI scripts get Moodle's globals from config.php, settings.php from its caller.
+        -
+            message: '#^Variable \$(CFG|DB|PAGE|OUTPUT|USER|ADMIN|hassiteconfig) might not be defined\.$#'
+            paths: [../cli/*, ../flow.php, ../quiz_settings.php, ../settings.php, ../studio.php]
+        # XMLDB declares these parameters as constants (XMLDB_INDEX_UNIQUE is true, not an int or a string).
+        -
+            message: '#^Parameter \#2 \$type of (class xmldb_index constructor|method xmldb_table::add_index\(\))#'
+            paths: [../db/upgrade.php, ../db/upgradelib.php]
+        # The bootstrap runs as CLI, so a constant that differs per request looks fixed.
+        -
+            identifier: booleanNot.alwaysTrue
+            paths: [../classes/external/*]
+        -
+            identifier: booleanOr.alwaysTrue
+            paths: [../classes/external/*]
+        -
+            identifier: booleanNot.alwaysFalse
+            path: ../classes/local/testing/race_barrier.php
+        -
+            identifier: booleanAnd.rightAlwaysFalse
+            path: ../classes/external/submit_answer.php
+        # moodle_transaction::rollback() always throws; core does not declare it.
+        -
+            message: '#^Variable \$record might not be defined\.$#'
+            path: ../classes/game/quiz_settings_service.php
+        # Question objects of a missing question type lack the property core declares.
+        -
+            message: '#questionbankentryid \(int\) on left side of \?\? is not nullable#'
+            paths: [../classes/external/submit_answer.php, ../db/upgradelib.php]
+        # plugin_renderer_base hands unknown methods to the core renderer by __call().
+        -
+            message: '#undefined method local_stackmathgame\\output\\renderer::tabtree#'
+            path: ../classes/output/renderer.php
+        # The closure takes $events and $part by reference; PHPStan does not follow the change.
+        -
+            identifier: booleanNot.alwaysTrue
+            path: ../classes/privacy/provider.php
+        -
+            identifier: deadCode.unreachable
+            path: ../classes/privacy/provider.php
+        -
+            identifier: closure.unusedUse
+            path: ../classes/privacy/provider.php

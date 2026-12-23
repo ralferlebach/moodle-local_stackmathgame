@@ -255,10 +255,13 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
         // on an earlier visit or before a reload. Only instruction scenes used to be covered, so a
         // solved scene revisited - or reloaded behind an older maths editor - had no way on at all.
         var type = cfg.scene && cfg.scene.type ? cfg.scene.type : '';
-        var solvedBefore = currentSlot > 0 && GameCore.isSlotSolved(gameState, currentSlot);
-        if ((type === 'instruction' || solvedBefore) && gameState.navigation) {
-            GameCore.applyNavigation(tutor.next, GameCore.navigationFrom({navigation: gameState.navigation}));
-        }
+        var showRecord = function() {
+            var solvedBefore = currentSlot > 0 && GameCore.isSlotSolved(gameState, currentSlot);
+            if ((type === 'instruction' || solvedBefore) && gameState.navigation) {
+                GameCore.applyNavigation(tutor.next, GameCore.navigationFrom({navigation: gameState.navigation}));
+            }
+        };
+        showRecord();
 
         // Thinking along while the student types. Bound on the document because the engine
         // replaces the question - and its input - after every check.
@@ -279,6 +282,13 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
         }
 
         return {
+            /**
+             * The profile or the way on arrived after the stage was built (issue #20, AK04).
+             *
+             * @returns {void}
+             */
+            onLate: showRecord,
+
             /**
              * React to a graded answer.
              *

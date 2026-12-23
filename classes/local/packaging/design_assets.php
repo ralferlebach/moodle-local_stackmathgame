@@ -405,4 +405,32 @@ class design_assets {
         $record = json_decode((string)($design->assetmanifestjson ?? '{}'), true) ?: [];
         return (array)($record['sprites'] ?? []);
     }
+
+    /**
+     * The design file a request asks for, when the current user may have it.
+     *
+     * Not for guests, only from the design area of the site, and only of a design games can use: one
+     * that is switched off is shown to the people who work in the Studio alone.
+     *
+     * @param \context $context The context of the request.
+     * @param string $filearea The file area.
+     * @param string[] $args Item id, then the file path and name.
+     * @return \stored_file|null The file, null when it is not served.
+     */
+    public static function served_file(\context $context, string $filearea, array $args): ?\stored_file {
+        if ($filearea !== self::FILEAREA || $context->contextlevel !== CONTEXT_SYSTEM || !isloggedin() || isguestuser()) {
+            return null;
+        }
+        $itemid = (int)array_shift($args);
+        if (
+            !\local_stackmathgame\game\theme_manager::get_theme($itemid)
+            && !has_capability('local/stackmathgame:viewstudio', $context)
+        ) {
+            return null;
+        }
+        $filename = (string)array_pop($args);
+        $filepath = $args ? '/' . implode('/', $args) . '/' : '/';
+        $file = get_file_storage()->get_file($context->id, 'local_stackmathgame', $filearea, $itemid, $filepath, $filename);
+        return $file && !$file->is_directory() ? $file : null;
+    }
 }

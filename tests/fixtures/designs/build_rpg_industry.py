@@ -74,6 +74,23 @@ def world(name, sky, ground):
             % (w, h, w, h, w, horizon, sky, ''.join(shapes), horizon, w, h - horizon, ground, name))
 
 
+def join(left, right):
+    """The section between two worlds: its left edge continues the one, its right edge the other."""
+    w, h, horizon = 724, 724, 500
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d"><defs>'
+            '<linearGradient id="s"><stop offset="0.02" stop-color="%s"/><stop offset="0.98" stop-color="%s"/></linearGradient>'
+            '<linearGradient id="g"><stop offset="0.02" stop-color="%s"/><stop offset="0.98" stop-color="%s"/></linearGradient></defs>'
+            '<rect width="%d" height="%d" fill="url(#s)"/><rect y="%d" width="%d" height="%d" fill="url(#g)"/>'
+            '<text x="40" y="60" font-size="40" font-family="sans-serif" fill="#222">%s - %s (placeholder)</text></svg>'
+            % (w, h, w, h, left[1], right[1], left[2], right[2], w, horizon, horizon, w, h - horizon, left[0], right[0]))
+
+
+def tool_body(f):
+    """The thrown tool, turning."""
+    return ('<g transform="rotate(%d 32 32)"><rect x="28" y="14" width="8" height="36" rx="3" fill="#8a5a2b"/>'
+            '<rect x="18" y="12" width="28" height="12" rx="3" fill="#59636e"/></g>' % (f * 90))
+
+
 def gear(color):
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="128" viewBox="0 0 96 128">'
             '<path d="M30 14 h36 v10 h-36z" fill="%s" stroke="#222" stroke-width="2"/>'
@@ -107,13 +124,23 @@ def main():
         slots[key] = path
         hero[state] = {'asset': key, 'frames': 4, 'fps': 10, 'frameWidth': 96, 'frameHeight': 128,
                        'anchorY': 1.0, 'facing': 'right', 'loop': state in ('idle', 'run')}
+    slots['hero_tool'] = 'assets/hero_tool.svg'
+    open(os.path.join(OUT, slots['hero_tool']), 'w').write(strip(tool_body, 64, 64, 4))
+    projectile = {'asset': 'hero_tool', 'frames': 4, 'fps': 10, 'frameWidth': 64, 'frameHeight': 64,
+                  'anchorY': 1.0, 'facing': 'right', 'loop': True}
     worlds = []
-    for name, sky, ground in WORLDS:
+    lines = {'horizon': round(500 / 724, 4), 'ground': round(620 / 724, 4)}
+    for i, (name, sky, ground) in enumerate(WORLDS):
         key = 'world_%s' % name
         path = 'assets/%s.svg' % key
         open(os.path.join(OUT, path), 'w').write(world(name, sky, ground))
         slots[key] = path
-        worlds.append({'id': name, 'asset': key, 'tileWidth': 2172, 'tileHeight': 724})
+        worlds.append({'id': name, 'asset': key, 'tileWidth': 2172, 'tileHeight': 724, **lines})
+        # The way into this world, from the one before; the first one follows the last.
+        enter = 'enter_%s' % name
+        slots[enter] = 'assets/%s.svg' % enter
+        open(os.path.join(OUT, slots[enter]), 'w').write(join(WORLDS[i - 1], (name, sky, ground)))
+        worlds[-1]['enter'] = {'asset': enter, 'tileWidth': 724, 'tileHeight': 724, **lines}
     stages = []
     for sid, minsolved, color in STAGES:
         key = 'gear_%s' % sid
@@ -126,7 +153,7 @@ def main():
         'mode': 'rpg', 'version': 2,
         'encounters': {'machines': machines, 'order': list(MACHINES)},
         'companions': {'limit': 5},
-        'hero': {'sequences': hero},
+        'hero': {'sequences': hero, 'projectile': projectile},
         'stages': stages,
         'worlds': worlds,
     }
@@ -139,9 +166,30 @@ def main():
         'assetslots': slots, 'narrativefile': 'narrative.json', 'uifile': 'ui.json', 'mechanicsfile': 'mechanics.json',
     }
     narrative = {
-        'world_enter': ['Wilde Maschinen versperren den Weg. Löse die Aufgaben, um sie zu zähmen.'],
-        'victory': ['Gezähmt! Die Maschine schließt sich dir an.'],
-        'defeat': ['Noch nicht – versuche es noch einmal.'],
+        "world_enter": {
+            "de": [
+                "Wilde Maschinen versperren den Weg. Löse die Aufgaben, um sie zu zähmen."
+            ],
+            "en": [
+                "Wild machines block the way. Solve the tasks to tame them."
+            ]
+        },
+        "victory": {
+            "de": [
+                "Gezähmt! Die Maschine schließt sich dir an."
+            ],
+            "en": [
+                "Tamed! The machine joins you."
+            ]
+        },
+        "defeat": {
+            "de": [
+                "Noch nicht – versuche es noch einmal."
+            ],
+            "en": [
+                "Not yet – try again."
+            ]
+        }
     }
     for name, data in (('manifest.json', manifest), ('mechanics.json', mechanics), ('narrative.json', narrative),
                        ('ui.json', {'layout': 'rpg', 'theme': 'industry'})):

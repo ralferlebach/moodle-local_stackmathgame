@@ -115,8 +115,10 @@ function local_stackmathgame_extend_settings_navigation(
  * Serve the artwork of designs uploaded through the Game Design Studio.
  *
  * Only the design asset area is served, only in the system context, and only to someone logged
- * in: the artwork is used on quiz attempt pages, which require a login anyway, and a design may
- * carry artwork licensed for use on this site but not for publication beyond it.
+ * in with an account of their own: the artwork is used on quiz attempt pages, which guests cannot
+ * open, and a design may carry artwork licensed for use on this site but not for publication beyond
+ * it. A design is a site-wide thing, so there is no course to check - but one that is switched off is
+ * in no game, and its files go to the people who work in the Studio only.
  *
  * @param stdClass $course The course (unused; the area lives in the system context).
  * @param stdClass|null $cm The course module (unused).
@@ -128,29 +130,18 @@ function local_stackmathgame_extend_settings_navigation(
  * @return bool False when the file is not served.
  */
 function local_stackmathgame_pluginfile($course, $cm, $context, $filearea, $args, $forcedownload, array $options = []) {
-    $served = $filearea === \local_stackmathgame\local\packaging\design_assets::FILEAREA;
-    if (!$served || $context->contextlevel !== CONTEXT_SYSTEM) {
+    if ($context->contextlevel !== CONTEXT_SYSTEM) {
         return false;
     }
     require_login(null, false);
-
-    $itemid = (int)array_shift($args);
-    $filename = array_pop($args);
-    $filepath = $args ? '/' . implode('/', $args) . '/' : '/';
-
-    $file = get_file_storage()->get_file(
-        $context->id,
-        'local_stackmathgame',
-        $filearea,
-        $itemid,
-        $filepath,
-        $filename
-    );
-    if (!$file || $file->is_directory()) {
+    $file = \local_stackmathgame\local\packaging\design_assets::served_file($context, (string)$filearea, $args);
+    if (!$file) {
         return false;
     }
     // Artwork changes only by re-import, which replaces the file; a long cache lifetime is safe.
     send_stored_file($file, DAYSECS, 0, $forcedownload, $options);
+    // Reached only with the option "dontdie".
+    return true;
 }
 
 /**

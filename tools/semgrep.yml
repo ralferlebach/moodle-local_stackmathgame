@@ -1,0 +1,186 @@
+# Source-to-sink rules for this plugin (issue #32): what a request, a stored design or a web service
+# parameter brings in must not reach SQL, HTML, a file path, a redirect or a deserialiser unfiltered.
+# tools/static_scan.sh first proves on deliberate violations that every rule still finds its own, so
+# that "no findings" means something. No merge gate.
+rules:
+  - id: smg-sql-injection
+    languages: [php]
+    severity: ERROR
+    message: Untrusted value inside SQL text; pass it as a parameter.
+    mode: taint
+    pattern-sources:
+      - pattern: optional_param(...)
+      - pattern: required_param(...)
+      - pattern: optional_param_array(...)
+      - pattern: required_param_array(...)
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: $_SERVER
+      - patterns:
+          - pattern-inside: |
+              public static function execute(..., $PARAM, ...) { ... }
+          - focus-metavariable: $PARAM
+    pattern-sanitizers:
+      - pattern: (int)$X
+      - pattern: (float)$X
+      - pattern: (bool)$X
+      - pattern: intval(...)
+      - pattern: count(...)
+      - pattern: optional_param($N, $D, PARAM_INT)
+      - pattern: required_param($N, PARAM_INT)
+      - pattern: optional_param($N, $D, PARAM_BOOL)
+      - pattern: optional_param($N, $D, PARAM_ALPHA)
+      - pattern: required_param($N, PARAM_ALPHA)
+      - pattern: optional_param_array($N, $D, PARAM_INT)
+      - pattern: clean_param($X, PARAM_INT)
+      - pattern: clean_param($X, PARAM_COMPONENT)
+      - pattern: clean_param($X, PARAM_ALPHANUMEXT)
+      - pattern: self::validate_parameters(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $DB->$METHOD($SQL, ...)
+              - pattern: $DB->$METHOD($SQL)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get_\w+_sql|count_records_sql|record_exists_sql|execute|change_database_structure)$
+          - focus-metavariable: $SQL
+      - patterns:
+          - pattern: $DB->$METHOD($TABLE, $WHERE, ...)
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(\w+_select)$
+          - focus-metavariable: $WHERE
+  - id: smg-xss
+    languages: [php]
+    severity: ERROR
+    message: Untrusted value written as HTML; use s(), format_string(), format_text() or a renderer.
+    mode: taint
+    pattern-sources:
+      - pattern: optional_param(...)
+      - pattern: required_param(...)
+      - pattern: optional_param_array(...)
+      - pattern: required_param_array(...)
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: $_SERVER
+      - patterns:
+          - pattern-inside: |
+              public static function execute(..., $PARAM, ...) { ... }
+          - focus-metavariable: $PARAM
+    pattern-sanitizers:
+      - pattern: (int)$X
+      - pattern: (float)$X
+      - pattern: (bool)$X
+      - pattern: s(...)
+      - pattern: p(...)
+      - pattern: format_string(...)
+      - pattern: format_text(...)
+      - pattern: json_encode(...)
+      - pattern: new moodle_url(...)
+      - pattern: new \moodle_url(...)
+      - pattern: get_string($A, $B)
+      - pattern: \local_stackmathgame\studio\design_exporter::build_zip(...)
+      - pattern: \local_stackmathgame\studio\theme_manager_studio::$F(...)
+      - pattern: optional_param($N, $D, PARAM_INT)
+      - pattern: required_param($N, PARAM_INT)
+      - pattern: optional_param($N, $D, PARAM_ALPHA)
+    pattern-sinks:
+      - pattern: echo $X;
+      - pattern: print($X)
+      - patterns:
+          - pattern: html_writer::$F($A, $CONTENT, ...)
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(tag|div|span|link)$
+          - focus-metavariable: $CONTENT
+  - id: smg-file-access
+    languages: [php]
+    severity: ERROR
+    message: Untrusted value as a file path or in an include.
+    mode: taint
+    pattern-sources:
+      - pattern: optional_param(...)
+      - pattern: required_param(...)
+      - pattern: optional_param_array(...)
+      - pattern: required_param_array(...)
+      - pattern: $_GET
+      - pattern: $_POST
+      - pattern: $_REQUEST
+      - pattern: $_COOKIE
+      - pattern: $_SERVER
+      - patterns:
+          - pattern-inside: |
+              public static function execute(..., $PARAM, ...) { ... }
+          - focus-metavariable: $PARAM
+    pattern-sanitizers:
+      - pattern: (int)$X
+      - pattern: (float)$X
+      - pattern: (bool)$X
+      - pattern: intval(...)
+      - pattern: count(...)
+      - pattern: optional_param($N, $D, PARAM_INT)
+      - pattern: required_param($N, PARAM_INT)
+      - pattern: optional_param($N, $D, PARAM_BOOL)
+      - pattern: optional_param($N, $D, PARAM_ALPHA)
+      - pattern: required_param($N, PARAM_ALPHA)
+      - pattern: optional_param_array($N, $D, PARAM_INT)
+      - pattern: clean_param($X, PARAM_INT)
+      - pattern: clean_param($X, PARAM_COMPONENT)
+      - pattern: clean_param($X, PARAM_ALPHANUMEXT)
+      - pattern: self::validate_parameters(...)
+    pattern-sinks:
+      - pattern: include($X)
+      - pattern: include_once($X)
+      - pattern: require($X)
+      - pattern: require_once($X)
+      - pattern: file_get_contents($X, ...)
+      - pattern: file_put_contents($X, ...)
+      - pattern: fopen($X, ...)
+      - pattern: unlink($X)
+      - pattern: readfile($X)
+  - id: smg-dangerous-call
+    languages: [php]
+    severity: ERROR
+    message: Runs code or a program, or rebuilds objects from data; the plugin needs none of it.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: shell_exec(...)
+      - pattern: system(...)
+      - pattern: passthru(...)
+      - pattern: proc_open(...)
+      - pattern: popen(...)
+      - pattern: unserialize(...)
+      - pattern: create_function(...)
+      - pattern: extract(...)
+  - id: smg-external-request
+    languages: [php]
+    severity: ERROR
+    message: The plugin contacts no other server (docs/DEPENDENCIES.md).
+    pattern-either:
+      - pattern: new curl(...)
+      - pattern: new \curl(...)
+      - pattern: curl_init(...)
+      - pattern: download_file_content(...)
+      - pattern: fsockopen(...)
+  - id: smg-dom-xss
+    languages: [javascript]
+    severity: ERROR
+    message: HTML from a variable; use textContent, or Templates for markup the server rendered.
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $V
+          - pattern: $EL.outerHTML = $V
+          - pattern: $EL.insertAdjacentHTML($P, $V)
+          - pattern: document.write($V)
+          - pattern: new Function(...)
+          - pattern: eval(...)
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.innerHTML = GameCore.escapeHtml(...)
+      - pattern-not: $EL.innerHTML = ["...", ...].join("")
+      - pattern-not: $EL.insertAdjacentHTML($P, "...")

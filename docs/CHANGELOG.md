@@ -1,5 +1,75 @@
 # Changelog
 
+## 2026122300
+
+Re-audit of 23 December 2026 on `5d103dad` (open: #5, #9, #18, #20, #21, #22, #24, #30, new #31, #32, #33).
+
+### Before upgrading
+- `version.php` now names the oldest **tested** versions of the required plugins: qtype_stack 2026111800,
+  qbehaviour_stackmathgame 2026090229, filter_shortcodes 2026102000. Moodle asks for an update of an
+  older one first. `docs/OPERATION.md` describes installing, upgrading, backing up and going back.
+
+### Scene attribution only from the request that wrote the entry (#22, #9, #21, #24)
+- The only log record near an old entry's time was taken as proof, even when its attempt was gone or it
+  belonged to another question's later request, right or wrong. Now the record's own attempt has to exist
+  and show a graded step of that question between the start of the request and the entry's time, with the
+  mark the entry claims. Everything else is kept apart with its reason (`noattempt`, `notthisrequest`,
+  `nosolve`, `nograde`, `conflict`, `ambiguous`, ...), including ledger, companion number and the question
+  assumed before.
+- Profiles the 2026122200 task has already decided are checked again, once (upgrade step 2026122300).
+  Points, items and order are not touched.
+- The log is read once per profile and quiz, not once per entry.
+
+### An owed reward pays the quantity earned (#24)
+- The plan written with the solve now holds the quantity as well, and the grant at the answer, the noted
+  retry and the fallback pay it, whatever the configuration says by then; for `block_stash` and the local
+  inventory. Another item is still refused as `itemchanged`, a deleted one as `foreignitem`.
+
+### The stage from the first paint (#20, #5)
+- A small script printed with the page holds the game's frame before Moodle's JavaScript arrives. The
+  native question no longer flashes up when the engine needs more than eight seconds; it is shown once and
+  for good when the engine cannot be loaded or has not arrived after 30 seconds.
+- Slow optional requests (profile, narrative, way on) no longer hold the stage back: it stands after at most
+  1.5 seconds without them and takes them when they arrive (`onLate()` in all three modes). The engine
+  had also been waiting for its own requests as "scripts of the page".
+
+### RPG encounters: movement, worlds, stages (#30)
+- Taming plays windup, throw with one separately drawn tool (`hero.projectile`), the machine's reaction,
+  recovery and celebration; a wrong answer the machine's own move. One-shots end on their last frame
+  instead of an empty one. The state never waits for the picture; a new answer or leaving the page ends
+  everything that is still playing; reduced motion shows the end state at once.
+- Worlds are walked through: each scene of a level stands further along, a section (`enter`) leads from one
+  world into the next, going back scrolls back. Heights, horizon and ground line of the pieces have to agree.
+- The hero wears the gear of the stage reached (it was loaded but never drawn); a stage may bring its own
+  movements, with a fallback. `anchorY` is used. A machine says in words and with a mark whether it is tamed.
+- `cli/check_design.php` and `encounter_assets`: strip sizes, alpha channel, cut-off frames, ground line,
+  seams. The placeholder design has tool and joining sections.
+
+### Security and entry points (#5, #18, #31)
+- Artwork is not served to guests, and that of a design switched off only to people with access to the Studio.
+- The leaderboard shortcode's rule "not on the site home" compared a number with a string and never applied.
+- The activity's context is validated by one direct call (a misspelt class name guarded it before).
+- `docs/ENTRYPOINTS.md` lists every way in with its guard and test; each web service is tested with a
+  guest, an outsider and a hidden activity.
+- CI: read-only token, actions pinned to a commit, no credentials left in the checkout, a fixed
+  moodle-plugin-ci; Dependabot; `SECURITY.md`, `CONTRIBUTING.md`, `docs/DEPENDENCIES.md`, SBOM.
+- The filter for running test output judges whole objects instead of lines: names and values on separate
+  lines, broken headers and cut values are caught, unfinished ones withheld. It also knows the job token.
+- A Games run on a branch outside the matrix starts the PostgreSQL version that branch requires (5.3: 17).
+- The Collaboration seed lets STACK compute its questions before the browser starts: the first test paid
+  up to 44 of its 60 seconds for that and failed as "game shell missing".
+- Load workflows: numbers checked, token masked first and passed in a private file. The "external" mode is
+  gone - it never worked, and aiming load at a typed-in address has no place in a public repository.
+
+### Quality (#32) and release (#33)
+- Coverage counts every productive PHP file; the gate knows which files a report must have and refuses
+  incomplete, empty or outdated ones. Statements are called statements. The floor of 50 % is unchanged.
+  JavaScript coverage of all sources (`npm run coverage`), PHPStan level 5, source-to-sink rules and
+  targeted mutants: `docs/QUALITY.md`, weekly reports in `quality-deep.yml`.
+- `tools/build_release.sh` builds the installable package with manifest and checksum and refuses an unfit
+  one; Main CI installs exactly that package. The package now contains the changelog and the documents a
+  site needs. The support statement names the tested versions: Moodle 4.5, 5.0, 5.2.
+
 ## 2026122200
 
 Re-audit of 22 December 2026 on `27390e52` (open: #5, #9, #18, #20, #21, #22, #24, #30).

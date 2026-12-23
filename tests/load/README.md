@@ -30,12 +30,14 @@ Keeps `VUS` users active for `DURATION`, reproducing the whole attempt-page boot
 iteration: `get_quiz_config`, `get_profile_state`, `get_narrative` and `prefetch_next_node`.
 
 The bootstrap is reproduced as a whole rather than one endpoint at a time on purpose:
-`game_engine.js` fires all four inside a single `Promise.all`, so measuring them separately
+`game_engine.js` fires all four at once, so measuring them separately
 would report a latency the player never experiences.
 
 ```bash
-k6 run -e BASE_URL="$BASE_URL" -e QUIZID="$QUIZID" -e TOKEN="$TOKEN" \
-  -e VUS=25 -e DURATION=90s tests/load/stackmathgame-read-endpoints.js
+# The seed file was sourced above, so the values are in the environment and k6 reads them there -
+# not on the command line, where a process list would show the token.
+export BASE_URL QUIZID TOKEN VUS=25 DURATION=90s
+k6 run tests/load/stackmathgame-read-endpoints.js
 
 make jmeter                    # JMeter twin, parameters from .load-env
 ```
@@ -231,3 +233,23 @@ Through the web server, as a browser: logs a teacher in, reads the session key f
 the changing flow actions as GET *with* that key (must be refused as POST-only), opens the read
 paths, and compares a fingerprint of every game table before and after; a POST of the same change
 is the positive control. The password comes from `SMG_GUARD_PASS`, never from the command line.
+
+## seed_mixed.php + stackmathgame-mixed.js — one class, reading and writing
+
+The combined measurement: 25 players at once, each with an own attempt in a 30-scene quiz, 400 solved
+scenes elsewhere in the campaign and 5000 log rows. Eight of ten requests read, two answer and are marked
+by STACK. Reports median, p95, p99 and the failure rate.
+
+```bash
+(umask 077; php tests/load/seed_mixed.php > /tmp/mixed.json)      # holds tokens
+k6 run -e SEED=/tmp/mixed.json -e SCENES=4 -e THINK=5 tests/load/stackmathgame-mixed.js
+```
+
+What is wanted for the intended use - a seminar group of 25 to 30 playing at the same time: reading
+requests p95 below 2 s, answers (STACK marks four inputs) p95 below 8 s, fewer than 1 % failures. The
+figures of a development machine with two cores and PHP's built-in server say something about the plugin's
+own cost, not about a production server.
+
+## measure_attribution.php — the repair of old profiles
+
+Time, reads and memory of the scene attribution for profiles with up to 300 entries and 200 000 log rows.

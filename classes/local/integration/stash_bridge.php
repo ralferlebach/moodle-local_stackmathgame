@@ -201,6 +201,9 @@ final class stash_bridge {
      * @param bool $retry True for a retry (the task). A retry bound to neither a note nor a solve -
      *     a task queued before debts had an identity - pays only a note without identity of that
      *     same era; anything else it could pay would be a debt it was never queued for.
+     * @param string $solveid The first solve that created the debt; '' for a solve from before solve
+     *     identities. What is paid is the reward that solve planned - kind, item and quantity - read
+     *     from its own scene entry under the profile lock (bound_plan()).
      * @return array|null The grant (stash, itemkey, stashitemid) or a refusal (refused, ...), or null
      *     when the scene's grant was already decided.
      */
@@ -354,6 +357,12 @@ final class stash_bridge {
         }
 
         $plan = self::plan_grant($current, $quizid, $sceneslot, $slotdata);
+        $bound = $expected['solveid'] !== '' && isset($scene) ? self::bound_plan($scene) : null;
+        if ($bound !== null && $bound['kind'] === 'refused') {
+            // Refused already when it was earned (an item of another course, say): corrected later, the
+            // configuration counts for later solves, not for this one.
+            $plan = ['kind' => 'refused', 'refused' => $bound['refused'], 'stashitemid' => $bound['stashitemid']];
+        }
         $changed = ($expected['stashitemid'] && ($plan['stashitemid'] ?? 0) !== $expected['stashitemid'])
             || ($expected['itemkey'] !== '' && ($plan['itemkey'] ?? '') !== $expected['itemkey']);
         if ($changed) {
@@ -362,6 +371,9 @@ final class stash_bridge {
             // goes into the ledger so the grant is decided for good.
             $plan = ['kind' => 'refused', 'refused' => 'itemchanged',
                 'stashitemid' => (int)($expected['stashitemid'] ?: ($plan['stashitemid'] ?? 0))];
+        } else if ($bound !== null && $plan['kind'] !== 'refused') {
+            // The quantity earned, whatever the reward is configured to be worth by now.
+            $plan['quantity'] = $bound['quantity'];
         }
         return [
             'final' => false,
@@ -424,7 +436,7 @@ final class stash_bridge {
                 self::award_user_item_direct((int)$current->userid, $plan['stashitemid'], $plan['quantity']);
                 $result = ['stash' => true, 'itemkey' => $plan['itemkey'], 'stashitemid' => $plan['stashitemid']];
             } else if ($plan['kind'] === 'local') {
-                self::write_local_inventory($current, $plan['itemkey']);
+                self::write_local_inventory($current, $plan['itemkey'], (int)$plan['quantity']);
                 $result = ['stash' => false, 'itemkey' => $plan['itemkey']];
             } else {
                 $result = ['stash' => false, 'refused' => $plan['refused'], 'stashitemid' => (int)$plan['stashitemid']];
@@ -433,7 +445,7 @@ final class stash_bridge {
                 (self::$faultbeforeledger)();
             }
             $entry = empty($result['refused'])
-                ? ['itemkey' => $result['itemkey'], 'time' => time()]
+                ? ['itemkey' => $result['itemkey'], 'quantity' => (int)$plan['quantity'], 'time' => time()]
                 : ['refused' => $result['refused'], 'stashitemid' => (int)$result['stashitemid'], 'time' => time()];
             // The entry as read under the profile lock: nobody can have written it since.
             $stored = $ps::node_slots($decision['progress'], $cmid)[$storagekey] ?? [];
@@ -458,7 +470,7 @@ final class stash_bridge {
      * @param int $quizid The quiz ID.
      * @param int $slot The scene's slot in the quiz as it is now.
      * @param array $slotdata Slot state data.
-     * @return array kind "stash" (stashitemid, quantity, itemkey), "local" (itemkey) or "refused"
+     * @return array kind "stash" (stashitemid, quantity, itemkey), "local" (itemkey, quantity) or "refused"
      *     (refused, stashitemid).
      */
     private static function plan_grant(\stdClass $profile, int $quizid, int $slot, array $slotdata): array {
@@ -471,27 +483,59 @@ final class stash_bridge {
                 return ['kind' => 'stash'] + $mapping;
             }
         }
-        return ['kind' => 'local', 'itemkey' => self::local_item_key($quizid, $slot, $slotdata), 'stashitemid' => 0];
+        return ['kind' => 'local', 'itemkey' => self::local_item_key($quizid, $slot, $slotdata), 'stashitemid' => 0,
+            'quantity' => 1];
     }
 
     /**
      * The reward a first solve of a scene is owed, planned at that solve (issue #24, re-audit 22.12.2026).
      *
-     * Called by submit_answer under the profile's lock, together with the solve: the item planned
-     * then is written with the solve ("rewardplan") and is what any later grant of this debt pays -
-     * or refuses as "itemchanged", when the reward was changed before it could be paid.
+     * Called by submit_answer under the profile's lock, together with the solve: the reward planned
+     * then - kind, item and quantity - is written with the solve ("rewardplan") and is the contract
+     * of this debt, for the grant at the answer and for every later one (re-audit 23.12.2026):
+     *
+     * - quantity changed since: the quantity planned at the solve is paid;
+     * - another item, another kind of reward or none since: refused as "itemchanged", for good;
+     * - the item deleted, or moved out of the course's stash, since: refused as "foreignitem";
+     * - refused already when it was earned: stays refused, also when the configuration is corrected.
+     *
+     * A solve of 2026122200 recorded no quantity; what it was is not known, and the configured one is
+     * paid as before.
      *
      * @param \stdClass $profile The game profile.
      * @param int $quizid The quiz.
      * @param int $sceneslot The scene's current slot.
      * @param array $slotdata Slot state data (config may name a local inventory key).
-     * @return array stashitemid (0 for the local inventory) and itemkey ('' for block_stash).
+     * @return array kind, stashitemid (0 for the local inventory), itemkey ('' for block_stash),
+     *     quantity and, for a refusal, its reason.
      */
     public static function planned_reward(\stdClass $profile, int $quizid, int $sceneslot, array $slotdata): array {
         $plan = self::plan_grant($profile, $quizid, $sceneslot, $slotdata);
         return [
+            'kind' => $plan['kind'],
             'stashitemid' => (int)($plan['stashitemid'] ?? 0),
             'itemkey' => $plan['kind'] === 'local' ? (string)$plan['itemkey'] : '',
+            'quantity' => (int)($plan['quantity'] ?? 0),
+            'refused' => $plan['kind'] === 'refused' ? (string)$plan['refused'] : null,
+        ];
+    }
+
+    /**
+     * The reward contract a scene's first solve recorded, or null when it recorded none in full.
+     *
+     * @param array $scene The scene's entry.
+     * @return array|null kind, stashitemid, quantity, refused.
+     */
+    private static function bound_plan(array $scene): ?array {
+        $plan = $scene['rewardplan'] ?? null;
+        if (!is_array($plan) || !isset($plan['kind'])) {
+            return null;
+        }
+        return [
+            'kind' => (string)$plan['kind'],
+            'stashitemid' => (int)($plan['stashitemid'] ?? 0),
+            'quantity' => (int)($plan['quantity'] ?? 0),
+            'refused' => (string)($plan['refused'] ?? ''),
         ];
     }
 
@@ -1051,8 +1095,9 @@ final class stash_bridge {
      *
      * @param \stdClass $profile The game profile.
      * @param string $itemkey The item key.
+     * @param int $quantity How many.
      */
-    private static function write_local_inventory(\stdClass $profile, string $itemkey): void {
+    private static function write_local_inventory(\stdClass $profile, string $itemkey, int $quantity): void {
         global $DB;
 
         $record = $DB->get_record(
@@ -1061,14 +1106,14 @@ final class stash_bridge {
         );
         $now = time();
         if ($record) {
-            $record->quantity = (int)$record->quantity + 1;
+            $record->quantity = (int)$record->quantity + $quantity;
             $record->timemodified = $now;
             $DB->update_record('local_stackmathgame_inventory', $record);
         } else {
             $DB->insert_record('local_stackmathgame_inventory', (object)[
                 'profileid' => (int)$profile->id,
                 'itemkey' => $itemkey,
-                'quantity' => 1,
+                'quantity' => $quantity,
                 'statejson' => json_encode(['source' => 'stackmathgame'], JSON_UNESCAPED_UNICODE),
                 'timecreated' => $now,
                 'timemodified' => $now,

@@ -35,6 +35,7 @@ use local_stackmathgame\game\theme_manager;
  * @package    local_stackmathgame
  * @covers     \local_stackmathgame\game\quiz_settings_service
  * @covers     \local_stackmathgame\external\search_labels
+ * @covers     ::local_stackmathgame_upgrade_withdraw_teacher_managelabels
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */

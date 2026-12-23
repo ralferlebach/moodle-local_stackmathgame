@@ -18,7 +18,7 @@ namespace local_stackmathgame\task;
 
 /**
  * Decide each scene's question from the player's attempts, then number old tamed encounters
- * (issues #22, #30; upgrade 2026122200).
+ * (issues #22, #30; upgrade 2026122300).
  *
  * Not done inside the upgrade itself: the decision loads the attempts through the question
  * engine, and during an upgrade Moodle runs with all caches disabled, where loading more than a
@@ -55,7 +55,7 @@ class attribute_scenes extends \core\task\adhoc_task {
     public function execute() {
         global $CFG;
         require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
-        $version = (int)($this->get_custom_data()->version ?? 2026122200);
+        $version = (int)($this->get_custom_data()->version ?? 2026122300);
         $report = local_stackmathgame_upgrade_attribute_scene_qbe($version);
         mtrace(sprintf(
             'local_stackmathgame: scene identity from submission records - %d attributed, %d confirmed, %d corrected, '

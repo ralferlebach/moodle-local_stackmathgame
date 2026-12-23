@@ -1,0 +1,25 @@
+# Updates arrive as pull requests against develop and are merged by hand (issue #31). Actions are
+# pinned to a commit; Dependabot moves the pin and the version comment behind it together.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule: {interval: weekly}
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: npm
+    directory: /tests/jest
+    target-branch: develop
+    schedule: {interval: weekly}
+    groups:
+      jest:
+        patterns: ['*']
+  - package-ecosystem: npm
+    directory: /tests/playwright
+    target-branch: develop
+    schedule: {interval: weekly}
+    groups:
+      playwright:
+        patterns: ['*']

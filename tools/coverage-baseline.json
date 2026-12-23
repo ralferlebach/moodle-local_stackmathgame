@@ -1,0 +1,42 @@
+{
+    "gesamt": {
+        "statements": 8214,
+        "covered": 5461,
+        "percent": 66.48
+    },
+    "Backup und Restore": {
+        "statements": 175,
+        "covered": 133,
+        "percent": 76
+    },
+    "Uebrige Klassen": {
+        "statements": 2074,
+        "covered": 1137,
+        "percent": 54.82
+    },
+    "Webservices (Zugriff, Schreibpfade)": {
+        "statements": 1206,
+        "covered": 918,
+        "percent": 76.12
+    },
+    "Fortschritt, Belohnung, Navigation": {
+        "statements": 2667,
+        "covered": 2339,
+        "percent": 87.7
+    },
+    "Datenschutz, Tasks, Lebenszyklus": {
+        "statements": 436,
+        "covered": 376,
+        "percent": 86.24
+    },
+    "Einstiegsseiten, lib.php, CLI": {
+        "statements": 543,
+        "covered": 2,
+        "percent": 0.37
+    },
+    "Datenbankdefinition und Upgrade": {
+        "statements": 1113,
+        "covered": 556,
+        "percent": 49.96
+    }
+}

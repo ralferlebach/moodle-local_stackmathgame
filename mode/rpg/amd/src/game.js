@@ -253,15 +253,31 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
         var css = [
             // Declarative sprite strips (issue #30): one image holds every frame side by side and
             // the stepped animation walks across it; reduced motion keeps the first frame.
-            '@keyframes smg-sprite-strip{from{background-position-x:0%}to{background-position-x:100%}}',
-            '.smg-rpg-machine,.smg-rpg-companion{background-repeat:no-repeat;}',
+            // A one-shot ends on its last frame and stays there; a loop runs over the strip's end.
+            '@keyframes smg-rpg-play-once{to{transform:translateX(var(--smg-last,0));}}',
+            // The gear of the hero's stage, over the figure and moving with it.
+            '.smg-rpg-gear{position:absolute;inset:0;background:center/100% 100% no-repeat;pointer-events:none;}',
+            // The thrown tool: one element, gone when it has arrived.
+            '.smg-rpg-projectile{bottom:34%;height:9%;left:16%;z-index:4;pointer-events:none;}',
+            '@keyframes smg-rpg-fly{50%{bottom:46%;}to{left:78%;bottom:34%;}}',
+            // The world: a strip of sections the stage walks along, always wider than the stage.
+            '.smg-rpg-world{position:absolute;inset:0;overflow:hidden;z-index:0;pointer-events:none;}',
+            '.smg-rpg-world-track{position:absolute;top:0;left:0;height:100%;display:flex;',
+            'transform:translateX(var(--smg-to));}',
+            '.smg-rpg-world-track>div{flex:0 0 auto;height:100%;background-position:0 0;}',
+            '@keyframes smg-rpg-walk{from{transform:translateX(var(--smg-from));}}',
+            '.is-walking .smg-rpg-world-track{animation:smg-rpg-walk .9s ease-out;}',
+            '@keyframes smg-rpg-follow{from{transform:translateX(var(--smg-behind));}}',
+            '.is-walking .smg-rpg-companions{animation:smg-rpg-follow .9s ease-out;}',
             // Behind the hero, side by side in the left half of the stage, before the middle where
             // the hero stands after a solve. fitCompanion() sizes them so the limit always fits.
             '.smg-rpg-companions{position:absolute;left:1%;bottom:20%;display:flex;gap:.5%;align-items:flex-end;',
             'width:50%;height:16%;z-index:2;pointer-events:none;}',
             '.smg-rpg-companions .smg-rpg-sprite{position:relative;flex:0 0 auto;height:100%;}',
             '.smg-rpg-companion.is-missing-art,.smg-rpg-machine.is-missing-art{outline:2px dashed rgba(255,255,255,.6);}',
-            '@media (prefers-reduced-motion: reduce){.smg-rpg-machine,.smg-rpg-companion{animation:none!important;}}',
+            '@media (prefers-reduced-motion: reduce){.smg-rpg-world-track,.smg-rpg-companions,.smg-rpg-wisp,',
+            '.smg-rpg-projectile,.smg-rpg-stage .smg-rpg-strip{animation:none!important;}',
+            '.smg-rpg-player,.smg-rpg-enemy{transition:none!important;}}',
             // Stage: fixed aspect, capped by the column and by the viewport height, so the bottom
             // row stays on screen however wide the window is. This is the fix for the original's
             // wide-screen bug, where a scene scaled by width alone outgrew the viewport.
@@ -441,9 +457,16 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
         strip.style.backgroundImage = 'url("' + asset.url + '")';
         strip.style.width = (frames * 100) + '%';
         var duration = frames * (asset.frameduration || 80);
-        strip.style.animation = frames > 1
-            ? 'smg-rpg-play ' + duration + 'ms steps(' + frames + ') ' + (loop ? 'infinite' : '1 forwards')
-            : 'none';
+        strip.style.setProperty('--smg-last', (-(frames - 1) / frames * 100).toFixed(4) + '%');
+        if (frames < 2) {
+            strip.style.animation = 'none';
+        } else if (loop) {
+            strip.style.animation = 'smg-rpg-play ' + duration + 'ms steps(' + frames + ') infinite';
+        } else {
+            // To the last frame, not past it: with the loop's end point a one-shot finished on an
+            // empty window and the figure was gone until the next sequence began.
+            strip.style.animation = 'smg-rpg-play-once ' + duration + 'ms steps(' + frames + ', jump-none) 1 forwards';
+        }
         return duration;
     }
 
@@ -821,14 +844,14 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             return;
         }
         var tag = parts.enemy.querySelector('.smg-rpg-tag');
-        if (tag) {
-            tag.remove();
-        }
         if (parts.enemy.classList.contains('smg-rpg-machine')) {
             // A machine is tamed, not defeated: it stays, friendly, and joins the hero. Its
             // sequences are drawn by applyEncounters() from the server's record (issue #30).
             parts.player.classList.add('is-center');
             return;
+        }
+        if (tag) {
+            tag.remove();
         }
         if (!animate) {
             parts.enemy.classList.add('is-gone');
@@ -933,8 +956,26 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
      * @returns {boolean} False when the artwork is missing - the element then shows its fallback.
      */
     function drawSequence(el, sequence, assets, name) {
-        var asset = sequence && assets[sequence.asset];
         el.setAttribute('data-smg-sequence', name);
+        return playSequence(el, sequence, assets, name, sequence ? sequence.loop !== false : true);
+    }
+
+    /**
+     * Show a sequence without changing the state the figure is in.
+     *
+     * data-smg-sequence is the state - a machine is tamed from the moment the server says so -,
+     * data-smg-playing the strip on show, which may still be the reaction that leads there.
+     *
+     * @param {Element} el The element.
+     * @param {Object} sequence The sequence from the mechanics.
+     * @param {Object} assets Assets by key.
+     * @param {string} name The sequence name.
+     * @param {boolean} loop Whether it repeats.
+     * @returns {boolean} False when the artwork is missing.
+     */
+    function playSequence(el, sequence, assets, name, loop) {
+        var asset = sequence && assets[sequence.asset];
+        el.setAttribute('data-smg-playing', name);
         if (!asset) {
             // Kept visible as an outlined gap: a missing figure is a design fault to be seen, and
             // hiding it would make the scene look complete.
@@ -942,7 +983,7 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             el.classList.add('is-missing-art');
             return false;
         }
-        var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        var reduced = reducedMotion();
         var style = Companions.sequenceStyle(sequence, reduced);
         el.classList.remove('is-missing-art');
         setSprite(el, {
@@ -951,32 +992,296 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             framewidth: style.width,
             frameheight: style.height,
             frameduration: Math.round(1000 / Math.max(1, Number(sequence.fps) || 8)),
-        }, style.width && style.height ? style.width / style.height : 1, sequence.loop !== false);
+        }, style.width && style.height ? style.width / style.height : 1, loop);
         if (reduced && el.firstChild) {
             el.firstChild.style.animation = 'none';
         }
-        el.style.transform = sequence.facing === 'left' ? 'scaleX(-1)' : '';
+        // The ground anchor: what lies below the figure's feet in the frame goes below the ground line.
+        var anchor = sequence.anchorY === undefined ? 1 : Math.max(0, Math.min(1, Number(sequence.anchorY)));
+        var sink = anchor < 1 ? 'translateY(' + ((1 - anchor) * 100).toFixed(2) + '%)' : '';
+        el.style.transform = [sink, sequence.facing === 'left' ? 'scaleX(-1)' : ''].filter(Boolean).join(' ');
         return true;
     }
 
     /**
-     * Lay the level's world under the stage: a horizontally seamless tile, repeated (issue #30).
+     * Whether the player asked for less motion.
+     *
+     * @returns {boolean} True when so.
+     */
+    function reducedMotion() {
+        return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    }
+
+    /**
+     * How long one run of a sequence takes.
+     *
+     * @param {Object} sequence The sequence.
+     * @returns {number} Milliseconds, at most three seconds.
+     */
+    function runtimeOf(sequence) {
+        var fps = Math.max(1, Number(sequence && sequence.fps) || 8);
+        return Math.min(3000, Math.max(1, Number(sequence && sequence.frames) || 1) / fps * 1000);
+    }
+
+    /**
+     * The timers of a scene, all of them ended together (issue #30, AK04).
+     *
+     * A new answer or leaving the page ends whatever is still playing; nothing is left to fire into
+     * a scene that has moved on.
+     *
+     * @returns {{later: function, clear: function}} The clock.
+     */
+    function makeClock() {
+        var running = [];
+        var clock = {
+            later: function(fn, ms) {
+                var id = window.setTimeout(function() {
+                    running.splice(running.indexOf(id), 1);
+                    fn();
+                }, ms);
+                running.push(id);
+            },
+            clear: function() {
+                running.splice(0).forEach(function(id) {
+                    window.clearTimeout(id);
+                });
+            }
+        };
+        window.addEventListener('pagehide', clock.clear);
+        return clock;
+    }
+
+    /** How far the hero walks from one scene of a level to the next, in stage widths (cqw). */
+    var WORLD_STEP = 50;
+
+    /**
+     * Lay the level's world behind the stage and walk to this scene's place in it (issue #30, AK09).
+     *
+     * The world is one strip: the section that leads into it ("enter"), whose left edge joins the
+     * previous world and whose right edge joins this one, then the world's seamless tile repeated. Every scene
+     * of the level stands half a stage further along, so going on scrolls on, going back scrolls
+     * back, and no scene shows the same cut-out as its neighbour. The strip always reaches past both
+     * edges of the stage. A design without the artwork keeps the classic background.
      *
      * @param {Element} stage The stage.
      * @param {Object|null} world The world of the level.
      * @param {Object} assets Assets by key.
-     * @param {number} slot The scene's slot; each scene walks a little further along the tile.
+     * @param {number} position The scene's place in the level, from 0.
+     * @param {number} direction 1 coming from an earlier scene, -1 from a later one, 0 neither.
      * @returns {void}
      */
-    function applyWorld(stage, world, assets, slot) {
-        if (!world || !assets[world.asset]) {
+    function applyWorld(stage, world, assets, position, direction) {
+        if (!world || !assets[world.asset] || stage.querySelector('.smg-rpg-world')) {
             return;
         }
-        stage.style.backgroundImage = 'url("' + assets[world.asset].url + '")';
-        stage.style.backgroundRepeat = 'repeat-x';
-        stage.style.backgroundSize = 'auto 100%';
-        stage.style.backgroundPosition = (-(Math.max(0, slot - 1) * 37) % 100) + '% 0';
+        var widthOf = function(piece) {
+            // The stage keeps 3:2, so its height is 66.667 of its width.
+            return 66.667 * (Number(piece.tileWidth) || 3) / (Number(piece.tileHeight) || 1);
+        };
+        var to = WORLD_STEP * (Math.max(0, position) + 0.5);
+        var from = to - direction * WORLD_STEP / 2;
+        var layer = document.createElement('div');
+        layer.className = 'smg-rpg-world';
+        layer.setAttribute('aria-hidden', 'true');
+        var track = document.createElement('div');
+        track.className = 'smg-rpg-world-track';
+        var enter = world.enter && assets[world.enter.asset] ? world.enter : null;
+        var add = function(piece, width, repeat) {
+            var section = document.createElement('div');
+            section.setAttribute('data-smg-section', piece.asset);
+            section.style.width = width.toFixed(3) + 'cqw';
+            section.style.backgroundImage = 'url("' + assets[piece.asset].url + '")';
+            section.style.backgroundRepeat = repeat ? 'repeat-x' : 'no-repeat';
+            section.style.backgroundSize = widthOf(piece).toFixed(3) + 'cqw 100%';
+            track.appendChild(section);
+        };
+        if (enter) {
+            add(enter, widthOf(enter), false);
+            // Rounding must not open a hairline between the two sections.
+            track.firstChild.style.marginRight = '-0.05cqw';
+        }
+        var tile = widthOf(world);
+        var needed = Math.max(to, from) + 101 - (enter ? widthOf(enter) : 0);
+        add(world, tile * Math.max(1, Math.ceil(needed / tile)), true);
+        layer.appendChild(track);
+        stage.style.setProperty('--smg-to', (-to) + 'cqw');
+        stage.style.setProperty('--smg-from', (-from) + 'cqw');
+        stage.style.setProperty('--smg-behind', (-direction * 12) + 'cqw');
+        stage.insertBefore(layer, stage.firstChild);
         stage.setAttribute('data-smg-world', world.id || world.asset);
+        stage.setAttribute('data-smg-worldpos', String(to));
+    }
+
+    /**
+     * Where the hero comes from: the previous scene of this quiz shown in this tab.
+     *
+     * @param {string} key The tab's storage key for this player and quiz.
+     * @param {number} slot The scene shown now.
+     * @returns {number} 1 from an earlier scene, -1 from a later one, 0 on a reload or a first visit.
+     */
+    function directionFrom(key, slot) {
+        try {
+            var before = parseInt(sessionStorage.getItem(key) || '0', 10) || 0;
+            sessionStorage.setItem(key, String(slot));
+            return before > 0 ? Math.sign(slot - before) : 0;
+        } catch (e) {
+            // No storage: the scene opens without the walk.
+            return 0;
+        }
+    }
+
+    /**
+     * A name from the design in the page's language.
+     *
+     * @param {Object} machine The machine.
+     * @returns {string} Its name, its id when it has none.
+     */
+    function nameOf(machine) {
+        var lang = (document.documentElement.lang || 'en').slice(0, 2);
+        var name = machine.name || {};
+        return String((typeof name === 'string' ? name : name[lang] || name.en) || machine.id);
+    }
+
+    /**
+     * Say what a machine is and whether it is tamed, in words and with a mark - not by colour or
+     * movement alone (issue #30, AK04).
+     *
+     * @param {Element} el The machine's element.
+     * @param {Object} machine The machine.
+     * @param {boolean} tamed Whether it is tamed.
+     * @returns {void}
+     */
+    function labelMachine(el, machine, tamed) {
+        el.setAttribute('role', 'img');
+        el.setAttribute('aria-label', M.util.get_string(tamed ? 'encountertamed' : 'encounterwild', 'local_stackmathgame',
+            nameOf(machine)));
+        var tag = el.querySelector('.smg-rpg-tag');
+        if (tag) {
+            tag.textContent = tamed ? '\u2713' : '?';
+        }
+    }
+
+    /**
+     * The hero's sequence for a state, in the gear of the stage reached.
+     *
+     * A stage may bring its own sequences; a state it leaves out, or whose artwork is missing, falls
+     * back to the hero's own.
+     *
+     * @param {Object} mechanics The design's mechanics.
+     * @param {Object|null} stage The stage.
+     * @param {string} state The hero's state.
+     * @param {Object} assets Assets by key.
+     * @returns {{sequence: Object, own: boolean}} The sequence, and whether it already shows the gear.
+     */
+    function heroSequence(mechanics, stage, state, assets) {
+        var own = stage && stage.sequences && stage.sequences[state];
+        if (own && assets[own.asset]) {
+            return {sequence: own, own: true};
+        }
+        return {sequence: mechanics.hero.sequences[state], own: false};
+    }
+
+    /**
+     * Draw the hero in a state, with the stage's gear laid over it unless the sequence shows it.
+     *
+     * @param {Object} parts The scene parts.
+     * @param {Object} mechanics The design's mechanics.
+     * @param {Object} assets Assets by key.
+     * @param {string} state The hero's state.
+     * @returns {number} How long one run takes, in milliseconds.
+     */
+    function drawHero(parts, mechanics, assets, state) {
+        var chosen = heroSequence(mechanics, parts.herostage, state, assets);
+        drawSequence(parts.player, chosen.sequence, assets, state);
+        var gear = parts.player.querySelector('.smg-rpg-gear');
+        var asset = parts.herostage && !chosen.own ? assets[parts.herostage.asset] : null;
+        if (asset && !gear) {
+            gear = document.createElement('div');
+            gear.className = 'smg-rpg-gear';
+            parts.player.appendChild(gear);
+        }
+        if (gear) {
+            gear.style.backgroundImage = asset ? 'url("' + asset.url + '")' : '';
+            gear.hidden = !asset;
+        }
+        return runtimeOf(chosen.sequence);
+    }
+
+    /**
+     * The hero throws, the machine reacts and joins (issue #30, AK02).
+     *
+     * Only a picture: the scene is already solved and the machine already tamed when this starts,
+     * and every control works while it plays. With reduced motion it is skipped.
+     *
+     * @param {Object} parts The scene parts.
+     * @param {Object} mechanics The design's mechanics.
+     * @param {Object} assets Assets by key.
+     * @param {Object|null} machine The machine of the scene.
+     * @returns {void}
+     */
+    function playTaming(parts, mechanics, assets, machine) {
+        if (!mechanics.hero || !mechanics.hero.sequences || !parts.player || reducedMotion()) {
+            return;
+        }
+        var at = 0;
+        var step = function(state, before) {
+            parts.clock.later(function() {
+                if (before) {
+                    before();
+                }
+                drawHero(parts, mechanics, assets, state);
+            }, at);
+            at += runtimeOf(heroSequence(mechanics, parts.herostage, state, assets).sequence);
+        };
+        var enemy = parts.enemy && machine ? parts.enemy : null;
+        if (enemy) {
+            // Tamed already; it shows it once the tool has reached it.
+            playSequence(enemy, machine.sequences.idle, assets, 'idle', true);
+        }
+        var flight = mechanics.hero.projectile;
+        var tool = null;
+        step('windup');
+        step('throw', function() {
+            if (flight && assets[flight.asset]) {
+                tool = makeSprite(null, 'smg-rpg-projectile', 1);
+                tool.setAttribute('aria-hidden', 'true');
+                playSequence(tool, flight, assets, 'projectile', flight.loop !== false);
+                tool.style.animation = 'smg-rpg-fly ' + runtimeOf(mechanics.hero.sequences.throw) + 'ms linear forwards';
+                parts.stage.appendChild(tool);
+            }
+        });
+        step('recovery', function() {
+            if (tool) {
+                tool.remove();
+            }
+            if (enemy) {
+                playSequence(enemy, machine.sequences.reaction, assets, 'reaction', false);
+            }
+        });
+        if (enemy) {
+            parts.clock.later(function() {
+                playSequence(enemy, machine.sequences.tamed, assets, 'tamed', machine.sequences.tamed.loop !== false);
+            }, at - runtimeOf(heroSequence(mechanics, parts.herostage, 'recovery', assets).sequence)
+                + runtimeOf(machine.sequences.reaction));
+        }
+        step('celebrate');
+        parts.clock.later(function() {
+            drawHero(parts, mechanics, assets, 'idle');
+        }, at);
+    }
+
+    /**
+     * End a taming or a counter-move that is still playing, in its end state.
+     *
+     * @param {Object} parts The scene parts.
+     * @returns {void}
+     */
+    function settleScene(parts) {
+        parts.clock.clear();
+        parts.stage.querySelectorAll('.smg-rpg-projectile').forEach(function(el) {
+            el.remove();
+        });
+        parts.stage.classList.remove('is-walking');
     }
 
     /**
@@ -1083,24 +1388,24 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
      * @param {Object|null} profile The server's profile export.
      * @param {number} slot The scene's slot.
      * @param {number} levelindex The level the scene is in, from 0.
-     * @returns {void}
+     * @returns {Object|null} The machine of the scene.
      */
     function applyEncounters(parts, mechanics, assets, profile, slot, levelindex) {
         if (!Companions.encountersOf(mechanics) || !parts.stage) {
-            return;
+            return null;
         }
         var slots = sceneSlots(profile);
         var decided = decideCompanions(profile, slots, mechanics);
         var entryhere = slots[String(slot)];
         var solvedhere = !!(entryhere && Number(entryhere.solved) === 1);
 
-        applyWorld(parts.stage, Companions.worldFor(levelindex, mechanics), assets, slot);
+        applyWorld(parts.stage, Companions.worldFor(levelindex, mechanics), assets, parts.position, parts.direction);
 
         // The hero of the design, when it declares one; its stage changes the gear, not the figure.
-        var hero = mechanics.hero && mechanics.hero.sequences;
-        if (hero && parts.player && !parts.player.hasAttribute('data-smg-hero')) {
+        parts.herostage = decided.stage;
+        if (mechanics.hero && mechanics.hero.sequences && parts.player) {
             parts.player.setAttribute('data-smg-hero', '1');
-            drawSequence(parts.player, hero.idle, assets, 'idle');
+            drawHero(parts, mechanics, assets, 'idle');
         }
 
         var machine = machineOf(solvedhere ? entryhere : null, slot, mechanics);
@@ -1109,6 +1414,7 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
             parts.enemy.setAttribute('data-smg-machine', machine.id);
             parts.enemy.setAttribute('data-smg-role', machine.role || 'enemy');
             drawSequence(parts.enemy, machine.sequences[solvedhere ? 'tamed' : 'idle'], assets, solvedhere ? 'tamed' : 'idle');
+            labelMachine(parts.enemy, machine, solvedhere);
         }
 
         drawCompanions(parts.stage, decided, assets);
@@ -1116,10 +1422,33 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
         var stage = decided.stage;
         if (stage && parts.player) {
             parts.player.setAttribute('data-smg-stage', stage.id);
-            if (stage.asset && assets[stage.asset]) {
-                parts.player.style.setProperty('--smg-gear', 'url("' + assets[stage.asset].url + '")');
-            }
         }
+        return machine;
+    }
+
+    /**
+     * The hero and the companions walk into the scene while the world scrolls (issue #30, AK08/AK09).
+     *
+     * @param {Object} parts The scene parts.
+     * @param {Object} mechanics The design's mechanics.
+     * @param {Object} assets Assets by key.
+     * @returns {void}
+     */
+    function walkIn(parts, mechanics, assets) {
+        if (!parts.direction || !parts.stage.querySelector('.smg-rpg-world') || reducedMotion()) {
+            return;
+        }
+        var hero = mechanics.hero && mechanics.hero.sequences && parts.player;
+        parts.stage.classList.add('is-walking');
+        if (hero) {
+            drawHero(parts, mechanics, assets, 'run');
+        }
+        parts.clock.later(function() {
+            parts.stage.classList.remove('is-walking');
+            if (hero) {
+                drawHero(parts, mechanics, assets, 'idle');
+            }
+        }, 900);
     }
 
     /**
@@ -1139,8 +1468,22 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
 
         var parts = buildScene(gameState, assets, sceneType);
         var mechanics = mechanicsOf(gameState);
-        var levelindex = (gameState.config && gameState.config.level && gameState.config.level.index) || 0;
+        var level = (gameState.config && gameState.config.level) || {};
+        var levelindex = level.index || 0;
+        parts.clock = makeClock();
+        parts.position = level.position === undefined ? Math.max(0, currentSlot - 1) : Number(level.position) || 0;
+        parts.direction = Companions.encountersOf(mechanics)
+            ? directionFrom(cacheKeyFor(gameState.config) + ':at', currentSlot) : 0;
         applyEncounters(parts, mechanics, assets, gameState.profile, currentSlot, levelindex);
+        walkIn(parts, mechanics, assets);
+        window.addEventListener('pageshow', function(e) {
+            // Back out of the browser's page cache: what was playing when the page was left has been
+            // stopped, so the scene is drawn as the record has it.
+            if (e.persisted) {
+                settleScene(parts);
+                applyEncounters(parts, mechanics, assets, gameState.profile, currentSlot, levelindex);
+            }
+        });
         wireBackArrow(parts);
         fitStage(parts);
         reportMissingAssets(assets, parts.stage);
@@ -1149,7 +1492,9 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
         forgetOtherPlayers(config.userid);
         var cacheKey = cacheKeyFor(config);
         var score = chooseScore(gameState.profile ? computeScore(gameState, slotMap) : null, readCachedScore(cacheKey));
-        writeCachedScore(cacheKey, score);
+        if (gameState.profile) {
+            writeCachedScore(cacheKey, score);
+        }
         updateHUD(parts, score);
 
         var intro = cfg.narrative && cfg.narrative.intro ? cfg.narrative.intro : '';
@@ -1157,13 +1502,23 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
 
         // The way on is open at once where nothing has to be answered, and where the scene was
         // already solved on an earlier visit. Everywhere else it opens with the answer.
-        var solvedBefore = currentSlot > 0 && GameCore.isSlotSolved(gameState, currentSlot);
-        if (sceneType === 'instruction' || solvedBefore) {
-            applyArrow(parts.next, GameCore.navigationFrom({navigation: gameState.navigation}));
+        var tamedShown = false;
+        /**
+         * Show what the server's record says about this scene: solved before, and the way on.
+         *
+         * @returns {void}
+         */
+        function showRecord() {
+            var solvedBefore = currentSlot > 0 && GameCore.isSlotSolved(gameState, currentSlot);
+            if (sceneType === 'instruction' || solvedBefore) {
+                applyArrow(parts.next, GameCore.navigationFrom({navigation: gameState.navigation}));
+            }
+            if (solvedBefore && !tamedShown) {
+                tamedShown = true;
+                defeatEnemy(parts, assets, false);
+            }
         }
-        if (solvedBefore) {
-            defeatEnemy(parts, assets, false);
-        }
+        showRecord();
 
         // The stage counter of a quest or a set of alternatives, as the page opens (issue #9).
         var groupAtLoad = GameCore.groupAtLoad(config);
@@ -1177,6 +1532,22 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
 
         return {
             /**
+             * Take what arrived after the stage was built: the profile, the way on (issue #20, AK04).
+             *
+             * @returns {void}
+             */
+            onLate: function() {
+                if (gameState.profile) {
+                    score = computeScore(gameState, slotMap);
+                    writeCachedScore(cacheKey, score);
+                    updateHUD(parts, score);
+                    settleScene(parts);
+                    applyEncounters(parts, mechanics, assets, gameState.profile, currentSlot, levelindex);
+                }
+                showRecord();
+            },
+
+            /**
              * React to a graded answer.
              *
              * @param {Object} response The submit_answer response.
@@ -1184,6 +1555,7 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
              */
             onAnswer: function(response) {
                 mountQuestion(GameCore.currentQuestion(), parts);
+                settleScene(parts);
                 var slot = response.slot || currentSlot;
                 var slotCfg = slotMap[String(slot)] || GameCore.defaultConfig();
                 var type = slotCfg.scene && slotCfg.scene.type ? slotCfg.scene.type : 'challenge';
@@ -1202,22 +1574,23 @@ define(['local_stackmathgame/game_core', 'core_filters/events', 'local_stackmath
                 }
                 if (response.firstsolve) {
                     defeatEnemy(parts, assets, true);
-                    var heroseq = mechanics.hero && mechanics.hero.sequences;
-                    if (heroseq && parts.player) {
-                        // The throw that tames the machine, then the celebration, then idle.
-                        drawSequence(parts.player, heroseq.throw, assets, 'throw');
-                        window.setTimeout(function() {
-                            drawSequence(parts.player, heroseq.celebrate, assets, 'celebrate');
-                        }, 600);
-                        window.setTimeout(function() {
-                            drawSequence(parts.player, heroseq.idle, assets, 'idle');
-                        }, 1800);
-                    }
                 }
                 // The companions follow the server's record after the answer: a wrong or partial
                 // answer adds none, a first solve tames this scene's machine (issue #30).
                 if (response.profile) {
-                    applyEncounters(parts, mechanics, assets, response.profile, slot, levelindex);
+                    gameState.profile = response.profile;
+                    var machine = applyEncounters(parts, mechanics, assets, response.profile, slot, levelindex);
+                    if (response.firstsolve) {
+                        playTaming(parts, mechanics, assets, machine);
+                    } else if (machine && parts.enemy && !reducedMotion()
+                            && parts.enemy.getAttribute('data-smg-sequence') === 'idle') {
+                        // A wrong answer: the machine makes its move and goes back to waiting. The
+                        // answer, the feedback and the way on are not touched by it.
+                        playSequence(parts.enemy, machine.sequences.action, assets, 'action', false);
+                        parts.clock.later(function() {
+                            playSequence(parts.enemy, machine.sequences.idle, assets, 'idle', true);
+                        }, runtimeOf(machine.sequences.action));
+                    }
                 }
                 writeCachedScore(cacheKey, score);
                 updateHUD(parts, score);

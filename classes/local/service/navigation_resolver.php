@@ -143,7 +143,7 @@ final class navigation_resolver {
         // The distinction is deliberate: advancing within a group is a different fact from
         // advancing between nodes, so the two get different action names.
         $group = self::group_for($cmid, $quizid, $currentslot, $profile, $attemptid);
-        $subslot = ($group !== null && $group['mode'] !== slot_config_schema::GROUP_MODE_SCENES)
+        $subslot = ($group['mode'] !== slot_config_schema::GROUP_MODE_SCENES)
             ? (int)$group['active']
             : 0;
         if ($subslot > 0) {
@@ -167,7 +167,7 @@ final class navigation_resolver {
         // A finished group is left, not re-entered. Linear order from a stage or an alternative
         // lands on the next question of the same page - an alternative the player was never given,
         // or a stage already done - so the way out of a group is the first slot after its page.
-        if ($group !== null && $group['mode'] !== slot_config_schema::GROUP_MODE_SCENES && $nextslot > 0) {
+        if ($group['mode'] !== slot_config_schema::GROUP_MODE_SCENES && $nextslot > 0) {
             if (in_array($nextslot, $group['slots'], true)) {
                 $nextslot = branch_resolver::first_slot_after($quizid, (int)max($group['slots']));
             }
@@ -213,7 +213,7 @@ final class navigation_resolver {
      * @param int $currentslot The slot just answered.
      * @param \stdClass $profile The player's profile.
      * @param int $attemptid The attempt, which fixes the choice of alternatives.
-     * @return array|null The group resolution, or null when the page is not a group.
+     * @return array The group resolution; its mode says when the page is not a group.
      */
     private static function group_for(
         int $cmid,
@@ -221,7 +221,7 @@ final class navigation_resolver {
         int $currentslot,
         \stdClass $profile,
         int $attemptid
-    ): ?array {
+    ): array {
         $page = self::page_for_slot($quizid, $currentslot);
         $solved = profile_service::solved_slots($profile, $cmid);
         // The slot just answered counts as solved: the profile is written after navigation is

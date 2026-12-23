@@ -231,11 +231,8 @@ class api {
         int $quizid = 0
     ): array {
         [$cm, $context, $activity] = self::get_activity_context($cmid, $modname, $instanceid, $quizid);
-        if (class_exists('\core_external\core_external\external_api')) {
-            \core_external\core_external\external_api::validate_context($context);
-        } else if (class_exists('\core_external\external_api', false)) {
-            \core_external\external_api::validate_context($context);
-        }
+        // Always, and first: login, course access, visibility and availability of the activity.
+        \core_external\external_api::validate_context($context);
         require_capability('local/stackmathgame:play', $context);
 
         // Reading must not write (issue #21, AK04): a player opening an activity whose game was

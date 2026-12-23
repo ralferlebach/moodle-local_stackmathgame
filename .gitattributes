@@ -25,9 +25,18 @@
 /init_plugin.py     export-ignore
 
 # --- Never distribute: internal documentation -----------------------------
-# Working notes, session logs and planning material are not product docs.
-# README.md and CHANGELOG.md ship (they are top level).
-/docs               export-ignore
+# Working notes, session logs and planning material are not product docs. What a site needs does
+# ship: CHANGELOG, OPERATION, DEPENDENCIES, ENTRYPOINTS, ASSET_PROVENANCE, README, SECURITY, LICENSE.
+/docs/sessions                  export-ignore
+/docs/prompt-templates          export-ignore
+/docs/DOCUMENTATION.md          export-ignore
+/docs/ENTWICKLUNGSUMGEBUNG.md   export-ignore
+/docs/MENU_MATRIX.md            export-ignore
+/docs/QUALITY.md                export-ignore
+/docs/README.md                 export-ignore
+/docs/STEP16_TESTING_GUIDE.md   export-ignore
+/docs/sbom.cdx.json             export-ignore
+/CONTRIBUTING.md                export-ignore
 
 # --- Never distribute: developer tooling ----------------------------------
 /tools              export-ignore
@@ -42,6 +51,7 @@
 # The race runner creates courses and users and runs paused CLI processes; the CI helper self-test.
 /tests/race         export-ignore
 /tests/ci           export-ignore
+/tests/security     export-ignore
 # Only relevant when a repository is updated in place. Moodle's ZIP installation replaces
 # the plugin directory as a whole, so a stale file cannot survive it.
 /db/removed_files.txt export-ignore

@@ -51,6 +51,9 @@ RULES = [
     # Headers as a JSON object ({"Authorization": "...", "cookie": "..."}), in any case.
     ('header-json', re.compile(r'("(?:proxy-)?authorization"\s*:\s*|"(?:set-)?cookie"\s*:\s*)"(?!' + re.escape(R) + r')(?:[^"\\]|\\.)*"', re.I),
      r'\1"' + R + '"'),
+    # The same keys as Node and Python print objects ({ sesskey: 'x' }, {'password': 'x'}): any quotes.
+    ('key-loose', re.compile(r'''(\b(?:sesskey|wstoken|token|logintoken|password|moodlesession[a-z0-9_]*)["']?\s*:\s*)(['"`])(?!'''
+                             + re.escape(R) + r''')(?:(?!\2)[^\\\n]|\\.)+\2''', re.I), r'\1\2' + R + r'\2'),
     ('github-token', re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'), R),
 ]
 # Name/value objects (HAR headers and cookies, Playwright traces, storage state): the value of a
@@ -60,6 +63,9 @@ PAIR_RULES = [
      re.compile(r'("value"\s*:\s*)' + JSTR)),
     ('pair-json-escaped', re.compile(r'\{[^{}]*?\\"name\\"\s*:\s*\\"' + SENSITIVE_NAMES + r'\\"[^{}]*?\}', re.I),
      re.compile(r'(\\"value\\"\s*:\s*)\\"(?:[^"\\]|\\\\.)*?\\"')),
+    # As Node prints it: { name: 'sesskey', value: 'x' }.
+    ('pair-loose', re.compile(r'''\{[^{}]*?\bname["']?\s*:\s*["'`]''' + SENSITIVE_NAMES + r'''["'`][^{}]*?\}''', re.I),
+     re.compile(r'''(\bvalue["']?\s*:\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|[^\s,'"`{}]+)''')),
 ]
 # Only searched for, after the redaction: forms no rule above rewrites. Found, the artefact is not
 # published (fail closed) - a credential in an unknown format is still a credential.
@@ -81,8 +87,8 @@ def redact_text(text, counts):
             counts[name] = counts.get(name, 0) + n
     for name, objrx, valuerx in PAIR_RULES:
         def scrub(m, valuerx=valuerx, name=name):
-            obj, k = valuerx.subn(lambda v: v.group(1) + ('\\"' if name.endswith('escaped') else '"') + R
-                                  + ('\\"' if name.endswith('escaped') else '"'), m.group(0))
+            quote = '\\"' if name.endswith('escaped') else '"'
+            obj, k = valuerx.subn(lambda v: v.group(0) if R in v.group(0) else v.group(1) + quote + R + quote, m.group(0))
             if k:
                 counts[name] = counts.get(name, 0) + k
             return obj
@@ -200,20 +206,99 @@ def filter_text(secrets):
     return 0
 
 
-def filter_stream(secrets):
-    """--stream: a running job's output, line by line, redacted on its way to the public job log.
+# A line that stops in the middle of a credential: the key and its separator, with nothing or only the
+# beginning of the value after it. What the next line starts with then belongs to it.
+OPEN_VALUE = re.compile(r'''(?:\b(sesskey|(?:ws|login)?token|password|moodlesession[a-z0-9_]*|(?:proxy-)?authorization|(?:set-)?cookie)'''
+                        r'''(?:["']|\\")?\s*(?:[:=]|%3D)\s*(?:["'`]|\\")?(?:(?:bearer|basic)\s*)?)([^\s"'`&,;}]*)\s*$''', re.I)
+FULL_LENGTH = {'sesskey': 10, 'wstoken': 32, 'token': 32, 'logintoken': 32}
+CONTINUED = re.compile(r'''^(\s*(?:["'`]|\\")?(?:(?:bearer|basic)\s+)?)([^\s"'`&,;}]+)''', re.I)
+# How much output is held back at most while an object is still open.
+HOLD_LINES, HOLD_CHARS = 200, 200000
 
-    A line that still holds anything after the redaction is withheld - replaced by a marker that
-    names the rules, never the value - so the rest of the output stays readable. Always exit 0:
-    the job's verdict is the command's own exit code (run with pipefail), not this filter's.
+
+class StreamRedactor:
+    """A running job's output, redacted on its way to the public job log, in whole objects.
+
+    A credential need not sit in one line: a printed object spreads its name and its value over
+    several ({"name": "sesskey", / "value": "..."}), a header may break after its name, a chunk may
+    end inside a value. Judged line by line none of those lines looks sensitive (re-audit
+    23.12.2026). So output is held back while braces are open, or while a line stops in the middle
+    of a credential, and judged as one block:
+
+    - a block that is clean after the redaction is shown;
+    - one that is not is withheld line by line where a single line can be blamed, as a whole
+      otherwise - the marker names the rules, never the value;
+    - a block that never closes is cut off at a limit; if it names a sensitive key it is withheld,
+      because its value may be the part that is missing - and so is the block that follows it.
     """
-    for line in sys.stdin:
-        clean, left = public_text(line, secrets)
-        if left:
-            sys.stdout.write('[Zeile zurueckgehalten: %s]\n' % ', '.join(left))
+
+    def __init__(self, secrets, out):
+        self.secrets, self.out = secrets, out
+        self.block, self.depth, self.size = [], 0, 0
+        self.suspicious = False
+
+    def feed(self, line):
+        self.block.append(line)
+        self.size += len(line)
+        self.depth = max(0, self.depth + line.count('{') - line.count('}'))
+        if self.depth or OPEN_VALUE.search(line) and self.partial(line):
+            if len(self.block) < HOLD_LINES and self.size < HOLD_CHARS:
+                return
+            self.flush(cut=True)
+            return
+        self.flush()
+
+    @staticmethod
+    def partial(line):
+        m = OPEN_VALUE.search(line)
+        return bool(m) and len(m.group(2)) < FULL_LENGTH.get(m.group(1).lower(), 1)
+
+    def flush(self, cut=False):
+        if not self.block:
+            return
+        lines, self.block, self.size = self.block, [], 0
+        names = re.compile(r'\b' + SENSITIVE_NAMES + r'\b', re.I)
+        if cut or self.suspicious:
+            sensitive = self.suspicious or any(names.search(line) for line in lines)
+            self.suspicious = cut and sensitive
+            if sensitive:
+                self.withhold(['unvollstaendiges Objekt mit sensiblem Schluessel'], len(lines))
+                return
+        # The part of a value that a line break cut off.
+        for i in range(len(lines) - 1):
+            if self.partial(lines[i]):
+                lines[i] = OPEN_VALUE.sub(lambda m: m.group(0)[:m.start(2) - m.start(0)] + (R if m.group(2) else '')
+                                          + m.group(0)[m.end(2) - m.start(0):], lines[i])
+                lines[i + 1] = CONTINUED.sub(lambda m: m.group(1) + R, lines[i + 1], count=1)
+        clean, left = public_text(''.join(lines), self.secrets)
+        if not left:
+            self.show(clean)
+        elif len(lines) == 1:
+            self.withhold(left, 1)
         else:
-            sys.stdout.write(clean)
-        sys.stdout.flush()
+            # Withheld as one: in an object the harmless-looking line may be the value.
+            self.withhold(left, len(lines))
+
+    def withhold(self, rules, n):
+        what = 'Zeile' if n == 1 else '%d Zeilen' % n
+        self.show('[%s zurueckgehalten: %s]\n' % (what, ', '.join(rules)))
+
+    def show(self, text):
+        self.out.write(text)
+        self.out.flush()
+
+
+def filter_stream(secrets):
+    """--stream: a running job's output from stdin, redacted to stdout (StreamRedactor).
+
+    Exit 0 when everything was handled: the job's verdict is the command's own exit code (run with
+    pipefail), not this filter's. When the filter itself fails, nothing more is shown and the pipe
+    fails with it.
+    """
+    red = StreamRedactor(secrets, sys.stdout)
+    for line in sys.stdin:
+        red.feed(line)
+    red.flush(cut=red.depth > 0)
     return 0
 
 
@@ -222,7 +307,7 @@ def main():
     ap.add_argument('--secret-env', action='append', default=[])
     ap.add_argument('--scan-only', action='store_true')
     ap.add_argument('--text', action='store_true', help='redact stdin as one text; exit 1 if unclean')
-    ap.add_argument('--stream', action='store_true', help='redact stdin line by line; withhold unclean lines')
+    ap.add_argument('--stream', action='store_true', help='redact running output in whole objects; withhold what is unclean')
     ap.add_argument('paths', nargs='*')
     a = ap.parse_args()
     if a.text or a.stream:

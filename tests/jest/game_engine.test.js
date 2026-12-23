@@ -1124,6 +1124,110 @@ describe('the early game frame (issue #20)', () => {
     expect(document.body.classList.contains('smg-game-failed')).toBe(true);
   });
 
+  // The page's inline guard, taken from the PHP that prints it.
+  const guardScript = () => {
+    const php = require('fs').readFileSync(require('path').join(__dirname, '../../classes/hook/output_hooks.php'), 'utf8');
+    return /return <<<'JS'\n([\s\S]*?)\nJS;/.exec(php)[1];
+  };
+  const runGuard = (now = 0) => {
+    const timers = [];
+    const listeners = [];
+    const w = {
+      performance: { now: () => now },
+      setTimeout: (fn, ms) => timers.push({ fn, ms }),
+      clearTimeout: () => {
+        timers.length = 0;
+      },
+      addEventListener: (type, fn) => listeners.push(fn),
+      removeEventListener: () => {
+        listeners.length = 0;
+      },
+    };
+    new Function('window', 'document', guardScript())(w, document);
+    return { w, timers, fail: (src) => listeners.slice().forEach((fn) => fn({ target: { tagName: 'SCRIPT', src } })) };
+  };
+
+  test('the inline guard holds the frame from the first paint, long before the engine arrives', () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const g = runGuard(400);
+    expect(document.body.classList.contains('smg-game-booting')).toBe(true);
+    expect(g.timers.map((t) => t.ms)).toEqual([29600]);
+    // Another plugin's script failing is not the game's problem.
+    g.fail('http://localhost/local/other/amd/x.js');
+    expect(document.body.classList.contains('smg-game-pending')).toBe(true);
+  });
+
+  test.each([
+    ['the engine cannot be loaded', (g) => g.fail('http://localhost/lib/requirejs.php/1/core/first.js')],
+    ['its own module cannot be loaded', (g) => g.fail('http://localhost/lib/requirejs.php/-1/local_stackmathgame/game_engine.js')],
+    ['the engine never arrives', (g) => g.timers[0].fn()],
+  ])('the guard gives way to the standard view when %s, and a late engine does not take over', async (name, act) => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    document.getElementById('smg-early-status').setAttribute('data-failed', 'gamefailed');
+    act(runGuard());
+    expect(document.body.classList.contains('smg-game-failed')).toBe(true);
+    expect(document.body.classList.contains('smg-game-pending')).toBe(false);
+    expect(document.getElementById('smg-early-status').textContent).toBe('gamefailed');
+    const h = startEngine();
+    expect(await h.engine.init({ quizid: 3, activeslot: 1 })).toBe('failed');
+    expect(h.mode.init).not.toHaveBeenCalled();
+    expect(document.body.classList.contains('smg-game-ready')).toBe(false);
+  });
+
+  test('slow optional answers do not hold the stage back; the mode is told when they arrive', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    frame();
+    const profile = deferred();
+    const next = deferred();
+    const onLate = jest.fn();
+    let gamestate = null;
+    const mode = { init: jest.fn((gs) => {
+      gamestate = gs;
+      return { onAnswer: jest.fn(), onLate };
+    }) };
+    const h = startEngine({ mode, handlers: {
+      local_stackmathgame_get_profile_state: () => profile.promise,
+      local_stackmathgame_prefetch_next_node: () => next.promise,
+    } });
+    const before = Date.now();
+    // Moodle marks the running requests as pending for as long as they take.
+    M.util.pending_js = ['jq'];
+    expect(await h.engine.init({ quizid: 3, activeslot: 1 })).toBe('ready');
+    M.util.pending_js = [];
+    expect(Date.now() - before).toBeLessThan(3000);
+    expect(document.body.classList.contains('smg-game-ready')).toBe(true);
+    expect(gamestate.profile).toBeNull();
+    expect(onLate).not.toHaveBeenCalled();
+    profile.resolve({ profile: { progressjson: '{"slots":{"1":{"solved":1}}}' } });
+    next.resolve({ nextnode: null, navigation: { action: 'continue', url: '/next' } });
+    await settle();
+    expect(onLate).toHaveBeenCalledTimes(2);
+    expect(gamestate.profile.progressjson).toContain('solved');
+    expect(gamestate.navigation.url).toBe('/next');
+  });
+
+  test('an optional answer of the start arriving after a recorded answer changes nothing', async () => {
+    page(questionHtml(1, { ans1: '' }));
+    const first = deferred();
+    let asked = 0;
+    const onLate = jest.fn();
+    const mode = { init: jest.fn(() => ({ onAnswer: jest.fn(), onLate })) };
+    const h = startEngine({ mode, handlers: {
+      local_stackmathgame_get_profile_state: () => (asked++ ? Promise.resolve({ profile: { progressjson: '{"new":1}' } }) : first.promise),
+      local_stackmathgame_submit_answer: () => Promise.resolve(processed()),
+      local_stackmathgame_get_question_fragment: () => fragment(questionHtml(1, { ans1: 'x^3' })),
+    } });
+    await h.engine.init({ quizid: 3, activeslot: 1 });
+    field('q9:1_ans1').value = 'x^3';
+    await h.engine.check();
+    await settle();
+    first.resolve({ profile: { progressjson: '{"old":1}' } });
+    await settle();
+    expect(onLate).not.toHaveBeenCalled();
+  });
+
   test('gives way at once when the page has no quiz', async () => {
     page(questionHtml(1, { ans1: '' }));
     frame();

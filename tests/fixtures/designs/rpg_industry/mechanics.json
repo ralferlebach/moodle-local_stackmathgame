@@ -377,6 +377,16 @@
         "facing": "right",
         "loop": false
       }
+    },
+    "projectile": {
+      "asset": "hero_tool",
+      "frames": 4,
+      "fps": 10,
+      "frameWidth": 64,
+      "frameHeight": 64,
+      "anchorY": 1.0,
+      "facing": "right",
+      "loop": true
     }
   },
   "stages": [
@@ -401,31 +411,76 @@
       "id": "village",
       "asset": "world_village",
       "tileWidth": 2172,
-      "tileHeight": 724
+      "tileHeight": 724,
+      "horizon": 0.6906,
+      "ground": 0.8564,
+      "enter": {
+        "asset": "enter_village",
+        "tileWidth": 724,
+        "tileHeight": 724,
+        "horizon": 0.6906,
+        "ground": 0.8564
+      }
     },
     {
       "id": "site",
       "asset": "world_site",
       "tileWidth": 2172,
-      "tileHeight": 724
+      "tileHeight": 724,
+      "horizon": 0.6906,
+      "ground": 0.8564,
+      "enter": {
+        "asset": "enter_site",
+        "tileWidth": 724,
+        "tileHeight": 724,
+        "horizon": 0.6906,
+        "ground": 0.8564
+      }
     },
     {
       "id": "city",
       "asset": "world_city",
       "tileWidth": 2172,
-      "tileHeight": 724
+      "tileHeight": 724,
+      "horizon": 0.6906,
+      "ground": 0.8564,
+      "enter": {
+        "asset": "enter_city",
+        "tileWidth": 724,
+        "tileHeight": 724,
+        "horizon": 0.6906,
+        "ground": 0.8564
+      }
     },
     {
       "id": "steelworks",
       "asset": "world_steelworks",
       "tileWidth": 2172,
-      "tileHeight": 724
+      "tileHeight": 724,
+      "horizon": 0.6906,
+      "ground": 0.8564,
+      "enter": {
+        "asset": "enter_steelworks",
+        "tileWidth": 724,
+        "tileHeight": 724,
+        "horizon": 0.6906,
+        "ground": 0.8564
+      }
     },
     {
       "id": "motorway",
       "asset": "world_motorway",
       "tileWidth": 2172,
-      "tileHeight": 724
+      "tileHeight": 724,
+      "horizon": 0.6906,
+      "ground": 0.8564,
+      "enter": {
+        "asset": "enter_motorway",
+        "tileWidth": 724,
+        "tileHeight": 724,
+        "horizon": 0.6906,
+        "ground": 0.8564
+      }
     }
   ]
 }

@@ -71,7 +71,7 @@ class provider implements
         'local_stackmathgame_shop_transaction',
     ];
 
-    /** @var string[] Site-wide tables that record who created or changed a row. */
+    /** @var array<string, string[]> Site-wide tables that record who created or changed a row. */
     const AUTHORED_TABLES = [
         'local_stackmathgame_label' => ['createdby'],
         'local_stackmathgame_design' => ['createdby', 'modifiedby'],

@@ -163,6 +163,27 @@ final class encounter_schema_test extends advanced_testcase {
             'world tile size impossible' => ['tile size', function (&$manifest, &$mechanics) {
                 $mechanics['worlds'][0]['tileWidth'] = 10;
             }],
+            'world section not shipped' => ['worlds.1.enter: asset', function (&$manifest, &$mechanics) {
+                unset($manifest['assetslots']['enter_site']);
+            }],
+            'section drawn to another scale' => ['worlds.2.enter: tileHeight differs', function (&$manifest, &$mechanics) {
+                $mechanics['worlds'][2]['enter']['tileHeight'] = 512;
+            }],
+            'ground line jumps between worlds' => ['worlds.3: ground differs', function (&$manifest, &$mechanics) {
+                $mechanics['worlds'][3]['ground'] = 0.7;
+            }],
+            'horizon outside the picture' => ['worlds.0: horizon', function (&$manifest, &$mechanics) {
+                $mechanics['worlds'][0]['horizon'] = 1.2;
+            }],
+            'tool not shipped' => ['hero.projectile: asset', function (&$manifest, &$mechanics) {
+                unset($manifest['assetslots']['hero_tool']);
+            }],
+            'stage with an unknown movement' => ['stages.1: unknown state', function (&$manifest, &$mechanics) {
+                $mechanics['stages'][1]['sequences'] = ['dance' => $mechanics['hero']['sequences']['idle']];
+            }],
+            'stage movement without frames' => ['stages.2.run: frames', function (&$manifest, &$mechanics) {
+                $mechanics['stages'][2]['sequences'] = ['run' => ['frames' => 0] + $mechanics['hero']['sequences']['run']];
+            }],
         ];
     }
 

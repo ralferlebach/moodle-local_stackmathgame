@@ -292,18 +292,22 @@ final class flow_service {
      *
      * @param int $cmid The course-module ID.
      * @param int $slot The slot number.
-     * @return array{heading: string, firstslot: int, isfirst: bool, index: int}|null
+     * @return array{heading: string, firstslot: int, isfirst: bool, index: int, position: int}|null
      *         The level, or null when the slot is unknown.
      */
     public static function level_for_slot(int $cmid, int $slot): ?array {
         foreach (self::get_structure($cmid) as $index => $level) {
+            $position = -1;
             foreach ($level['pages'] as $slots) {
+                $position++;
                 if (in_array($slot, $slots, true)) {
                     return [
                         'heading' => (string)$level['heading'],
                         'firstslot' => (int)$level['firstslot'],
                         'isfirst' => (int)$level['firstslot'] === $slot,
                         'index' => (int)$index,
+                        // Which page of the level, from 0: how far the hero has walked into it.
+                        'position' => $position,
                     ];
                 }
             }

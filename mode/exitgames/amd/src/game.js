@@ -269,10 +269,13 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
         // solved on an earlier visit or before a reload. As in the other two modes.
         var cfg = slotMap[String(currentSlot)] || {};
         var type = cfg.scene && cfg.scene.type ? cfg.scene.type : '';
-        var solvedBefore = currentSlot > 0 && GameCore.isSlotSolved(gameState, currentSlot);
-        if ((type === 'instruction' || solvedBefore) && gameState.navigation) {
-            updateNav({navigation: gameState.navigation});
-        }
+        var showRecord = function() {
+            var solvedBefore = currentSlot > 0 && GameCore.isSlotSolved(gameState, currentSlot);
+            if ((type === 'instruction' || solvedBefore) && gameState.navigation) {
+                updateNav({navigation: gameState.navigation});
+            }
+        };
+        showRecord();
         // The stage counter of a quest or a set of alternatives, as the page opens (issue #9).
         var groupAtLoad = GameCore.groupAtLoad(gameState.config);
         if (groupAtLoad) {
@@ -284,6 +287,13 @@ define(['local_stackmathgame/game_core'], function(GameCore) {
         }
 
         return {
+            /**
+             * The profile or the way on arrived after the stage was built (issue #20, AK04).
+             *
+             * @returns {void}
+             */
+            onLate: showRecord,
+
             /**
              * React to a submit_answer response.
              *

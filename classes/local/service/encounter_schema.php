@@ -106,6 +106,13 @@ final class encounter_schema {
                 $sequence = $mechanics['hero']['sequences'][$state] ?? null;
                 $errors = array_merge($errors, self::check_sequence($sequence, 'hero.' . $state, $assetkeys));
             }
+            // The tool in flight, when the design draws it apart from the throwing hero.
+            if (isset($mechanics['hero']['projectile'])) {
+                $errors = array_merge(
+                    $errors,
+                    self::check_sequence($mechanics['hero']['projectile'], 'hero.projectile', $assetkeys)
+                );
+            }
         }
         $previous = -1;
         foreach ((array)($mechanics['stages'] ?? []) as $i => $stage) {
@@ -119,15 +126,68 @@ final class encounter_schema {
             if (isset($stage['asset']) && !in_array((string)$stage['asset'], $assetkeys, true)) {
                 $errors[] = 'stages.' . $i . ': asset';
             }
-        }
-        foreach ((array)($mechanics['worlds'] ?? []) as $i => $world) {
-            if (!in_array((string)($world['asset'] ?? ''), $assetkeys, true)) {
-                $errors[] = 'worlds.' . $i . ': asset';
+            // A stage may bring the hero's movements in its own gear; a state it leaves out falls back
+            // to the hero's own sequence.
+            foreach ((array)($stage['sequences'] ?? []) as $state => $sequence) {
+                if (!in_array($state, self::HERO_STATES, true)) {
+                    $errors[] = 'stages.' . $i . ': unknown state ' . s((string)$state);
+                    continue;
+                }
+                $errors = array_merge($errors, self::check_sequence($sequence, 'stages.' . $i . '.' . $state, $assetkeys));
             }
-            $w = $world['tileWidth'] ?? 0;
-            $h = $world['tileHeight'] ?? 0;
-            if (!is_int($w) || !is_int($h) || $w < 64 || $h < 64 || $w > 8192 || $h > 4096) {
-                $errors[] = 'worlds.' . $i . ': tile size';
+        }
+        return array_merge($errors, self::check_worlds((array)($mechanics['worlds'] ?? []), $assetkeys));
+    }
+
+    /**
+     * Check the worlds: tiles, the sections that join them, and that they share one ground line.
+     *
+     * The stage scrolls through a level's world and opens with the section that leads into it
+     * ("enter"), so neighbouring pieces have to be drawn to the same scale: the same height, and -
+     * where a design states them - the same horizon and ground line, as shares of the height.
+     *
+     * @param array $worlds The declared worlds, in order.
+     * @param string[] $assetkeys The design's asset slots.
+     * @return string[] Problems.
+     */
+    private static function check_worlds(array $worlds, array $assetkeys): array {
+        $errors = [];
+        $common = [];
+        $joined = (bool)array_filter($worlds, fn($world) => isset($world['enter']));
+        foreach ($worlds as $i => $world) {
+            $pieces = ['worlds.' . $i => $world];
+            if (isset($world['enter'])) {
+                $pieces['worlds.' . $i . '.enter'] = $world['enter'];
+            }
+            foreach ($pieces as $where => $piece) {
+                if (!is_array($piece) || !in_array((string)($piece['asset'] ?? ''), $assetkeys, true)) {
+                    $errors[] = $where . ': asset';
+                }
+                $w = $piece['tileWidth'] ?? 0;
+                $h = $piece['tileHeight'] ?? 0;
+                if (!is_int($w) || !is_int($h) || $w < 64 || $h < 64 || $w > 8192 || $h > 4096) {
+                    $errors[] = $where . ': tile size';
+                    continue;
+                }
+                if ($joined) {
+                    $common['tileHeight'] = $common['tileHeight'] ?? $h;
+                    if ($h !== $common['tileHeight']) {
+                        $errors[] = $where . ': tileHeight differs from the neighbouring section';
+                    }
+                }
+                foreach (['horizon', 'ground'] as $line) {
+                    if (!isset($piece[$line])) {
+                        continue;
+                    }
+                    if (!is_numeric($piece[$line]) || $piece[$line] <= 0 || $piece[$line] >= 1) {
+                        $errors[] = $where . ': ' . $line;
+                        continue;
+                    }
+                    $common[$line] = $common[$line] ?? (float)$piece[$line];
+                    if (abs((float)$piece[$line] - $common[$line]) > 0.01) {
+                        $errors[] = $where . ': ' . $line . ' differs from the neighbouring section';
+                    }
+                }
             }
         }
         return $errors;

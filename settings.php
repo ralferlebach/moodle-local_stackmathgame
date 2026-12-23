@@ -42,7 +42,7 @@ if ($hassiteconfig) {
         'local_stackmathgame/eventlogretentiondays',
         get_string('eventlogretentiondays', 'local_stackmathgame'),
         get_string('eventlogretentiondays_desc', 'local_stackmathgame'),
-        \local_stackmathgame\task\purge_eventlog::DEFAULT_DAYS,
+        (string)\local_stackmathgame\task\purge_eventlog::DEFAULT_DAYS,
         PARAM_INT
     ));
 

@@ -34,6 +34,18 @@ const path = require('path');
 const vm = require('vm');
 
 /**
+ * Add coverage counters to a source.
+ *
+ * @param {string} source The source.
+ * @param {string} file Its absolute path.
+ * @returns {string} The instrumented source.
+ */
+function instrument(source, file) {
+  const { createInstrumenter } = require('istanbul-lib-instrument');
+  return createInstrumenter({ esModules: false, compact: false }).instrumentSync(source, file);
+}
+
+/**
  * Load a Moodle AMD module from source.
  *
  * @param {string} relativePath Path to the source file, relative to the plugin root.
@@ -45,7 +57,12 @@ const vm = require('vm');
  */
 function loadAmd(relativePath, dependencies = {}, globals = {}) {
   const pluginRoot = path.resolve(__dirname, '..', '..');
-  const source = fs.readFileSync(path.join(pluginRoot, relativePath), 'utf8');
+  const file = path.join(pluginRoot, relativePath);
+  let source = fs.readFileSync(file, 'utf8');
+  if (process.env.SMG_JS_COVERAGE) {
+    // npm run coverage: Jest cannot instrument what it does not require itself.
+    source = instrument(source, file);
+  }
 
   let exported = null;
   const sandbox = {
@@ -69,6 +86,10 @@ function loadAmd(relativePath, dependencies = {}, globals = {}) {
     },
   };
 
+  if (process.env.SMG_JS_COVERAGE) {
+    global.__coverage__ = global.__coverage__ || {};
+    sandbox.__coverage__ = global.__coverage__;
+  }
   Object.assign(sandbox, globals);
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: relativePath });

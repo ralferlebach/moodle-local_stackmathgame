@@ -25,12 +25,14 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component  = 'local_stackmathgame';
-$plugin->version    = 2026122200;
+$plugin->version    = 2026122300;
 $plugin->requires   = 2024100700; // Moodle 4.5.
+$plugin->supported  = [405, 502]; // Tested on 4.5, 5.0 and 5.2; later branches run without a promise.
 $plugin->maturity   = MATURITY_ALPHA;
 $plugin->release    = '0.9.0';
+// The oldest versions the test matrix runs with; older ones may work, but nobody has checked.
 $plugin->dependencies = [
-    'qtype_stack'              => ANY_VERSION,
-    'qbehaviour_stackmathgame' => ANY_VERSION,
-    'filter_shortcodes'        => ANY_VERSION,
+    'qtype_stack'              => 2026111800,
+    'qbehaviour_stackmathgame' => 2026090229,
+    'filter_shortcodes'        => 2026102000,
 ];

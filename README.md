@@ -11,15 +11,16 @@ renders it as an RPG, an escape game or a mentor-guided tutorial.
 Requirements
 ------------
 
-This plugin requires Moodle 4.5+.
+This plugin requires Moodle 4.5 or later and is tested on Moodle 4.5, 5.0 and 5.2 (see "Moodle release
+support").
 
-Hard dependencies, all enforced through `version.php`:
+Hard dependencies, all enforced through `version.php` with the oldest version that is tested:
 
-* **qtype_stack** — the question type this plugin is built around. It in turn requires
-  `qbehaviour_adaptivemultipart` and a reachable Maxima installation.
-* **qbehaviour_stackmathgame** — the question behaviour that makes the pageless answer flow
-  possible. A quiz must actually be set to this behaviour, not merely have it installed.
-* **filter_shortcodes** — carries the `[smg…]` shortcodes used in narrative text.
+* **qtype_stack** 4.15.0 (2026111800) — the question type this plugin is built around. It in turn
+  requires `qbehaviour_adaptivemultipart` and further behaviours, and a reachable Maxima installation.
+* **qbehaviour_stackmathgame** 0.5.1 (2026090229) — the question behaviour that makes the pageless
+  answer flow possible. A quiz must actually be set to this behaviour, not merely have it installed.
+* **filter_shortcodes** 1.2.0 (2026102000) — carries the `[smg…]` shortcodes used in narrative text.
 
 Optional integrations, wired through silent-fail bridges: **block_xp** and **block_stash**. If
 they are absent nothing breaks and no error is shown; if they are present, solving a scene can
@@ -99,7 +100,8 @@ The three game modes ship inside this plugin as subplugins under `mode/` and nee
 installation. `qtype_stack`, `qbehaviour_stackmathgame` and `filter_shortcodes` must be present
 before the installation will complete.
 
-See http://docs.moodle.org/en/Installing_plugins for details on installing Moodle plugins.
+See http://docs.moodle.org/en/Installing_plugins for details on installing Moodle plugins, and
+`docs/OPERATION.md` for installing, upgrading, backing up and going back.
 
 
 Usage & Settings
@@ -243,11 +245,13 @@ The game page from the first paint
 
 On an attempt page of a running game the server marks the body `smg-game-pending`, and
 `styles.css` hides the native question area behind the mode's frame until the engine has built
-the stage (`smg-game-ready`) or given up (`smg-game-failed`, standard view). Without JavaScript the
-rules do not apply; if no engine runs at all, the native page is revealed after 8 seconds. A running
-engine takes the frame over before that (`smg-game-booting`), so a slow but successful start does not
-flash the native question: it keeps its own limit of 30 seconds, then shows the standard view once
-and for good.
+the stage (`smg-game-ready`) or given up (`smg-game-failed`, standard view). A small script printed with
+the page holds the frame from the first paint on (`smg-game-booting`): it gives way at once when the
+engine cannot be loaded, and after 30 seconds when it does not arrive; the standard view then stays, a
+late engine does not replace it. So a slow start never flashes the native question. Without JavaScript
+none of this applies; if not even that script runs, the native page is revealed after 8 seconds.
+Profile, narrative and the way on are extras: the stage waits a moment for them, stands without them, and
+takes them when they arrive.
 
 Subplugins
 ----------
@@ -268,9 +272,16 @@ An RPG design can declare encounters in its `mechanics.json` (`"version": 2`): m
 a role (`enemy`, `boss`) and sprite sequences `idle`, `action`, `reaction`, `tamed`, `companion`
 (each: asset key, frames 1-64, fps 1-60, frame size, `anchorY`, `facing`, `loop`); the order in which
 scenes meet them (or pinned slots); `companions.limit` (3, 5 or 7); hero sequences (`idle`, `run`,
-`windup`, `throw`, `recovery`, `celebrate`); gear `stages` by number of tamed machines; and `worlds`
-(one horizontally seamless tile per level). The Studio validates all of it on import
-(`encounter_schema`); a design without encounters keeps the classic RPG. A machine is tamed only by
+`windup`, `throw`, `recovery`, `celebrate`); an optional `projectile`, the thrown tool drawn apart from the hero; gear `stages` by
+number of tamed machines, each with an overlay (`asset`) or movements of its own (`sequences`; a state left
+out falls back to the hero's); and `worlds`, one per level: a horizontally seamless tile, an optional
+section `enter` that leads into it from the world before, and the shares of the height at which `horizon`
+and `ground` lie, which have to agree. Each scene of a level stands half a stage further along its world.
+The Studio validates all of it on import (`encounter_schema`); a design without encounters keeps the
+classic RPG. `php cli/check_design.php --dir=PATH` looks into the files themselves: strip sizes, alpha
+channel, frames that touch their edge, feet off the ground line, seams between sections. Everything that
+moves is only a picture of what the server has already recorded; with reduced motion the end state is
+shown at once, and whether a machine is tamed is also said in words and with a mark. A machine is tamed only by
 the server-confirmed first solve of its scene - nothing on the client pays or tames - and the last n
 tamed encounters follow the hero. `tests/fixtures/designs/rpg_industry` is a synthetic placeholder
 design with the full structure; it is not the commissioned artwork.
@@ -345,7 +356,7 @@ Bug and problem reports / Support requests
 This plugin is carefully developed and thoroughly tested, but bugs and problems can always
 appear.
 
-Please report bugs and problems on Github:
+Please report bugs and problems on Github - security problems as described in `SECURITY.md`:
 https://github.com/ralferlebach/moodle-local_stackmathgame/issues
 
 We will do our best to solve your problems, but please note that due to limited resources we
@@ -373,18 +384,22 @@ feature _requests_.
 Moodle release support
 ----------------------
 
-Due to limited resources, this plugin is only maintained for the most recent major release of
-Moodle as well as the most recent LTS release of Moodle. Bugfixes are backported to the LTS
-release. However, new features and improvements are not necessarily backported to the LTS
-release.
+| Moodle | PHP tested | Databases tested |
+|---|---|---|
+| 4.5 (LTS) | 8.2, 8.3 | PostgreSQL 16, MariaDB 10.11 |
+| 5.0 | 8.2, 8.3, 8.4 | PostgreSQL 16, MariaDB 10.11 |
+| 5.2 | 8.3, 8.4 | PostgreSQL 16, MariaDB 10.11 |
+
+These versions are supported: every change is tested on them, and problems on them are bugs. Moodle 5.1
+lies in between and installs without a warning, but is not tested. Newer versions such as 5.3 are not
+supported yet; a test run on one of them is information, not a promise. Fixes go into the latest version
+of the plugin only.
 
 In practice the supported range is also bounded by `qtype_stack`: this plugin cannot support a
 Moodle version that STACK itself does not.
 
-There may be several weeks after a new major release of Moodle has been published until we can
-do a compatibility check and fix problems if necessary. If you encounter problems with a new
-major release of Moodle — or can confirm that this plugin still works with a new major release —
-please let us know on Github.
+If you encounter problems with a newer major release of Moodle — or can confirm that this plugin works
+with it — please let us know on Github.
 
 
 Translating this plugin
@@ -412,8 +427,13 @@ send us a pull request on Github with modifications.
 Development
 -----------
 
-See `docs/ENTWICKLUNGSUMGEBUNG.md` for the development environment, the local quality gates and
-the session prompts. In short:
+The [repository](https://github.com/ralferlebach/moodle-local_stackmathgame) has everything needed for
+development, which the release package leaves out: the
+[development environment](https://github.com/ralferlebach/moodle-local_stackmathgame/blob/develop/docs/ENTWICKLUNGSUMGEBUNG.md)
+(German), [coverage and static analysis](https://github.com/ralferlebach/moodle-local_stackmathgame/blob/develop/docs/QUALITY.md)
+and [how to contribute](https://github.com/ralferlebach/moodle-local_stackmathgame/blob/develop/CONTRIBUTING.md).
+In the package: `docs/CHANGELOG.md`, `docs/OPERATION.md`, `docs/DEPENDENCIES.md`, `docs/ENTRYPOINTS.md`,
+`docs/ASSET_PROVENANCE.md`. Security problems: `SECURITY.md`. In short:
 
 ```bash
 make check          # PHPCS, PHPDoc, ESLint, Mustache, PHPMD, PHPCPD, PHPUnit

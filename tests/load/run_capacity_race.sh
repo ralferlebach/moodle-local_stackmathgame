@@ -37,25 +37,11 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
     echo "::add-mask::$(get VERIFYTOKEN)"
 fi
 
-args=(
-    -e BASE_URL="$(get BASE_URL)"
-    -e TOKEN="$(get TOKEN)"
-    -e VERIFYTOKEN="$(get VERIFYTOKEN)"
-    -e QUIZID="$(get QUIZID)"
-    -e ATTEMPTID="$(get ATTEMPTID)"
-    -e SLOT="$(get SLOT)"
-    -e SUBMITFIELD="$(get SUBMITFIELD)"
-    -e SEQFIELD="$(get SEQFIELD)"
-    -e EXPECTED_XP="$(get EXPECTED_XP)"
-    -e NODES="$(get NODES)"
-    -e FIELDPREFIX="$(get FIELDPREFIX)"
-    -e VUS="${VUS:-30}"
-)
-if [ -n "${ANSWERS:-}" ]; then
-    args+=(-e ANSWERS="$ANSWERS")
-fi
-if [ -n "${FAULT:-}" ]; then
-    args+=(-e FAULT="$FAULT")
-fi
+# k6 reads its environment (__ENV), so no token is on a command line, where every process list and
+# every logged command would show it.
+for name in BASE_URL TOKEN VERIFYTOKEN QUIZID ATTEMPTID SLOT SUBMITFIELD SEQFIELD EXPECTED_XP NODES FIELDPREFIX; do
+    export "$name=$(get "$name")"
+done
+export VUS="${VUS:-30}" ANSWERS="${ANSWERS:-}" FAULT="${FAULT:-}"
 
-exec k6 run "${args[@]}" "$@" "$(dirname "$0")/stackmathgame-capacity-race.js"
+exec k6 run --include-system-env-vars "$@" "$(dirname "$0")/stackmathgame-capacity-race.js"

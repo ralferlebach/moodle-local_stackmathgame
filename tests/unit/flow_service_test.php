@@ -27,6 +27,7 @@ use local_stackmathgame\local\service\slot_config_schema;
  *
  * @package    local_stackmathgame
  * @covers     \local_stackmathgame\local\service\flow_service
+ * @covers     \local_stackmathgame\local\service\slot_config_schema
  * @copyright  2026 Ralf Erlebach
  * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */

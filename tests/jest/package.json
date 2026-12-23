@@ -4,7 +4,8 @@
   "private": true,
   "description": "Jest unit tests for the local_stackmathgame AMD modules",
   "scripts": {
-    "test": "jest"
+    "test": "jest",
+    "coverage": "SMG_JS_COVERAGE=1 jest --coverage --coverageReporters=json --coverageReporters=lcovonly && node coverage.js"
   },
   "devDependencies": {
     "@jest/environment-jsdom-abstract": "30.5.2",
@@ -12,6 +13,9 @@
     "jsdom": "29.1.1"
   },
   "jest": {
+    "coveragePathIgnorePatterns": [
+      "/tests/jest/"
+    ],
     "testEnvironment": "<rootDir>/jsdom_environment.js",
     "testMatch": [
       "**/*.test.js"

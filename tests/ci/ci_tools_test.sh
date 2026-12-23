@@ -5,6 +5,9 @@
 #   .github/start-db.sh          database from the first registry that serves it, ready before use
 #   .github/show-redacted.sh     a log in the public job log only redacted, nothing when redaction fails
 #   .github/redact-or-withhold.sh  artefacts redacted before upload, deleted when redaction fails
+#   .github/load-params.sh       load workflows: inputs as whole numbers within limits, token masked first
+#   .github/workflows            minimal permissions, actions pinned to a commit, no pasted-in inputs
+#   tools/coverage_gate.php, tools/sbom.py, tools/build_release.sh
 #   .github/php-for-moodle.sh    Games-E2E PHP: declared matrix as in Dev CI, other branches their own minimum
 # Runs offline: git and docker are replaced by stubs, the repository is a local bare repository.
 #   bash tests/ci/ci_tools_test.sh
@@ -207,6 +210,182 @@ check "$rc" 1 "Text-Filter: unbekanntes Format rot"
 unfiltered="$(grep -nE 'npm (test|run e2e)' "$here"/.github/workflows/*.yml | grep -v -- '--stream' | sed 's/:.*//' | sort -u | tr '\n' ' ')"
 check "$unfiltered" "" "jede Playwright-Ausgabe läuft durch den Stream-Filter"
 
+# Re-audit 23.12. (#18): a credential need not sit in one line. Fake values only; every one of them
+# starts with SYNTH, and the pieces of the ones a line break cuts end in CUTPART.
+cat > "$work/multi.in" <<'MULTI'
+before the objects
+{
+  "name": "sesskey",
+  "value": "SYNTHOBJECT0001"
+}
+{ name: 'MoodleSession',
+  value: 'SYNTHNODEPRINT0002' }
+[
+  {
+    "value": "SYNTHREVERSED0003",
+    "domain": "127.0.0.1",
+    "name": "Authorization"
+  }
+]
+Authorization:
+  Bearer SYNTHHEADER0004abcdefgh
+cookie:
+ SYNTHCOOKIE0005CUTPART
+GET /lib/ajax/service.php?sesskey=
+SYNTHURL0006&info=x
+GET /lib/ajax/service.php?sesskey=SYNT
+HURLCUTPART done
+"wstoken": "SYNTHWSTOKEN
+0008CUTPART"
+opts { password: 'SYNTHPASSWORD0009' }
+{\"name\":\"cookie\",
+\"value\":\"SYNTHESCAPED0010\"}
+after the objects
+MULTI
+python3 -I "$red" --stream < "$work/multi.in" > "$work/multi.out"; rc=$?
+check "$rc" 0 "Stream-Filter mehrzeilig: Exit 0"
+grep -qE "SYNT|CUTPART" "$work/multi.out"; check $? 1 "Stream-Filter mehrzeilig: Objekte, Header und geteilte Werte ohne Fake-Wert"
+check "$(grep -cE '^(before|after) the objects$' "$work/multi.out")" 2 "Stream-Filter mehrzeilig: der Rest bleibt lesbar"
+# The same output in small pieces, as a pipe delivers it: the result is the same.
+python3 -c "
+import sys, time
+data = open(sys.argv[1]).read()
+for i in range(0, len(data), 7):
+    sys.stdout.write(data[i:i + 7]); sys.stdout.flush()
+" "$work/multi.in" | python3 -I "$red" --stream > "$work/chunk.out"
+cmp -s "$work/multi.out" "$work/chunk.out"; check $? 0 "Stream-Filter: Chunk-Grenzen aendern nichts"
+# An object that never ends (the run was killed): its sensitive key withholds the rest.
+printf 'ok line\n{ "name": "sesskey",\n  "extra": "SYNTHUNFINISHED0011",\n' | python3 -I "$red" --stream > "$work/open.out"
+grep -q "SYNTH" "$work/open.out"; check $? 1 "Stream-Filter: abgebrochenes Objekt nicht gezeigt"
+grep -q "^ok line$" "$work/open.out"; check $? 0 "Stream-Filter: was davor stand, bleibt"
+# An object longer than the filter holds back: the value behind the limit does not slip through.
+{ echo '{ "name": "sesskey",'; for i in $(seq 1 260); do echo "  \"k$i\": $i,"; done; echo '  "value": "SYNTHBEHINDLIMIT0012" }'; echo "later line"; } \
+  | python3 -I "$red" --stream > "$work/long.out"
+grep -q "SYNTH" "$work/long.out"; check $? 1 "Stream-Filter: Wert hinter der Haltegrenze nicht gezeigt"
+grep -q "^later line$" "$work/long.out"; check $? 0 "Stream-Filter: danach geht es normal weiter"
+# The job token is known by value only: --secret-env works for the stream as well.
+printf 'x\nleak SYNTHJOBTOKEN0013 here\n' | GITHUB_TOKEN=SYNTHJOBTOKEN0013 python3 -I "$red" --secret-env GITHUB_TOKEN --stream > "$work/job.out"
+grep -q "SYNTH" "$work/job.out"; check $? 1 "Stream-Filter: Job-Token am Wert erkannt"
+# A filter that breaks publishes nothing and fails the pipe.
+(set -o pipefail; python3 -I "$work/broken/redact_artifacts.py" --stream < "$work/multi.in" > "$work/brk.out"); check $? 3 "Stream-Filter kaputt: Pipe rot"
+[ -s "$work/brk.out" ]; check $? 1 "Stream-Filter kaputt: nichts veroeffentlicht"
+# The same objects as files on their way to an artefact.
+cp "$work/multi.in" "$work/art/multi.log"; bash "$withhold" "$work/art/multi.log" > /dev/null 2>&1
+if [ -e "$work/art/multi.log" ]; then grep -qE "SYNTH(OBJECT|NODEPRINT|REVERSED|HEADER|PASSWORD|ESCAPED)" "$work/art/multi.log"; check $? 1 "Artefakt mit mehrzeiligen Objekten ohne Fake-Wert"
+else check 0 0 "Artefakt mit mehrzeiligen Objekten zurueckgehalten"; fi
+
+# Load workflows: inputs and token (re-audit 23.12.).
+params="$here/.github/load-params.sh"
+num () { : > "$work/genv"; GITHUB_ENV="$work/genv" INPUT_VUS="$1" bash "$params" number VUS 1 100 > "$work/pout" 2>&1; echo $?; }
+check "$(num 25)" 0 "Lastparameter: ganze Zahl angenommen"
+check "$(cat "$work/genv")" "VUS=25" "Lastparameter: geprueft uebergeben"
+for bad in "" 0 101 -1 1e3 "5;id" "5 6" $'5\nTOKEN=SYNTHINJECT' '$(id)' "5'"; do
+  check "$(num "$bad")" 2 "Lastparameter abgewiesen: $(printf '%q' "$bad" | tr -d 'S')"
+  [ -s "$work/genv" ]; check $? 1 "  und nichts uebernommen"
+done
+tok=SYNTHTOKEN0123456789abcdef0123456789
+seed () { printf "export BASE_URL='%s'\nexport COURSEID='3'\nexport CMID='4'\nexport QUIZID='%s'\nexport TOKEN='%s'\n" "$1" "$2" "$3" > "$work/seed.env"; bash "$params" target "$work/seed.env" "$work/target.env" > "$work/pout" 2>&1; echo $?; }
+check "$(seed http://127.0.0.1:8000 5 "$tok")" 0 "Lastziel: eigene Site angenommen"
+check "$(sed -n 1p "$work/pout")" "::add-mask::$tok" "Token wird vor jeder anderen Ausgabe maskiert"
+check "$(grep -c "$tok" "$work/pout")" 1 "Token steht sonst nirgends in der Ausgabe"
+check "$(stat -c %a "$work/target.env" "$work/target.env.properties" | sort -u)" 600 "Parameterdateien nur fuer den eigenen Benutzer lesbar"
+check "$(. "$work/target.env"; echo "$QUIZID $TOKEN")" "5 $tok" "k6-Parameterdatei vollstaendig"
+check "$(seed https://moodle.example.org 5 "$tok")" 2 "fremde Site als Lastziel abgewiesen"
+check "$(seed "http://127.0.0.1:8000/';id;'" 5 "$tok")" 2 "Shell-Zeichen im Ziel abgewiesen"
+check "$(seed http://127.0.0.1:8000 '5;id' "$tok")" 2 "keine Zahl als Test-ID abgewiesen"
+check "$(seed http://127.0.0.1:8000 5 'short')" 2 "ungueltiges Token abgewiesen"
+grep -q "short" <(grep -v '^::add-mask::' "$work/pout"); check $? 1 "der abgewiesene Wert steht nicht im Log"
+
+# What every workflow has to keep (issue #31): read-only token, pinned actions, no credentials left in
+# the checkout, nothing a person or a branch name controls pasted into a script, no secret in outputs.
+policy="$(python3 -I - "$here"/.github/workflows/*.yml <<'PY'
+import re, sys
+bad = []
+for f in sys.argv[1:]:
+    name = f.split('/')[-1]
+    text = open(f).read()
+    lines = text.split('\n')
+    if not re.search(r'^permissions:\n  contents: read\n(?! )', text, re.M):
+        bad.append(name + ': permissions')
+    if re.search(r'^ +permissions:|write-all|pull_request_target|: write$', text, re.M):
+        bad.append(name + ': mehr Rechte')
+    for i, line in enumerate(lines):
+        m = re.search(r'uses: *(\S+)', line)
+        if m and not re.search(r'@[0-9a-f]{40}$', m.group(1)):
+            bad.append('%s:%d ungepinnt' % (name, i + 1))
+        if m and not re.search(r'# v?\d+\.\d+\.\d+$', line):
+            bad.append('%s:%d ohne Versionsangabe' % (name, i + 1))
+        if m and m.group(1).startswith('actions/checkout@') and 'persist-credentials: false' not in '\n'.join(lines[i:i + 5]):
+            bad.append('%s:%d Zugangsdaten bleiben im Checkout' % (name, i + 1))
+        if re.search(r'token|pass|secret|sesskey', line, re.I) and 'GITHUB_OUTPUT' in line:
+            bad.append('%s:%d Geheimnis in GITHUB_OUTPUT' % (name, i + 1))
+    # Everything that is not under env:/with:/if: and the like is script text.
+    script = None
+    for i, line in enumerate(lines):
+        ind = len(line) - len(line.lstrip())
+        if script is not None and line.strip() and ind <= script:
+            script = None
+        m = re.match(r'^( *)(?:- )?run:(.*)$', line)
+        if m:
+            script = ind
+        if script is not None and re.search(r'\$\{\{\s*(github\.event|inputs|github\.(head_|base_)?ref|github\.token|secrets|steps\.\S*outputs)', line):
+            bad.append('%s:%d Ausdruck im Skript' % (name, i + 1))
+print('; '.join(bad))
+PY
+)"
+check "$policy" "" "Workflow-Regeln: Rechte, Pinning, Checkout, keine eingesetzten Eingaben"
+
+# Coverage gate (issue #32): the plugin's own files decide what a report has to contain. A small plugin
+# with four files, and reports that are right, incomplete, empty, broken, foreign or outdated.
+cov="$work/cov/local/stackmathgame"
+mkdir -p "$cov/tools" "$cov/classes" "$cov/db" "$cov/lang/en" "$cov/tests"
+cp "$here/tools/coverage_gate.php" "$cov/tools/"
+printf "<?php\n\$plugin->component = 'local_stackmathgame';\n" > "$cov/version.php"
+printf '<?php\nfunction a() {\n    $x = 1;\n    return $x;\n}\n' | tee "$cov/lib.php" "$cov/classes/a.php" "$cov/db/upgrade.php" > /dev/null
+echo '<?php' | tee "$cov/lang/en/x.php" "$cov/tests/x_test.php" > /dev/null
+entry () { echo "<file name=\"$cov/$1\"><line num=\"3\" type=\"stmt\" count=\"$2\"/><line num=\"${4:-4}\" type=\"stmt\" count=\"$3\"/><metrics statements=\"2\" coveredstatements=\"$(( ($2 > 0) + ($3 > 0) ))\"/></file>"; }
+clover () { { echo '<?xml version="1.0"?><coverage><project>'; cat; echo '</project></coverage>'; } > "$work/clover.xml"; }
+gate () { php "$cov/tools/coverage_gate.php" "$work/clover.xml" "$@" > "$work/gate.out" 2>&1; echo $?; }
+{ entry lib.php 1 1; entry classes/a.php 1 0; entry db/upgrade.php 0 0; } | clover
+check "$(gate 50)" 0 "Coverage: vollstaendiger Report, 3 von 6 Statements"
+grep -q "Statement-Abdeckung dieses Plugins: 50.00%" "$work/gate.out"; check $? 0 "Coverage: Statements als Statements ausgewiesen"
+grep -q "Ohne jede Abdeckung durch PHPUnit (1): db/upgrade.php" "$work/gate.out"; check $? 0 "Coverage: unbelegte Datei wird genannt"
+check "$(gate 51)" 1 "Coverage: unter dem Mindestwert rot"
+{ entry lib.php 1 1; entry classes/a.php 1 1; } | clover
+check "$(gate 50)" 2 "Coverage: fehlende Datei macht den Report unbrauchbar"
+grep -q "Statements  50.00% (4/8)\|gesamt .*(4/" "$work/gate.out"; check $? 0 "Coverage: fehlende Datei zaehlt mit 0 im Nenner"
+clover < /dev/null; check "$(gate 0)" 2 "Coverage: leerer Report unbrauchbar"
+echo '<coverage><project><file' > "$work/clover.xml"; check "$(gate 0)" 2 "Coverage: abgeschnittener Report unbrauchbar"
+rm "$work/clover.xml"; check "$(gate 0)" 2 "Coverage: fehlender Report unbrauchbar"
+{ entry lib.php 1 1; entry classes/a.php 1 1; entry db/upgrade.php 1 1; entry classes/gone.php 1 1; } | clover
+check "$(gate 0)" 2 "Coverage: Report eines anderen Stands (geloeschte Datei)"
+{ entry lib.php 1 1 99; entry classes/a.php 1 1; entry db/upgrade.php 1 1; } | clover
+check "$(gate 0)" 2 "Coverage: Report eines anderen Stands (Zeile hinter dem Dateiende)"
+{ entry lib.php 1 1; entry classes/a.php 0 0; entry db/upgrade.php 1 1; } | clover
+echo '{"gesamt":{"percent":90}}' > "$work/base.json"
+check "$(gate 50 --baseline="$work/base.json")" 0 "Coverage: Rueckgang gegen die Baseline ist kein neues Gate"
+grep -q "RUECKGANG gegen die Baseline: gesamt 66.67% statt 90.00%" "$work/gate.out"; check $? 0 "Coverage: Rueckgang wird gemeldet"
+
+# The dependency list matches the sources it is made from (issue #31).
+python3 -I "$here/tools/sbom.py" --check > /dev/null 2>&1; check $? 0 "SBOM ist aktuell"
+# What a release package may contain (issue #33): built from a commit, checked before it is written.
+rel="$work/rel"
+mkdir -p "$rel" && (cd "$here" && tar -c --exclude=node_modules --exclude=.git --exclude=e2e-artifacts --exclude=e2e-report --exclude=test-results --exclude=dist .) | tar -x -C "$rel"
+git -C "$rel" init -q
+relcommit () { git -C "$rel" add -A 2>/dev/null; git -C "$rel" -c user.name=t -c user.email=t@t commit -q --allow-empty -m t; }
+relcommit
+build () { bash "$rel/tools/build_release.sh" HEAD "$work/dist" > "$work/rel.out" 2>&1; echo $?; }
+check "$(build)" 0 "Release-Paket gebaut und geprueft"
+first="$(cut -d' ' -f1 "$work"/dist/*.sha256)"; build > /dev/null
+check "$(cut -d' ' -f1 "$work"/dist/*.sha256)" "$first" "gleicher Baum, gleiches ZIP"
+check "$(unzip -Z1 "$(ls "$work"/dist/*.zip)" | cut -d/ -f1 | sort -u)" "stackmathgame" "ein Wurzelordner stackmathgame"
+printf 'See `docs/NOWHERE.md`.\n' >> "$rel/README.md"; relcommit
+check "$(build)" 1 "Verweis auf eine nicht ausgelieferte Datei: kein Paket"
+git -C "$rel" reset -q --hard HEAD~1; echo "ghp_$(printf 'x%.0s' $(seq 1 30))" > "$rel/lang/en/leak.txt"; relcommit
+check "$(build)" 1 "Token-Muster im Baum: kein Paket"
+git -C "$rel" reset -q --hard HEAD~1; sed -i '/^\/tools /d' "$rel/.gitattributes"; relcommit
+check "$(build)" 1 "Entwicklerwerkzeug im Paket: kein Paket"
+
 # PHP for a Games-E2E dispatch: the declared matrix like the Dev CI, any other branch the minimum
 # its own checkout declares (announced, not a gate), and no guess when there is nothing to read.
 phpfor="$here/.github/php-for-moodle.sh"
@@ -217,6 +396,21 @@ printf "<?php\nfunction f() {\n    \$minimumversion = '8.3.0';\n}\n" > "$work/m5
 check "$(bash "$phpfor" "$work/m53" MOODLE_503_STABLE 2>"$work/err")" "php=8.3" "Games-PHP 5.3 aus der Moodle-eigenen Mindestversion"
 grep -q "not in the declared support matrix" "$work/err"; check $? 0 "5.3 als Zusatzlauf ausserhalb der Matrix angekuendigt"
 bash "$phpfor" "$work/none" MOODLE_503_STABLE > /dev/null 2>&1; check $? 1 "ohne lesbare Mindestversion rot statt geraten"
+# PostgreSQL the same way: 16 for the matrix, what the checkout requires for any other branch (5.3: 17).
+pgfor="$here/.github/postgres-for-moodle.sh"
+check "$(bash "$pgfor" "$work/none" MOODLE_405_STABLE 2>/dev/null)" "image=postgres:16" "Games-PostgreSQL 4.5 wie ueberall"
+check "$(bash "$pgfor" "$work/none" MOODLE_502_STABLE 2>/dev/null)" "image=postgres:16" "Games-PostgreSQL 5.2 wie ueberall"
+mkdir -p "$work/m53/public/admin"
+{
+  echo '<COMPATIBILITY_MATRIX>'
+  for v in 4.1:13 5.2:16 5.3:17; do
+    printf '<MOODLE version="%s" requires="4.4">\n<VENDOR name="mariadb" version="10.11" />\n<VENDOR name="postgres" version="%s" />\n</MOODLE>\n' "${v%:*}" "${v#*:}"
+  done
+  echo '</COMPATIBILITY_MATRIX>'
+} > "$work/m53/public/admin/environment.xml"
+check "$(bash "$pgfor" "$work/m53" MOODLE_503_STABLE 2>/dev/null)" "image=postgres:17" "Games-PostgreSQL 5.3 aus Moodles eigener Anforderung"
+check "$(bash "$pgfor" "$work/m53" MOODLE_401_STABLE 2>/dev/null)" "image=postgres:16" "nie aelter als die Matrix"
+bash "$pgfor" "$work/m53" MOODLE_504_STABLE > /dev/null 2>&1; check $? 1 "ohne lesbare Anforderung rot statt geraten"
 # Jest runs even when the audit fails, and both decide the step.
 for wf in moodle-plugin-ci-dev.yml moodle-plugin-ci-main.yml; do
   grep -q 'npm audit --audit-level=high 2>&1 | tee ../../../ci-logs/jest-audit.log || auditstatus=1' "$here/.github/workflows/$wf"

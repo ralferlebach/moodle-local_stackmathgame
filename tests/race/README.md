@@ -33,6 +33,9 @@ Run on a development site with STACK, a CAS, block_stash and the composer develo
 | `fallback_vs_reset_and_new_solve` | answer whose grant and note failed, before the fallback queues | reset; afterwards a new solve whose grant fails | the fallback task carries the old solve's identity: pays nothing, leaves the new note; the new debt is paid once |
 | `pending_vs_reward_change` | answer whose grant failed, before its note | the teacher changes the scene's reward | note and task name the item planned at the solve; neither item paid, `itemchanged` for good |
 | `pending_vs_reset_and_new_solve_local` | as `pending_vs_reset_and_new_solve`, local inventory | | the same, on the local inventory path |
+| `quantity_change_vs_immediate_grant` | answer, before the grant takes the profile lock | the teacher changes the quantity of the same reward | the quantity planned at the solve is paid, once |
+| `quantity_change_vs_pending` | answer whose grant failed, before its note | the same change of quantity | the retry pays the planned quantity, once |
+| `quantity_change_vs_fallback` | answer whose grant and note failed, before the fallback queues | the same change of quantity | the fallback pays the planned quantity, once |
 
 The full list, including the migration and numbering scenarios, is `$scenarios` in `race_runner.php`.
 

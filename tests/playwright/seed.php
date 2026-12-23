@@ -204,6 +204,38 @@ for ($worker = 2; $worker <= $studentworkers; $worker++) {
     smg_seed_user('smgstudent' . $worker, 'Smg-Play-Pass!1', 'student');
 }
 
+/**
+ * Start one attempt of each quiz as a participant of its own, before the browser does.
+ *
+ * STACK computes a question it has never shown with Maxima and stores the answers for good: about a
+ * dozen starts of Maxima, 25 seconds on two idle cores and 44 with two browsers beside them. The first
+ * test to start an attempt paid for that inside its minute and failed as "the game shell does not
+ * appear" (issue #18), although nothing of the game had been asked for yet. That cost belongs to
+ * setting up the site. Nothing is waited for longer, and no test is easier: every one starts an
+ * attempt of its own and waits for the game as before.
+ *
+ * @param int[] $quizids The quizzes.
+ * @return void
+ */
+function smg_seed_fill_cas_cache(array $quizids): void {
+    $user = smg_seed_user('smgwarmup', 'Smg-Warm-Pass!1', 'student');
+    $began = time();
+    foreach ($quizids as $quizid) {
+        $quizobj = \mod_quiz\quiz_settings::create($quizid, $user->id);
+        $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
+        $quba->set_preferred_behaviour($quizobj->get_quiz()->preferredbehaviour);
+        $attempt = quiz_create_attempt($quizobj, 1, false, time(), false, $user->id);
+        quiz_start_new_attempt($quizobj, $quba, $attempt, 1, time());
+        quiz_attempt_save_started($quizobj, $quba, $attempt);
+    }
+    // Standard error: the caller parses what is printed on standard output.
+    fwrite(STDERR, 'STACK answers computed for ' . count($quizids) . ' quizzes in ' . (time() - $began) . " s.\n");
+}
+smg_seed_fill_cas_cache(array_map(
+    static fn($id) => (int)$DB->get_field('course_modules', 'instance', ['id' => $id], MUST_EXIST),
+    [$cmid, $cmidexit, $cmidmentor]
+));
+
 // A manager account for the authenticated accessibility checks of the plugin's own pages.
 // Created on a throwaway CI site only; the specs skip when the variables are absent.
 $manager = $DB->get_record('user', ['username' => 'smga11y'], '*', IGNORE_MISSING);

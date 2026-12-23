@@ -1,0 +1,107 @@
+name: Quality reports
+
+# Coverage of PHP and JavaScript, PHPStan and the source-to-sink scan, weekly and on demand (issue #32).
+# Reports for reading, no merge gate: nothing depends on this workflow. See docs/QUALITY.md.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+
+# The job token only reads the repository; nothing here writes to it (issue #31).
+permissions:
+  contents: read
+
+jobs:
+  reports:
+    name: Coverage and static analysis
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out plugin
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: plugin
+      - name: Start the database (mirrored registries, not Docker Hub only)
+        run: bash plugin/.github/start-db.sh postgres
+      - name: Set up PHP with a coverage driver
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.3'
+          extensions: pgsql, zip, gd, soap, intl
+          coverage: pcov
+          ini-values: max_input_vars=5000
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Initialise moodle-plugin-ci
+        run: |
+          mkdir -p reports
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci 4.5.13
+          echo $(cd ci/bin; pwd) >> $GITHUB_PATH
+          echo $(cd ci/vendor/bin; pwd) >> $GITHUB_PATH
+          sudo locale-gen en_AU.UTF-8
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends maxima maxima-share gnuplot-nox
+      - name: Install Moodle and the plugin ecosystem
+        env:
+          DB: pgsql
+          MOODLE_BRANCH: MOODLE_405_STABLE
+        run: |
+          moodle-plugin-ci add-plugin --branch master maths/moodle-qtype_stack
+          moodle-plugin-ci add-plugin --branch master maths/moodle-qbehaviour_adaptivemultipart
+          moodle-plugin-ci add-plugin --branch master maths/moodle-qbehaviour_dfexplicitvaildate
+          moodle-plugin-ci add-plugin --branch master maths/moodle-qbehaviour_dfcbmexplicitvaildate
+          moodle-plugin-ci add-plugin --branch main maths/moodle-qbank_importasversion
+          moodle-plugin-ci add-plugin --branch main ralferlebach/moodle-qbehaviour_stackmathgame
+          moodle-plugin-ci add-plugin --branch master branchup/moodle-filter_shortcodes
+          moodle-plugin-ci add-plugin --branch master FMCorz/moodle-block_xp
+          moodle-plugin-ci add-plugin --branch master FMCorz/moodle-block_stash
+          moodle-plugin-ci install --plugin ./plugin --db-host=127.0.0.1
+          cd moodle && php "$GITHUB_WORKSPACE/plugin/.github/stack-phpunit-init.php"
+      - name: PHP coverage
+        run: |
+          set -o pipefail
+          cd moodle
+          # The plugin's own configuration: its tests, and tests/coverage.php as the scope.
+          php admin/tool/phpunit/cli/util.php --buildcomponentconfigs > /dev/null
+          vendor/bin/phpunit -c local/stackmathgame/phpunit.xml --coverage-clover ../reports/clover.xml 2>&1 | tail -20
+          php ../plugin/tools/coverage_gate.php ../reports/clover.xml 50 \
+            --baseline=../plugin/tools/coverage-baseline.json --json=../reports/coverage-php.json | tee ../reports/coverage-php.txt
+      - name: JavaScript coverage
+        if: ${{ always() }}
+        run: |
+          set -o pipefail
+          cd plugin/tests/jest
+          npm ci --no-fund
+          npm run coverage 2>&1 | tee ../../../reports/coverage-js.txt
+          cp coverage/coverage-final.json ../../../reports/coverage-js.json
+      - name: Static analysis
+        if: ${{ always() }}
+        run: |
+          # Both run; either one's findings turn the step red, and both reports are kept.
+          mkdir -p "$RUNNER_TEMP/phpstan"
+          composer require --quiet -n -d "$RUNNER_TEMP/phpstan" phpstan/phpstan:2.4.1
+          rc=0
+          MOODLE_ROOT="$PWD/moodle" "$RUNNER_TEMP/phpstan/vendor/bin/phpstan" analyse -c moodle/local/stackmathgame/tools/phpstan.neon --no-progress \
+            --memory-limit=3G > reports/phpstan.txt 2>&1 || rc=1
+          tail -20 reports/phpstan.txt
+          pip install --quiet semgrep==1.190.0
+          bash plugin/tools/static_scan.sh 2>&1 | tee reports/semgrep.txt
+          [ "${PIPESTATUS[0]}" = 0 ] || rc=1
+          exit $rc
+      # Public artefacts: redacted first, withheld if anything is left (issue #18).
+      - name: Redact before upload
+        id: redact1
+        if: ${{ always() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash plugin/.github/redact-or-withhold.sh "reports"
+      - name: Upload the raw reports
+        if: ${{ always() && steps.redact1.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-reports
+          path: reports
+          retention-days: 30
+          if-no-files-found: ignore
