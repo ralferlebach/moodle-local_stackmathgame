@@ -42,7 +42,8 @@ require(__DIR__ . '/../../../../config.php');
 require_once($CFG->libdir . '/clilib.php');
 // The data generators build questions with the question engine's test helpers, which need the
 // development dependencies (PHPUnit) a site installs with composer for its own tests.
-require_once($CFG->dirroot . '/vendor/autoload.php');
+// From Moodle 5.1 on they lie beside public/, not in it.
+require_once((is_dir($CFG->dirroot . '/vendor') ? $CFG->dirroot : dirname($CFG->dirroot)) . '/vendor/autoload.php');
 require_once($CFG->libdir . '/testing/generator/lib.php');
 require_once($CFG->dirroot . '/mod/quiz/locallib.php');
 
@@ -206,6 +207,7 @@ function race_fixture(int $count = 3): array {
  * @return int The attempt ID.
  */
 function race_attempt(array $f, int $number): int {
+    global $DB;
     $quizobj = \mod_quiz\quiz_settings::create($f['quiz']->id, $f['student']->id);
     $quba = \question_engine::make_questions_usage_by_activity('mod_quiz', $quizobj->get_context());
     // As the unit tests do: the shortanswer questions keep the races free of the CAS, and
@@ -214,6 +216,8 @@ function race_attempt(array $f, int $number): int {
     $attempt = quiz_create_attempt($quizobj, $number, false, time(), false, $f['student']->id);
     quiz_start_new_attempt($quizobj, $quba, $attempt, $number, time());
     quiz_attempt_save_started($quizobj, $quba, $attempt);
+    // Open for a while already, as an attempt is by the time somebody answers in it.
+    $DB->set_field('quiz_attempts', 'timestart', time() - 600, ['id' => $attempt->id]);
     return (int)$attempt->id;
 }
 

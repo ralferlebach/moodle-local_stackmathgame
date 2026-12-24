@@ -1176,7 +1176,10 @@ describe('the early game frame (issue #20)', () => {
     expect(document.body.classList.contains('smg-game-ready')).toBe(false);
   });
 
-  test('slow optional answers do not hold the stage back; the mode is told when they arrive', async () => {
+  test.each([
+    ['jq'],
+    ['core/ajax:call'],
+  ])('slow optional answers ("%s") do not hold the stage back; the mode is told when they arrive', async (key) => {
     page(questionHtml(1, { ans1: '' }));
     frame();
     const profile = deferred();
@@ -1192,8 +1195,8 @@ describe('the early game frame (issue #20)', () => {
       local_stackmathgame_prefetch_next_node: () => next.promise,
     } });
     const before = Date.now();
-    // Moodle marks the running requests as pending for as long as they take.
-    M.util.pending_js = ['jq'];
+    // Moodle marks the running requests as pending for as long as they take, since 5.3 by another name.
+    M.util.pending_js = [key];
     expect(await h.engine.init({ quizid: 3, activeslot: 1 })).toBe('ready');
     M.util.pending_js = [];
     expect(Date.now() - before).toBeLessThan(3000);

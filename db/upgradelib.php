@@ -583,6 +583,17 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
  * - A record alone proves nothing (re-audit 23.12.2026): when its attempt was deleted, no recorded
  *   datum ties the entry to it - the entry never stored its attempt - and the only record left near
  *   T may be another question's ("noattempt"). Being the only plausible candidate is no proof.
+ * - A matching request is still only a matching request (re-audit 2026122300): another question answered
+ *   right in the very same second would match as well, and if the entry's own record were lost it would
+ *   be the only one. So the request must also be the only one that can have written the entry. Two
+ *   recorded facts exclude every other, and both are required:
+ *     4. the attempt was open when the entry was written - started before T, not finished before it.
+ *        A player has one open attempt per quiz and only an open attempt takes answers, so no other
+ *        attempt, deleted or not, can have answered at T ("notopen" otherwise);
+ *     5. the scene's history is complete: the entry counts the submissions that wrote it ("attempts"),
+ *        and the log holds exactly that many for this scene. A lost record leaves one too few, a
+ *        record from before a reset one too many ("incomplete" otherwise).
+ *   Where the old data does not show both, the question stays open: the entry is kept apart.
  * - Records that prove the entry for different questions: "ambiguous". Otherwise the reason names
  *   what was missing: "nosolve" (the step was not right), "nograde" (no graded step), "conflict"
  *   (another player's attempt, another question, another state), "notthisrequest" (the attempt's
@@ -597,9 +608,9 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
  * - Entries of activities that no longer exist are left as they are (nothing counts them).
  *
  * Every profile touched gets one migration line listing each decision and its evidence, marked
- * "evidence": "requestbracket"; a profile with that mark is not looked at again, so a second run
+ * "evidence": "onlyrequest"; a profile with that mark is not looked at again, so a second run
  * changes nothing. Entries earlier runs kept apart stay apart: what wider evidence could not prove
- * is not proven by narrower. An entry the 2026122200 run attributed and this one cannot prove is
+ * is not proven by narrower. An entry the 2026122200 or 2026122300 run attributed and this one cannot prove is
  * kept apart with everything it held - its grant ledger, number and the question assumed then
  * ("guessedqbe") - and nothing is taken back: score, XP and items stay with the player.
  *
@@ -616,7 +627,7 @@ function local_stackmathgame_upgrade_backfill_scene_qbe(): array {
  * @param int $onlyprofile One profile only (tests, a later re-run by an administrator); 0 for all.
  * @return array Counts: attributed, confirmed, corrected, unattributed, skipped (entries), profiles (changed).
  */
-function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 2026122300, int $onlyprofile = 0): array {
+function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 2026122400, int $onlyprofile = 0): array {
     global $CFG, $DB;
     require_once($CFG->dirroot . '/question/engine/lib.php');
 
@@ -653,7 +664,7 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
     $records = static function (int $profileid, int $quizid, array $wanted) use ($DB, $recordspan, $gradespan): array {
         $found = [];
         foreach ($wanted as $key => $want) {
-            $found[$key] = ['near' => [], 'earlier' => [], 'before' => false, 'after' => false];
+            $found[$key] = ['near' => [], 'earlier' => [], 'before' => false, 'after' => false, 'count' => 0];
         }
         $rows = $DB->get_recordset(
             'local_stackmathgame_eventlog',
@@ -672,10 +683,11 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
                 if ($want['slot'] !== $logged) {
                     continue;
                 }
+                $found[$key]['count']++;
                 if ($at < $want['time']) {
                     $found[$key]['before'] = true;
                     if ($at >= $want['time'] - $gradespan) {
-                        // A submission logged just before: its graded step is its own, not a later one's.
+                        // A submission logged just before: its graded step is its own.
                         $found[$key]['earlier'][] = [(int)($payload['attemptid'] ?? 0), (int)($payload['slot'] ?? $logged), $at];
                     }
                 } else if ($at > $want['time'] + $recordspan) {
@@ -698,8 +710,9 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
     $loaded = [0, null];
     $attemptof = static function (array $record, int $quizid, int $userid) use ($DB, &$loaded) {
         if ($loaded[0] !== $record['attemptid']) {
+            $fields = 'id, quiz, userid, uniqueid, timestart, timefinish';
             $attempt = $record['attemptid']
-                ? $DB->get_record('quiz_attempts', ['id' => $record['attemptid']], 'id, quiz, userid, uniqueid')
+                ? $DB->get_record('quiz_attempts', ['id' => $record['attemptid']], $fields)
                 : false;
             $quba = null;
             if ($attempt) {
@@ -720,7 +733,7 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
             return 'conflict';
         }
         try {
-            return $quba->get_question_attempt($record['qslot']);
+            return [$quba->get_question_attempt($record['qslot']), $attempt];
         } catch (\Throwable $e) {
             return 'conflict';
         }
@@ -739,10 +752,11 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
         $qbeof,
         $gradespan
     ): string {
-        $qa = $attemptof($record, $quizid, $userid);
-        if (is_string($qa)) {
-            return $qa;
+        $held = $attemptof($record, $quizid, $userid);
+        if (is_string($held)) {
+            return $held;
         }
+        [$qa, $attempt] = $held;
         $qbe = $qbeof($record['questionid']);
         if (!$qbe || (int)($qa->get_question(false)->questionbankentryid ?? 0) !== $qbe) {
             return $qbe ? 'conflict' : 'noquestion';
@@ -785,7 +799,13 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
             }
         }
         // Known when the entry's last submission is this one: its state is what that request wrote.
-        return $state !== '' && $record['state'] !== $state ? 'conflict' : '';
+        if ($state !== '' && $record['state'] !== $state) {
+            return 'conflict';
+        }
+        // The one attempt the player could answer in when the entry was written. Started in that very
+        // second is not enough: an earlier attempt's last request may still have been running.
+        $finished = (int)$attempt->timefinish;
+        return (int)$attempt->timestart < $time && (!$finished || $finished >= $time) ? '' : 'notopen';
     };
     // What a decision rests on: the fields a submission rewrites. A ledger or an owed grant written
     // in the meantime does not change it; a new submission, a reset or a deletion does.
@@ -841,12 +861,16 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
             ];
             if ($time > 0) {
                 $wanted[$act['quizid']][$key] = ['slot' => (int)$slot, 'time' => $time];
-                $kept[$key] = [$solved, $last === $time ? (string)($entrydata['state'] ?? '') : ''];
+                $kept[$key] = [
+                    $solved,
+                    $last === $time ? (string)($entrydata['state'] ?? '') : '',
+                    (int)($entrydata['attempts'] ?? 0),
+                ];
             }
         }
         foreach ($wanted as $quizid => $wants) {
             foreach ($records((int)$profile->id, (int)$quizid, $wants) as $key => $found) {
-                [$solved, $state] = $kept[$key];
+                [$solved, $state, $submissions] = $kept[$key];
                 $proofs = [];
                 $why = '';
                 foreach ($found['near'] as $record) {
@@ -865,9 +889,12 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
                         $why = $why ?: $no;
                     }
                 }
-                if (count($proofs) === 1) {
+                if (count($proofs) === 1 && $found['count'] !== $submissions) {
+                    // A submission of this scene is missing from the log, or one too many is in it.
+                    $plan[$key]['reason'] = 'incomplete';
+                } else if (count($proofs) === 1) {
                     $plan[$key]['proven'] = (int)array_key_first($proofs);
-                    $plan[$key]['basis'] = 'request';
+                    $plan[$key]['basis'] = 'onlyrequest';
                     $plan[$key]['reason'] = '';
                 } else if ($proofs) {
                     $plan[$key]['reason'] = 'ambiguous';
@@ -937,7 +964,7 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
                 $fresh['migrations'][] = [
                     'step' => 'attribute_scene_qbe',
                     'version' => $version,
-                    'evidence' => 'requestbracket',
+                    'evidence' => 'onlyrequest',
                     'time' => time(),
                 ] + array_filter($decisions) + array_filter(['basis' => $basis, 'skipped' => $skipped]);
                 return $fresh;
@@ -961,9 +988,10 @@ function local_stackmathgame_upgrade_attribute_scene_qbe(int $version = 20261223
  *
  * Entries without qbe; entries the 2026121500 step gave a qbe ("given") that no submission has
  * written since; entries an earlier run of the attribution decided - by time alone (its 2026121600
- * form, "attempttime", "requestwindow") or by a record merely near the entry ("submitrecord",
- * 2026122200) - that no submission has written since. Null when the profile was already decided
- * from the request itself ("evidence": "requestbracket"): a second run changes nothing.
+ * form, "attempttime", "requestwindow"), by a record merely near the entry ("submitrecord",
+ * 2026122200) or by a matching request that need not be the only one ("requestbracket",
+ * 2026122300) - that no submission has written since. Null when the profile was already decided
+ * from the only possible request ("evidence": "onlyrequest"): a second run changes nothing.
  *
  * @param array $progress The decoded progressjson.
  * @return array|null Key "cmid:slot" => [cmid, slot, entry, isguess], or null when already decided.
@@ -978,14 +1006,15 @@ function local_stackmathgame_upgrade_scene_candidates(array $progress): ?array {
                 $guessed[(string)$key] = (int)($line['time'] ?? 0);
             }
         } else if ($step === 'attribute_scene_qbe') {
-            if (($line['evidence'] ?? '') === 'requestbracket') {
+            if (($line['evidence'] ?? '') === 'onlyrequest') {
                 return null;
             }
             // Decisions of the earlier runs rested on time alone - the 2026121700 run
             // ("attempttime") even on answers after the entry's time, the 2026122100 run
             // ("requestwindow") on any answer shortly before it - or on a record that was only near
-            // it, even without its attempt (the 2026122200 run, "submitrecord"): what they decided
-            // is checked again against the request itself, like a guess (re-audit 23.12.2026).
+            // it, even without its attempt (the 2026122200 run, "submitrecord") - or on a request that
+            // matched without being the only possible one (the 2026122300 run, "requestbracket"):
+            // what they decided is checked again, like a guess (re-audits 23.12.2026).
             foreach (['attributed', 'confirmed', 'corrected'] as $kind) {
                 foreach (array_keys((array)($line[$kind] ?? [])) as $key) {
                     $recheck[(string)$key] = (int)($line['time'] ?? 0);

@@ -5,7 +5,7 @@
 # phpunit; codeanalysis (phpcs blocking; phpmd/phpcpd advisory) and quality
 # (phpdoc/savepoints/validate) run in parallel and gate ci-complete. PHP-only
 # plugin ships AMD modules, so grunt and mustache run here too. Reduced matrix
-# spanning Moodle 4.5/5.0/5.2 with PHP 8.2-8.4.
+# spanning Moodle 4.5/5.0/5.2/5.3 with PHP 8.2-8.4.
 # The full sequential matrix runs on main via moodle-plugin-ci-main.yml.
 #
 # STACK Math Game has hard plugin dependencies (see version.php); add-plugin pulls the
@@ -415,6 +415,9 @@ jobs:
           - { moodle: MOODLE_405_STABLE, php: '8.2', database: pgsql }
           - { moodle: MOODLE_500_STABLE, php: '8.3', database: mariadb }
           - { moodle: MOODLE_502_STABLE, php: '8.4', database: pgsql }
+          # Moodle 5.3 on both databases it raised the minimum of, one per PHP it supports.
+          - { moodle: MOODLE_503_STABLE, php: '8.3', database: pgsql }
+          - { moodle: MOODLE_503_STABLE, php: '8.4', database: mariadb }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -423,6 +426,8 @@ jobs:
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
         # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
+        env:
+          MOODLE_BRANCH: ${{ matrix.moodle }}
         run: bash plugin/.github/start-db.sh ${{ matrix.database == 'pgsql' && 'postgres' || 'mariadb' }}
       - name: Prepare log directory
         run: mkdir -p ci-logs
@@ -489,6 +494,9 @@ jobs:
           cd moodle
           php "$GITHUB_WORKSPACE/plugin/.github/stack-phpunit-init.php"
 
+      - name: What this run is made with
+        if: ${{ always() }}
+        run: python3 -I plugin/.github/run_manifest.py moodle ci-logs/run-manifest.json
       - name: PHPUnit tests
         if: ${{ always() }}
         run: set -o pipefail; moodle-plugin-ci phpunit --fail-on-warning --testdox 2>&1 | tee ci-logs/phpunit.log
@@ -514,9 +522,17 @@ jobs:
           if-no-files-found: ignore
 
   behat:
-    name: "Behat / MOODLE_405_STABLE / PHP 8.2 / Chrome"
+    name: "Behat / ${{ matrix.moodle }} / PHP ${{ matrix.php }} / Chrome"
     runs-on: ubuntu-22.04
     needs: [lint-php]
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and the newest line: Moodle's own pages, which these scenarios click through, change
+        # most between them (the quiz navigation did, issue #33).
+        include:
+          - { moodle: MOODLE_405_STABLE, php: '8.2' }
+          - { moodle: MOODLE_503_STABLE, php: '8.3' }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -525,12 +541,14 @@ jobs:
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
         # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
+        env:
+          MOODLE_BRANCH: ${{ matrix.moodle }}
         run: bash plugin/.github/start-db.sh mariadb
       - name: Prepare log directory
         run: mkdir -p ci-logs
       - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
-          php-version: '8.2'
+          php-version: ${{ matrix.php }}
           ini-values: max_input_vars=5000
           coverage: none
       - name: Cache Composer downloads
@@ -579,7 +597,7 @@ jobs:
           moodle-plugin-ci install --plugin ./plugin --db-host=127.0.0.1
         env:
           DB: mariadb
-          MOODLE_BRANCH: MOODLE_405_STABLE
+          MOODLE_BRANCH: ${{ matrix.moodle }}
           # Behat drives the runner's own Chrome through its chromedriver, not a Selenium container
           # from Docker Hub (see .github/start-behat-browser.sh); these go into config.php.
           MOODLE_BEHAT_WDHOST: http://localhost:4444
@@ -608,7 +626,7 @@ jobs:
             mkdir -p ci-logs/behat_dump
             cp -a "$GITHUB_WORKSPACE/moodledata/behat_dump/." ci-logs/behat_dump/
           fi
-          { echo "job: behat"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
+          { echo "job: behat (${{ matrix.moodle }} / PHP ${{ matrix.php }})"; echo "status: ${{ job.status }}"; echo "ref: $GITHUB_REF"; echo ""; ls -1 ci-logs; } > ci-logs/summary.txt
           cat ci-logs/summary.txt
       # Public artefacts: redacted first, withheld if anything is left (issue #18).
       - name: Redact before upload
@@ -621,7 +639,7 @@ jobs:
         if: ${{ always() && steps.redact6.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: error-summary-dev-behat
+          name: error-summary-dev-behat-${{ matrix.moodle }}
           path: ci-logs
           retention-days: 7
           if-no-files-found: ignore
@@ -636,7 +654,7 @@ jobs:
         if: ${{ failure() && steps.behat.outcome == 'failure' && steps.redact7.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: behat-screenshots-dev
+          name: behat-screenshots-dev-${{ matrix.moodle }}
           path: ${{ github.workspace }}/moodledata/behat_dump
           retention-days: 7
           if-no-files-found: warn
@@ -693,7 +711,8 @@ jobs:
         run: bash tests/ci/ci_tools_test.sh
 
   ci-complete:
-    name: CI complete
+    # Named apart from the Main workflow's: GitHub tells required checks by name alone (issue #31).
+    name: CI Dev complete
     needs: [lint-php, codeanalysis, lint-js, quality, phpunit, behat, stale-files]
     runs-on: ubuntu-22.04
     if: always()

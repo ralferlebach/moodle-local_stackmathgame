@@ -110,6 +110,21 @@ grep -q -- "-e POSTGRES_USER=moodle -e POSTGRES_PASSWORD=moodle -e POSTGRES_DB=m
 check "$(db postgres postgres@sha256:6efd)" 0 "Digest-gepinntes Image"
 grep -q "^pull one.example/library/postgres@sha256:6efd" "$work/docker.log"; check $? 0 "Digest bleibt erhalten"
 check "$(db oracle)" 2 "unbekannte Datenbank: Aufruf falsch"
+check "$(MOODLE_BRANCH=MOODLE_503_STABLE db postgres)" 0 "Moodle 5.3 auf PostgreSQL"
+grep -q "^run .*/postgres:17$" "$work/docker.log"; check $? 0 "  startet PostgreSQL 17"
+check "$(MOODLE_BRANCH=MOODLE_503_STABLE db mariadb)" 0 "Moodle 5.3 auf MariaDB"
+grep -q "^run .*/mariadb:11.4$" "$work/docker.log"; check $? 0 "  startet MariaDB 11.4"
+check "$(MOODLE_BRANCH=MOODLE_502_STABLE db mariadb)" 0 "Moodle 5.2 auf MariaDB"
+grep -q "^run .*/mariadb:10.11$" "$work/docker.log"; check $? 0 "  bleibt bei MariaDB 10.11"
+# Where the code is, and Composer only where Moodle needs it.
+mkdir -p "$work/l45" "$work/l53/public"; touch "$work/l45/version.php" "$work/l53/public/version.php"
+printf '#!/bin/bash\necho "$*" >> "$STUBDIR/composer.log"\n' > "$work/bin/composer"; chmod +x "$work/bin/composer"
+layout () { STUBDIR="$work" PATH="$work/bin:$PATH" bash "$here/.github/moodle-layout.sh" "$1" 2>/dev/null; }
+check "$(layout "$work/l45")" "$work/l45" "Layout 4.5: Code im Moodle-Ordner"
+[ -e "$work/composer.log" ]; check $? 1 "  ohne Composer"
+check "$(layout "$work/l53")" "$work/l53/public" "Layout 5.3: Code in public/"
+check "$(grep -c -- '--no-dev' "$work/composer.log")" 1 "  Bibliotheken aus Moodles composer.lock"
+layout "$work/none" > /dev/null; check $? 1 "Layout: kein Moodle, rot"
 # Logs in the job log (issue #18): only redacted, and nothing at all when the redaction fails.
 show="$here/.github/show-redacted.sh"
 mkdir -p "$work/logs"
@@ -263,6 +278,48 @@ grep -q "^ok line$" "$work/open.out"; check $? 0 "Stream-Filter: was davor stand
   | python3 -I "$red" --stream > "$work/long.out"
 grep -q "SYNTH" "$work/long.out"; check $? 1 "Stream-Filter: Wert hinter der Haltegrenze nicht gezeigt"
 grep -q "^later line$" "$work/long.out"; check $? 0 "Stream-Filter: danach geht es normal weiter"
+# Re-audit 2026122300 (#18): objects are read, not matched - what is nested in one, and braces, quotes or
+# escapes in its value, change nothing. Each case goes through all three public ways: text, stream, file.
+python3 -I - "$work/shapes" <<'PY'
+import json, os, sys
+v = 'SYNTH{SHAPE}0014'
+pair = lambda name, **more: dict(name=name, **more, value=v)
+shapes = {
+    'nested-then-value': json.dumps(pair('sesskey', metadata={'a': {'b': 1}})),
+    'nested-object-named': json.dumps({'name': 'x', 'metadata': {'name': 'sesskey'}, 'value': v}),
+    'braces-in-value': json.dumps(pair('password')),
+    'unbalanced-brace-in-value': json.dumps({'value': '}' + v + '{"', 'type': 'x', 'name': 'password'}),
+    'printed-over-lines': json.dumps(pair('MoodleSession', metadata={'note': '}'}), indent=2),
+    'escaped-once': json.dumps({'body': json.dumps(pair('cookie', m={'n': [1]}))}),
+    'escaped-twice': json.dumps({'a': json.dumps({'b': json.dumps(pair('token', m={}))})}),
+    'node-print': "{ name: 'sesskey', meta: { a: [ 1, 2 ] }, value: '%s' }" % v,
+    'entries': json.dumps([['sesskey', v], ['info', 'x']]),
+    'map-print': "Map(1) { 'password' => '%s' }" % v,
+    'credential-as-object': json.dumps({'password': {'value': v}}),
+    'html-field': '<input type="hidden" value="%s" name="sesskey">' % v,
+    'html-in-json': json.dumps({'html': '<input name="sesskey" type="hidden" value="%s">' % v}),
+    'multipart': 'Content-Disposition: form-data; name="password"\r\n\r\n%s\r\n--x' % v,
+    'lines': 'name: password\nvalue: %s' % v,
+    'xml': '<KEY name="token"><VALUE>%s</VALUE></KEY>' % v,
+    'after-an-apostrophe': 'don\'t {"name":"password","value":"it\'s %s"}' % v,
+    # Not readable as objects: nothing of them is shown.
+    'unread-cut-off': '{"name":"password","metadata":{"a":1,"value":"%s"' % v,
+    'unread-no-object': '"name":"password" ]] , "value":"%s"' % v,
+}
+os.makedirs(sys.argv[1])
+for name, text in shapes.items():
+    with open(os.path.join(sys.argv[1], name), 'w', newline='') as f:
+        f.write(text + '\n')
+PY
+for shape in "$work"/shapes/*; do
+  n="$(basename "$shape")"; want=0; case "$n" in unread-*) want=1 ;; esac
+  python3 -I "$red" --text < "$shape" > "$work/shape.out" 2> /dev/null; check $? $want "Struktur $n: Text $([ $want = 0 ] && echo redigiert || echo verweigert)"
+  python3 -I "$red" --stream < "$shape" >> "$work/shape.out"; check $? 0 "Struktur $n: Stream laeuft weiter"
+  mkdir -p "$work/up"; cp "$shape" "$work/up/x.log"; bash "$withhold" "$work/up" > /dev/null 2>&1; cat "$work"/up/* >> "$work/shape.out" 2> /dev/null; rm -rf "$work/up"
+  grep -q "SYNTH\|SHAPE" "$work/shape.out"; check $? 1 "Struktur $n: kein Fake-Wert in Text, Stream und Artefakt"
+done
+printf '{"name":"info","metadata":{"a":1},"value":"plain{value}"}\n' | python3 -I "$red" --text | grep -q 'plain{value}'; check $? 0 "Struktur: unbeteiligte Objekte bleiben lesbar"
+
 # The job token is known by value only: --secret-env works for the stream as well.
 printf 'x\nleak SYNTHJOBTOKEN0013 here\n' | GITHUB_TOKEN=SYNTHJOBTOKEN0013 python3 -I "$red" --secret-env GITHUB_TOKEN --stream > "$work/job.out"
 grep -q "SYNTH" "$work/job.out"; check $? 1 "Stream-Filter: Job-Token am Wert erkannt"
@@ -344,7 +401,10 @@ printf "<?php\n\$plugin->component = 'local_stackmathgame';\n" > "$cov/version.p
 printf '<?php\nfunction a() {\n    $x = 1;\n    return $x;\n}\n' | tee "$cov/lib.php" "$cov/classes/a.php" "$cov/db/upgrade.php" > /dev/null
 echo '<?php' | tee "$cov/lang/en/x.php" "$cov/tests/x_test.php" > /dev/null
 entry () { echo "<file name=\"$cov/$1\"><line num=\"3\" type=\"stmt\" count=\"$2\"/><line num=\"${4:-4}\" type=\"stmt\" count=\"$3\"/><metrics statements=\"2\" coveredstatements=\"$(( ($2 > 0) + ($3 > 0) ))\"/></file>"; }
-clover () { { echo '<?xml version="1.0"?><coverage><project>'; cat; echo '</project></coverage>'; } > "$work/clover.xml"; }
+clover () {
+  { echo "<?xml version=\"1.0\"?><coverage generated=\"$(( $(date +%s) + 10 ))\"><project>"; cat; echo '</project></coverage>'; } > "$work/clover.xml"
+  php "$cov/tools/coverage_gate.php" "$work/clover.xml" --stamp="$cov" > /dev/null
+}
 gate () { php "$cov/tools/coverage_gate.php" "$work/clover.xml" "$@" > "$work/gate.out" 2>&1; echo $?; }
 { entry lib.php 1 1; entry classes/a.php 1 0; entry db/upgrade.php 0 0; } | clover
 check "$(gate 50)" 0 "Coverage: vollstaendiger Report, 3 von 6 Statements"
@@ -366,6 +426,36 @@ echo '{"gesamt":{"percent":90}}' > "$work/base.json"
 check "$(gate 50 --baseline="$work/base.json")" 0 "Coverage: Rueckgang gegen die Baseline ist kein neues Gate"
 grep -q "RUECKGANG gegen die Baseline: gesamt 66.67% statt 90.00%" "$work/gate.out"; check $? 0 "Coverage: Rueckgang wird gemeldet"
 
+# Re-audit 2026122300 (#32): the right file names alone are no measurement, and the same line numbers alone
+# are not the same source.
+bare () { echo "<file name=\"$cov/$1\">$2</file>"; }
+none='<metrics statements="0" coveredstatements="0"/>'
+{ bare lib.php "$none"; bare classes/a.php "$none"; bare db/upgrade.php "$none"; } | clover
+check "$(gate 0)" 2 "Coverage: alle Dateien genannt, nichts gemessen"
+{ entry lib.php 1 1; bare classes/a.php "$none"; entry db/upgrade.php 0 0; } | clover
+check "$(gate 50)" 0 "Coverage: einzelne Datei ohne Statements bleibt erlaubt"
+{ entry lib.php 1 1; bare classes/a.php ''; entry db/upgrade.php 1 1; } | clover
+check "$(gate 0)" 2 "Coverage: Datei ohne Zahlen"
+{ entry lib.php 1 1; bare classes/a.php '<metrics statements="-2" coveredstatements="0"/>'; entry db/upgrade.php 1 1; } | clover
+check "$(gate 0)" 2 "Coverage: negative Zahl"
+{ entry lib.php 1 1; bare classes/a.php '<line num="3" type="stmt" count="0"/><metrics statements="1" coveredstatements="1"/>'; entry db/upgrade.php 1 1; } | clover
+check "$(gate 0)" 2 "Coverage: abgedeckt laut Summe, nicht laut Zeilen"
+{ entry lib.php 1 1; bare classes/a.php '<metrics statements="50" coveredstatements="50"/>'; entry db/upgrade.php 1 1; } | clover
+check "$(gate 0)" 2 "Coverage: Summe ohne gemessene Zeilen"
+{ entry lib.php 1 1; entry lib.php 1 1; entry classes/a.php 1 1; entry db/upgrade.php 1 1; } | clover
+check "$(gate 0)" 2 "Coverage: Datei doppelt"
+{ entry lib.php 0 0; entry classes/a.php 0 0; entry db/upgrade.php 0 0; } | clover
+check "$(gate 0)" 2 "Coverage: kein einziges ausgefuehrtes Statement"
+{ entry lib.php 1 1; entry classes/a.php 1 1; entry db/upgrade.php 1 1; } | clover
+check "$(gate 50)" 0 "Coverage: gueltiger Report mit Stempel"
+sed -i 's/\$x = 1;/$x = 2;/' "$cov/classes/a.php"
+check "$(gate 50)" 2 "Coverage: gleich lange, andere Quelle"
+grep -q "anderer Stand von: classes/a.php" "$work/gate.out"; check $? 0 "Coverage: abweichende Datei wird genannt"
+sed -i 's/\$x = 2;/$x = 1;/' "$cov/classes/a.php"
+check "$(gate 50)" 0 "Coverage: wieder derselbe Stand"
+echo '<!-- x -->' >> "$work/clover.xml"; check "$(gate 50)" 2 "Coverage: Stempel eines anderen Reports"
+rm "$work/clover.xml.source.json"; check "$(gate 50)" 2 "Coverage: Report ohne Stempel"
+
 # The dependency list matches the sources it is made from (issue #31).
 python3 -I "$here/tools/sbom.py" --check > /dev/null 2>&1; check $? 0 "SBOM ist aktuell"
 # What a release package may contain (issue #33): built from a commit, checked before it is written.
@@ -386,6 +476,58 @@ check "$(build)" 1 "Token-Muster im Baum: kein Paket"
 git -C "$rel" reset -q --hard HEAD~1; sed -i '/^\/tools /d' "$rel/.gitattributes"; relcommit
 check "$(build)" 1 "Entwicklerwerkzeug im Paket: kein Paket"
 
+# Installing the package (issue #33, re-audit 2026122300): php is a stub that answers like Moodle's scripts,
+# or fails where $BREAK says; a failure of any step, a missing manifest or a wrong version is red.
+git -C "$rel" reset -q --hard HEAD~1; build > /dev/null
+pkgzip="$(ls "$work"/dist/*.zip)"; pkgver="$(basename "$pkgzip" .zip)"; pkgver="${pkgver##*_}"
+mkdir -p "$work/phpbin" "$work/site/local"; cp "$pkgzip" "$pkgzip.sha256" "${pkgzip%.zip}.manifest.txt" "$work/"
+cat > "$work/phpbin/php" <<'STUB'
+#!/bin/bash
+script="$(basename "$1")"
+case "$script" in
+  install_database.php) [ "$BREAK" = install ] && { echo "Fatal error"; exit 1; }; echo "Installation completed successfully." ;;
+  upgrade.php)
+    n=$(cat "$STUBDIR/upgrades" 2>/dev/null || echo 0); echo $((n + 1)) > "$STUBDIR/upgrades"
+    [ "$BREAK" = upgrade ] && [ "$n" = 0 ] && { echo "Exception - local_stackmathgame"; exit 1; }
+    [ "$BREAK" = again ] && [ "$n" = 1 ] && echo "-->local_stackmathgame"
+    echo "No upgrade needed for the installed version" ;;
+  cfg.php) case "$*" in
+      *stackmathgamemode_rpg*) [ "$BREAK" = mode ] && { echo 2020010100; exit 0; }; [ "$BREAK" = gone ] && exit 3 ;; esac
+    echo "$PKGVER" ;;
+  check_database_schema.php) line="$(printf -- '-%.0s' $(seq 79))"
+    case "$BREAK" in
+      schema) printf '%s\nlocal_stackmathgame_profile\n * column '"'x'"' is missing\n%s\n' "$line" "$line"; exit 1 ;;
+      foreign) printf '%s\nqtype_other\n * column '"'x'"' is missing\n%s\n' "$line" "$line"; exit 1 ;;
+      schemadb) echo "Error: Database connection failed"; exit 1 ;;
+      schemafatal) echo "PHP Fatal error:  Uncaught Error"; exit 255 ;;
+    esac
+    echo "Database structure is ok." ;;
+esac
+STUB
+chmod +x "$work/phpbin/php"
+inst () { rm -f "$work/upgrades"; BREAK="$1" STUBDIR="$work" PKGVER="$pkgver" SMG_ADMINPASS=x PATH="$work/phpbin:$PATH" \
+  bash "$here/.github/install-release.sh" "$work/$(basename "$pkgzip")" "$work/site" "$2" > "$work/inst.out" 2>&1; echo $?; }
+check "$(inst '' fresh)" 0 "Installation: vollstaendiges Paket, alles geprueft"
+check "$(inst '' upgrade)" 0 "Upgrade: vollstaendiges Paket, alles geprueft"
+check "$(inst install fresh)" 1 "Installation bricht ab: rot"
+check "$(inst upgrade upgrade)" 1 "Upgrade bricht ab: rot, auch wenn ein zweiter Lauf gelaenge"
+check "$(inst again upgrade)" 1 "zweiter Upgradelauf hat noch zu tun: rot"
+check "$(inst mode upgrade)" 1 "Modus in anderer Version als im Paket: rot"
+grep -q "stackmathgamemode_rpg: installiert ist 2020010100, im Paket $pkgver" "$work/inst.out"; check $? 0 "  und benannt"
+check "$(inst gone upgrade)" 1 "Modus nicht installiert: rot"
+check "$(inst schema upgrade)" 1 "Schemaabweichung im Plugin: rot"
+check "$(inst schemadb upgrade)" 1 "Schemapruefung ohne Datenbank: rot statt Schema in Ordnung"
+check "$(inst schemafatal upgrade)" 1 "Schemapruefung abgestuerzt: rot"
+check "$(inst foreign upgrade)" 0 "Abweichung nur in fremden Tabellen: nicht diesem Paket angelastet"
+grep -q "::warning::.*qtype_other" "$work/inst.out"; check $? 0 "  aber benannt"
+mv "$work/$(basename "$pkgzip" .zip).manifest.txt" "$work/m"; check "$(inst '' upgrade)" 1 "ohne Manifest: rot"
+sed '$d' "$work/m" > "$work/$(basename "$pkgzip" .zip).manifest.txt"; check "$(inst '' upgrade)" 1 "Manifest unvollstaendig: rot"
+sed '3s/^./x/' "$work/m" > "$work/$(basename "$pkgzip" .zip).manifest.txt"; check "$(inst '' upgrade)" 1 "Manifest mit falscher Summe: rot"
+mv "$work/m" "$work/$(basename "$pkgzip" .zip).manifest.txt"; mv "$work/$(basename "$pkgzip").sha256" "$work/s"
+check "$(inst '' upgrade)" 1 "ohne Pruefsumme: rot"
+mv "$work/s" "$work/$(basename "$pkgzip").sha256"; printf 'x' >> "$work/$(basename "$pkgzip")"
+check "$(inst '' upgrade)" 1 "veraendertes Paket: rot"
+
 # PHP for a Games-E2E dispatch: the declared matrix like the Dev CI, any other branch the minimum
 # its own checkout declares (announced, not a gate), and no guess when there is nothing to read.
 phpfor="$here/.github/php-for-moodle.sh"
@@ -393,10 +535,12 @@ check "$(bash "$phpfor" "$work/none" MOODLE_405_STABLE 2>/dev/null)" "php=8.2" "
 check "$(bash "$phpfor" "$work/none" MOODLE_502_STABLE 2>/dev/null)" "php=8.4" "Games-PHP 5.2 wie Dev-CI"
 mkdir -p "$work/m53/public/lib"
 printf "<?php\nfunction f() {\n    \$minimumversion = '8.3.0';\n}\n" > "$work/m53/public/lib/phpminimumversionlib.php"
-check "$(bash "$phpfor" "$work/m53" MOODLE_503_STABLE 2>"$work/err")" "php=8.3" "Games-PHP 5.3 aus der Moodle-eigenen Mindestversion"
-grep -q "not in the declared support matrix" "$work/err"; check $? 0 "5.3 als Zusatzlauf ausserhalb der Matrix angekuendigt"
-bash "$phpfor" "$work/none" MOODLE_503_STABLE > /dev/null 2>&1; check $? 1 "ohne lesbare Mindestversion rot statt geraten"
-# PostgreSQL the same way: 16 for the matrix, what the checkout requires for any other branch (5.3: 17).
+check "$(bash "$phpfor" "$work/none" MOODLE_503_STABLE 2>"$work/err")" "php=8.3" "Games-PHP 5.3 wie Dev-CI"
+[ -s "$work/err" ]; check $? 1 "5.3 gehoert zur Matrix: keine Warnung"
+check "$(bash "$phpfor" "$work/m53" MOODLE_504_STABLE 2>"$work/err")" "php=8.3" "Games-PHP einer neueren Linie aus ihrer eigenen Mindestversion"
+grep -q "not in the declared support matrix" "$work/err"; check $? 0 "neuere Linie als Zusatzlauf ausserhalb der Matrix angekuendigt"
+bash "$phpfor" "$work/none" MOODLE_504_STABLE > /dev/null 2>&1; check $? 1 "ohne lesbare Mindestversion rot statt geraten"
+# PostgreSQL the same way: 16 for the matrix, 17 for 5.3, what the checkout requires for any other branch.
 pgfor="$here/.github/postgres-for-moodle.sh"
 check "$(bash "$pgfor" "$work/none" MOODLE_405_STABLE 2>/dev/null)" "image=postgres:16" "Games-PostgreSQL 4.5 wie ueberall"
 check "$(bash "$pgfor" "$work/none" MOODLE_502_STABLE 2>/dev/null)" "image=postgres:16" "Games-PostgreSQL 5.2 wie ueberall"
@@ -408,7 +552,7 @@ mkdir -p "$work/m53/public/admin"
   done
   echo '</COMPATIBILITY_MATRIX>'
 } > "$work/m53/public/admin/environment.xml"
-check "$(bash "$pgfor" "$work/m53" MOODLE_503_STABLE 2>/dev/null)" "image=postgres:17" "Games-PostgreSQL 5.3 aus Moodles eigener Anforderung"
+check "$(bash "$pgfor" "$work/m53" MOODLE_503_STABLE 2>/dev/null)" "image=postgres:17" "Games-PostgreSQL 5.3 wie in der CI-Matrix"
 check "$(bash "$pgfor" "$work/m53" MOODLE_401_STABLE 2>/dev/null)" "image=postgres:16" "nie aelter als die Matrix"
 bash "$pgfor" "$work/m53" MOODLE_504_STABLE > /dev/null 2>&1; check $? 1 "ohne lesbare Anforderung rot statt geraten"
 # Jest runs even when the audit fails, and both decide the step.

@@ -1,8 +1,8 @@
 {
     "gesamt": {
-        "statements": 8214,
-        "covered": 5461,
-        "percent": 66.48
+        "statements": 8430,
+        "covered": 5600,
+        "percent": 66.43
     },
     "Backup und Restore": {
         "statements": 175,
@@ -20,23 +20,23 @@
         "percent": 76.12
     },
     "Fortschritt, Belohnung, Navigation": {
-        "statements": 2667,
-        "covered": 2339,
-        "percent": 87.7
+        "statements": 2813,
+        "covered": 2464,
+        "percent": 87.59
     },
     "Datenschutz, Tasks, Lebenszyklus": {
-        "statements": 436,
-        "covered": 376,
-        "percent": 86.24
+        "statements": 439,
+        "covered": 379,
+        "percent": 86.33
     },
     "Einstiegsseiten, lib.php, CLI": {
-        "statements": 543,
+        "statements": 596,
         "covered": 2,
-        "percent": 0.37
+        "percent": 0.34
     },
     "Datenbankdefinition und Upgrade": {
-        "statements": 1113,
-        "covered": 556,
-        "percent": 49.96
+        "statements": 1127,
+        "covered": 567,
+        "percent": 50.31
     }
 }

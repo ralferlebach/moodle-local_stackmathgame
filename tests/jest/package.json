@@ -5,7 +5,7 @@
   "description": "Jest unit tests for the local_stackmathgame AMD modules",
   "scripts": {
     "test": "jest",
-    "coverage": "SMG_JS_COVERAGE=1 jest --coverage --coverageReporters=json --coverageReporters=lcovonly && node coverage.js"
+    "coverage": "SMG_JS_COVERAGE=1 jest --coverage --coverageReporters=json --coverageReporters=lcovonly && node coverage.js --stamp && node coverage.js"
   },
   "devDependencies": {
     "@jest/environment-jsdom-abstract": "30.5.2",

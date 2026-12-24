@@ -21,6 +21,7 @@ const { test, expect } = require('@playwright/test');
 const {
   check, goToQuestion, helper, next, typeAnswer, typeChain, waitForGame, waitForValidation,
 } = require('./support/play');
+const { coreConsoleReports } = require('./support/artifact-summary');
 const system = require('./support/system');
 const ui = require('./support/ui');
 
@@ -88,11 +89,13 @@ test('eight encounters: tamed only by right answers, the last three follow the h
   expect(seed.blockers).toEqual([]);
 
   const problems = [];
+  const corereport = coreConsoleReports();
   page.on('console', (msg) => {
     // A font download that the page's own reload cancels is reported by Firefox as an error with
     // NS_BINDING_ABORTED (2152398850); it is the navigation, not a missing file - a missing file is
     // caught by the response check below.
-    if (msg.type() === 'error' && !/downloadable font: download failed .*status=2152398850/.test(msg.text())) {
+    if (msg.type() === 'error' && !corereport(msg.text())
+      && !/downloadable font: download failed .*status=2152398850/.test(msg.text())) {
       problems.push(`console: ${msg.text()}`);
     }
   });

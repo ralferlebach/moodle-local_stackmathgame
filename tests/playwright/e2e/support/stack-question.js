@@ -26,13 +26,25 @@ const CATEGORY = 'StackMathGame E2E Fixtures';
  * Import the fixture questions into the course's question bank, through the interface.
  *
  * Starts on the course page and goes there as a teacher does: "More", "Question bank", then
- * "Import" in the bank's own navigation.
+ * "Import" in the bank's own navigation. From Moodle 5.0 on a course has several banks: the entry is called
+ * "Question banks" and opens their list; the course's own one is created there with its button, once.
  *
  * @param {import('@playwright/test').Page} page The page, on the course.
  * @param {string} fixture Absolute path of the Moodle XML file.
  */
 async function importQuestions(page, fixture) {
-  await ui.secondaryNav(page, 'Question bank');
+  await ui.secondaryNav(page, /^\s*Question banks?\s*$/);
+  const heading = page.getByRole('heading', { name: /banks in this course/i }).first();
+  if (await heading.isVisible().catch(() => false)) {
+    const shared = page.locator('.shared-banks a').first();
+    if (!(await shared.isVisible().catch(() => false))) {
+      await page.getByRole('button', { name: /Create default question bank/i }).click();
+      await ui.settle(page);
+    }
+    await expect(shared, 'The course has no question bank, not even a new one').toBeVisible({ timeout: 30000 });
+    await shared.click();
+    await ui.settle(page);
+  }
   await ui.tertiaryNav(page, 'Import');
 
   const format = page.locator('#id_format_xml');

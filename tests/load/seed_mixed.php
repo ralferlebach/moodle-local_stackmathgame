@@ -32,7 +32,6 @@ define('CLI_SCRIPT', true);
 require(__DIR__ . '/../../../../config.php');
 require_once($CFG->dirroot . '/course/lib.php');
 require_once($CFG->dirroot . '/user/lib.php');
-require_once($CFG->dirroot . '/lib/externallib.php');
 require_once($CFG->dirroot . '/mod/quiz/locallib.php');
 require_once($CFG->dirroot . '/question/format/xml/format.php');
 require_once($CFG->libdir . '/clilib.php');
@@ -122,7 +121,7 @@ for ($p = 1; $p <= $players; $p++) {
         $DB->insert_records('local_stackmathgame_eventlog', $chunk);
     }
     $out[] = [
-        'token' => external_generate_token(EXTERNAL_TOKEN_PERMANENT, $service, $userid, $system),
+        'token' => \core_external\util::generate_token(EXTERNAL_TOKEN_PERMANENT, $service, $userid, $system),
         'attemptid' => (int)$attempt->id,
         'prefix' => substr($field, 0, strpos($field, ':') + 1),
     ];

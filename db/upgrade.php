@@ -312,17 +312,23 @@ function xmldb_local_stackmathgame_upgrade(int $oldversion): bool {
     }
 
     if ($oldversion < 2026122300) {
+        // Queued the scene decision by a matching request; one that another question's answer in the same
+        // second could match as well. Decided again by the 2026122400 task below.
+        upgrade_plugin_savepoint(true, 2026122300, 'local', 'stackmathgame');
+    }
+
+    if ($oldversion < 2026122400) {
         // Each scene without a question of its own, each earlier guess and each decision of the
-        // earlier runs (2026122200 included) is decided against the request that wrote it: the log
-        // record, its attempt and the graded step around the entry's time; what that does not prove
-        // is kept apart as unattributed, with its data (issue #22, AK04, re-audit 23.12.2026).
-        // Then scenes solved before 2026121700 get their acquisition number (issue #30). Both run as
-        // an adhoc task, not here: the decision reads attempts through the question engine, which
+        // earlier runs (2026122300 included) is decided against the only request that can have written
+        // it: the log record, the attempt open at that moment, its graded step and the scene's complete
+        // history; what that does not prove is kept apart as unattributed, with its data (issue #22,
+        // AK04). Then scenes solved before 2026121700 get their acquisition number (issue #30). Both run
+        // as an adhoc task, not here: the decision reads attempts through the question engine, which
         // fails with the caches an upgrade disables; and both write each profile under its lock on a
         // fresh read (issue #22, AK05). See \local_stackmathgame\task\attribute_scenes.
-        \local_stackmathgame\task\attribute_scenes::queue(2026122300);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122400);
         mtrace('local_stackmathgame: scene identity and acquisition numbers queued as an adhoc task (next cron run)');
-        upgrade_plugin_savepoint(true, 2026122300, 'local', 'stackmathgame');
+        upgrade_plugin_savepoint(true, 2026122400, 'local', 'stackmathgame');
     }
 
     return true;

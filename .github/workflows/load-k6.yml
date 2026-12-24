@@ -122,6 +122,9 @@ jobs:
           bash "$GITHUB_WORKSPACE/plugin/.github/load-params.sh" target "$RUNNER_TEMP/seed.env" "$RUNNER_TEMP/target.env"
       - name: Set up k6
         uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
+        with:
+          # Fixed like every other tool (docs/DEPENDENCIES.md); the action would take the newest.
+          k6-version: '2.4.0'
       - name: Run load plan
         run: |
           set -o pipefail

@@ -6,8 +6,8 @@
 # Prints one line "image=postgres:<major>" (append it to $GITHUB_OUTPUT).
 #
 # Why: a MOODLE_503_STABLE dispatch on 23.12.2026 died in the installer - Moodle 5.3 requires
-# PostgreSQL 17, the workflow started 16 for every branch. The declared support matrix keeps 16, the
-# version all of CI runs on. Any other branch gets what its own admin/environment.xml requires, at least
+# PostgreSQL 17, the workflow started 16 for every branch. The declared support matrix gets the version
+# start-db.sh starts for it: 16, and 17 for Moodle 5.3. Any other branch gets what its own admin/environment.xml requires, at least
 # 16; when that cannot be read the step fails instead of guessing. Whether such a run says anything
 # about support: php-for-moodle.sh announces it as an additional run, not a gate.
 set -euo pipefail
@@ -15,6 +15,7 @@ moodle="${1:?moodle dir}"
 branch="${2:?moodle branch}"
 case "$branch" in
     MOODLE_405_STABLE | MOODLE_500_STABLE | MOODLE_502_STABLE) echo "image=postgres:16"; exit 0 ;;
+    MOODLE_503_STABLE) echo "image=postgres:17"; exit 0 ;;
 esac
 xml="$moodle/admin/environment.xml"
 [ -f "$moodle/public/admin/environment.xml" ] && xml="$moodle/public/admin/environment.xml"

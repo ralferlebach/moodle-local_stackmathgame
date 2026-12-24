@@ -7,7 +7,7 @@
    "type": "application",
    "bom-ref": "local_stackmathgame",
    "name": "local_stackmathgame",
-   "version": "2026122300",
+   "version": "2026122400",
    "licenses": [
     {
      "license": {
@@ -18,6 +18,174 @@
   }
  },
  "components": [
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/composer/pcre@3.4.0",
+   "name": "composer/pcre",
+   "version": "3.4.0",
+   "purl": "pkg:composer/composer/pcre@3.4.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/composer/xdebug-handler@3.0.5",
+   "name": "composer/xdebug-handler",
+   "version": "3.0.5",
+   "purl": "pkg:composer/composer/xdebug-handler@3.0.5",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/dealerdirect/phpcodesniffer-composer-installer@v1.2.1",
+   "name": "dealerdirect/phpcodesniffer-composer-installer",
+   "version": "v1.2.1",
+   "purl": "pkg:composer/dealerdirect/phpcodesniffer-composer-installer@v1.2.1",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/laravel-zero/phar-updater@v1.1.1",
+   "name": "laravel-zero/phar-updater",
+   "version": "v1.1.1",
+   "purl": "pkg:composer/laravel-zero/phar-updater@v1.1.1",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/marcj/topsort@2.0.0",
+   "name": "marcj/topsort",
+   "version": "2.0.0",
+   "purl": "pkg:composer/marcj/topsort@2.0.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/moodlehq/moodle-cs@v3.9.2",
+   "name": "moodlehq/moodle-cs",
+   "version": "v3.9.2",
+   "purl": "pkg:composer/moodlehq/moodle-cs@v3.9.2",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-2.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/moodlehq/moodle-local_ci@v1.1.4",
+   "name": "moodlehq/moodle-local_ci",
+   "version": "v1.1.4",
+   "purl": "pkg:composer/moodlehq/moodle-local_ci@v1.1.4",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/moodlehq/moodle-local_moodlecheck@1.3.2",
+   "name": "moodlehq/moodle-local_moodlecheck",
+   "version": "1.3.2",
+   "purl": "pkg:composer/moodlehq/moodle-local_moodlecheck@1.3.2",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
   {
    "type": "library",
    "bom-ref": "pkg:composer/moodlehq/moodle-plugin-ci@4.5.13",
@@ -35,6 +203,805 @@
     {
      "license": {
       "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/mustache/mustache@v2.14.2",
+   "name": "mustache/mustache",
+   "version": "v2.14.2",
+   "purl": "pkg:composer/mustache/mustache@v2.14.2",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/nikic/php-parser@v5.9.0",
+   "name": "nikic/php-parser",
+   "version": "v5.9.0",
+   "purl": "pkg:composer/nikic/php-parser@v5.9.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/pdepend/pdepend@2.16.2",
+   "name": "pdepend/pdepend",
+   "version": "2.16.2",
+   "purl": "pkg:composer/pdepend/pdepend@2.16.2",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/php-parallel-lint/php-console-color@v1.0.1",
+   "name": "php-parallel-lint/php-console-color",
+   "version": "v1.0.1",
+   "purl": "pkg:composer/php-parallel-lint/php-console-color@v1.0.1",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-2-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/php-parallel-lint/php-console-highlighter@v1.0.0",
+   "name": "php-parallel-lint/php-console-highlighter",
+   "version": "v1.0.0",
+   "purl": "pkg:composer/php-parallel-lint/php-console-highlighter@v1.0.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/php-parallel-lint/php-parallel-lint@v1.4.0",
+   "name": "php-parallel-lint/php-parallel-lint",
+   "version": "v1.4.0",
+   "purl": "pkg:composer/php-parallel-lint/php-parallel-lint@v1.4.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-2-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/phpcsstandards/phpcsextra@1.5.1",
+   "name": "phpcsstandards/phpcsextra",
+   "version": "1.5.1",
+   "purl": "pkg:composer/phpcsstandards/phpcsextra@1.5.1",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "LGPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/phpcsstandards/phpcsutils@1.2.3",
+   "name": "phpcsstandards/phpcsutils",
+   "version": "1.2.3",
+   "purl": "pkg:composer/phpcsstandards/phpcsutils@1.2.3",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "LGPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/phpmd/phpmd@2.15.0",
+   "name": "phpmd/phpmd",
+   "version": "2.15.0",
+   "purl": "pkg:composer/phpmd/phpmd@2.15.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:composer/phpstan/phpstan@2.4.1",
+   "name": "phpstan/phpstan",
+   "version": "2.4.1",
+   "purl": "pkg:composer/phpstan/phpstan@2.4.1",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (static analysis)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/phpunit/php-file-iterator@3.0.6",
+   "name": "phpunit/php-file-iterator",
+   "version": "3.0.6",
+   "purl": "pkg:composer/phpunit/php-file-iterator@3.0.6",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/phpunit/php-timer@5.0.3",
+   "name": "phpunit/php-timer",
+   "version": "5.0.3",
+   "purl": "pkg:composer/phpunit/php-timer@5.0.3",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/psr/container@1.1.2",
+   "name": "psr/container",
+   "version": "1.1.2",
+   "purl": "pkg:composer/psr/container@1.1.2",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/psr/log@1.1.4",
+   "name": "psr/log",
+   "version": "1.1.4",
+   "purl": "pkg:composer/psr/log@1.1.4",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/sebastian/cli-parser@1.0.2",
+   "name": "sebastian/cli-parser",
+   "version": "1.0.2",
+   "purl": "pkg:composer/sebastian/cli-parser@1.0.2",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/sebastian/phpcpd@6.0.3",
+   "name": "sebastian/phpcpd",
+   "version": "6.0.3",
+   "purl": "pkg:composer/sebastian/phpcpd@6.0.3",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/sebastian/version@3.0.2",
+   "name": "sebastian/version",
+   "version": "3.0.2",
+   "purl": "pkg:composer/sebastian/version@3.0.2",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/squizlabs/php_codesniffer@4.0.4",
+   "name": "squizlabs/php_codesniffer",
+   "version": "4.0.4",
+   "purl": "pkg:composer/squizlabs/php_codesniffer@4.0.4",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "BSD-3-Clause"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/config@v5.4.56",
+   "name": "symfony/config",
+   "version": "v5.4.56",
+   "purl": "pkg:composer/symfony/config@v5.4.56",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/console@v5.4.55",
+   "name": "symfony/console",
+   "version": "v5.4.55",
+   "purl": "pkg:composer/symfony/console@v5.4.55",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/dependency-injection@v5.4.48",
+   "name": "symfony/dependency-injection",
+   "version": "v5.4.48",
+   "purl": "pkg:composer/symfony/dependency-injection@v5.4.48",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/deprecation-contracts@v2.5.4",
+   "name": "symfony/deprecation-contracts",
+   "version": "v2.5.4",
+   "purl": "pkg:composer/symfony/deprecation-contracts@v2.5.4",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/dotenv@v5.4.54",
+   "name": "symfony/dotenv",
+   "version": "v5.4.54",
+   "purl": "pkg:composer/symfony/dotenv@v5.4.54",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/filesystem@v5.4.56",
+   "name": "symfony/filesystem",
+   "version": "v5.4.56",
+   "purl": "pkg:composer/symfony/filesystem@v5.4.56",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/finder@v5.4.45",
+   "name": "symfony/finder",
+   "version": "v5.4.45",
+   "purl": "pkg:composer/symfony/finder@v5.4.45",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/polyfill-ctype@v1.37.0",
+   "name": "symfony/polyfill-ctype",
+   "version": "v1.37.0",
+   "purl": "pkg:composer/symfony/polyfill-ctype@v1.37.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/polyfill-intl-grapheme@v1.43.3",
+   "name": "symfony/polyfill-intl-grapheme",
+   "version": "v1.43.3",
+   "purl": "pkg:composer/symfony/polyfill-intl-grapheme@v1.43.3",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/polyfill-intl-normalizer@v1.43.0",
+   "name": "symfony/polyfill-intl-normalizer",
+   "version": "v1.43.0",
+   "purl": "pkg:composer/symfony/polyfill-intl-normalizer@v1.43.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/polyfill-mbstring@v1.43.3",
+   "name": "symfony/polyfill-mbstring",
+   "version": "v1.43.3",
+   "purl": "pkg:composer/symfony/polyfill-mbstring@v1.43.3",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/polyfill-php73@v1.37.0",
+   "name": "symfony/polyfill-php73",
+   "version": "v1.37.0",
+   "purl": "pkg:composer/symfony/polyfill-php73@v1.37.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/polyfill-php80@v1.43.0",
+   "name": "symfony/polyfill-php80",
+   "version": "v1.43.0",
+   "purl": "pkg:composer/symfony/polyfill-php80@v1.43.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/polyfill-php81@v1.38.1",
+   "name": "symfony/polyfill-php81",
+   "version": "v1.38.1",
+   "purl": "pkg:composer/symfony/polyfill-php81@v1.38.1",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/process@v5.4.54",
+   "name": "symfony/process",
+   "version": "v5.4.54",
+   "purl": "pkg:composer/symfony/process@v5.4.54",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/service-contracts@v2.5.4",
+   "name": "symfony/service-contracts",
+   "version": "v2.5.4",
+   "purl": "pkg:composer/symfony/service-contracts@v2.5.4",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/string@v5.4.47",
+   "name": "symfony/string",
+   "version": "v5.4.47",
+   "purl": "pkg:composer/symfony/string@v5.4.47",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:composer/symfony/yaml@v5.4.56",
+   "name": "symfony/yaml",
+   "version": "v5.4.56",
+   "purl": "pkg:composer/symfony/yaml@v5.4.56",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (moodle-plugin-ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:deb/ubuntu/gnuplot-nox?distro=ubuntu-24.04",
+   "name": "gnuplot-nox",
+   "version": "6.0.0+dfsg1-1ubuntu3",
+   "purl": "pkg:deb/ubuntu/gnuplot-nox?distro=ubuntu-24.04",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (required by qtype_stack for plots), CI"
+    },
+    {
+     "name": "stackmathgame:note",
+     "value": "Licence: gnuplot (permissive, own text)."
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:deb/ubuntu/maxima@5.46.0?distro=ubuntu-24.04",
+   "name": "maxima",
+   "version": "5.46.0",
+   "purl": "pkg:deb/ubuntu/maxima@5.46.0?distro=ubuntu-24.04",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (required by qtype_stack), CI"
+    },
+    {
+     "name": "stackmathgame:note",
+     "value": "Distribution package; ubuntu-22.04 jobs get that release's own. The version of a run is in its manifest."
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-2.0-or-later"
      }
     }
    ]
@@ -68,15 +1035,19 @@
   },
   {
    "type": "library",
-   "bom-ref": "pkg:github/FMCorz/moodle-block_stash",
+   "bom-ref": "pkg:github/FMCorz/moodle-block_stash@6b463b575f42e4da568fa97bfe2d5f8b0c52b29f",
    "name": "block_stash",
-   "version": "*",
-   "purl": "pkg:github/FMCorz/moodle-block_stash",
+   "version": "2019112800",
+   "purl": "pkg:github/FMCorz/moodle-block_stash@6b463b575f42e4da568fa97bfe2d5f8b0c52b29f",
    "scope": "optional",
    "properties": [
     {
      "name": "stackmathgame:use",
      "value": "runtime (optional)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
     }
    ],
    "licenses": [
@@ -89,15 +1060,19 @@
   },
   {
    "type": "library",
-   "bom-ref": "pkg:github/FMCorz/moodle-block_xp",
+   "bom-ref": "pkg:github/FMCorz/moodle-block_xp@e7acd1722c95b9706a46cd3ec7e3aee44451030f",
    "name": "block_xp",
-   "version": "*",
-   "purl": "pkg:github/FMCorz/moodle-block_xp",
+   "version": "2026100302",
+   "purl": "pkg:github/FMCorz/moodle-block_xp@e7acd1722c95b9706a46cd3ec7e3aee44451030f",
    "scope": "optional",
    "properties": [
     {
      "name": "stackmathgame:use",
      "value": "runtime (optional)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
     }
    ],
    "licenses": [
@@ -215,21 +1190,50 @@
   },
   {
    "type": "library",
-   "bom-ref": "pkg:github/branchup/moodle-filter_shortcodes",
+   "bom-ref": "pkg:github/branchup/moodle-filter_shortcodes@f46404d83022371b2742b4e983d81926e4470457",
    "name": "filter_shortcodes",
-   "version": ">=2026102000",
-   "purl": "pkg:github/branchup/moodle-filter_shortcodes",
+   "version": "2026102000",
+   "purl": "pkg:github/branchup/moodle-filter_shortcodes@f46404d83022371b2742b4e983d81926e4470457",
    "scope": "required",
    "properties": [
     {
      "name": "stackmathgame:use",
      "value": "runtime"
+    },
+    {
+     "name": "stackmathgame:minimum",
+     "value": "2026102000"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
     }
    ],
    "licenses": [
     {
      "license": {
       "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:github/grafana/k6@v2.4.0",
+   "name": "k6",
+   "version": "2.4.0",
+   "purl": "pkg:github/grafana/k6@v2.4.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (load test)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "AGPL-3.0-only"
      }
     }
    ]
@@ -257,15 +1261,19 @@
   },
   {
    "type": "library",
-   "bom-ref": "pkg:github/maths/moodle-qtype_stack",
-   "name": "qtype_stack",
-   "version": ">=2026111800",
-   "purl": "pkg:github/maths/moodle-qtype_stack",
-   "scope": "required",
+   "bom-ref": "pkg:github/maths/moodle-qbank_importasversion@1601862600e4787f9b8b372648116714636de4ed",
+   "name": "qbank_importasversion",
+   "version": "2026110300",
+   "purl": "pkg:github/maths/moodle-qbank_importasversion@1601862600e4787f9b8b372648116714636de4ed",
+   "scope": "excluded",
    "properties": [
     {
      "name": "stackmathgame:use",
-     "value": "runtime"
+     "value": "CI (used by qtype_stack)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
     }
    ],
    "licenses": [
@@ -278,15 +1286,319 @@
   },
   {
    "type": "library",
-   "bom-ref": "pkg:github/ralferlebach/moodle-local_stackmatheditor",
+   "bom-ref": "pkg:github/maths/moodle-qbehaviour_adaptivemultipart@d4c26cfce425075ad91221ad740b1514baedd57b",
+   "name": "qbehaviour_adaptivemultipart",
+   "version": "2022092200",
+   "purl": "pkg:github/maths/moodle-qbehaviour_adaptivemultipart@d4c26cfce425075ad91221ad740b1514baedd57b",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (required by qtype_stack)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:github/maths/moodle-qbehaviour_dfcbmexplicitvaildate@3a482c1358c78b34d84820d4897dafffe7abbe09",
+   "name": "qbehaviour_dfcbmexplicitvaildate",
+   "version": "2022092200",
+   "purl": "pkg:github/maths/moodle-qbehaviour_dfcbmexplicitvaildate@3a482c1358c78b34d84820d4897dafffe7abbe09",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (required by qtype_stack)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:github/maths/moodle-qbehaviour_dfexplicitvaildate@0624e8c46bac8fc8f6f37cacd88cd50d9a4d7e0c",
+   "name": "qbehaviour_dfexplicitvaildate",
+   "version": "2022092200",
+   "purl": "pkg:github/maths/moodle-qbehaviour_dfexplicitvaildate@0624e8c46bac8fc8f6f37cacd88cd50d9a4d7e0c",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (required by qtype_stack)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:github/maths/moodle-qtype_stack@0197b1406fd37f5faf6374677a4753fdccfaa68a",
+   "name": "qtype_stack",
+   "version": "2026111800",
+   "purl": "pkg:github/maths/moodle-qtype_stack@0197b1406fd37f5faf6374677a4753fdccfaa68a",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime"
+    },
+    {
+     "name": "stackmathgame:minimum",
+     "value": "2026111800"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:github/moodle/moodle@2d62d8b15891ee5c491e89713e079d96e47c918f",
+   "name": "moodle",
+   "version": "5.0.12 (Build: 20261112)",
+   "purl": "pkg:github/moodle/moodle@2d62d8b15891ee5c491e89713e079d96e47c918f",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (MOODLE_500_STABLE)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/2d62d8b15891ee5c491e89713e079d96e47c918f/npm-shrinkwrap.json",
+     "comment": "1164 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "6b91b881e785f83f5efa9301ff3706aa8e5697ee1dabfc787868b578d9bb3c8c"
+      }
+     ]
+    },
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/2d62d8b15891ee5c491e89713e079d96e47c918f/composer.lock",
+     "comment": "68 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "34ce4d2b54870c996a64315f47f09da119d74140f6977db061a2c1cc9c3f2461"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:github/moodle/moodle@7b9d4dc356da0ade6d1c31083ce6c2869c9bc03a",
+   "name": "moodle",
+   "version": "5.2.6+ (Build: 20261208)",
+   "purl": "pkg:github/moodle/moodle@7b9d4dc356da0ade6d1c31083ce6c2869c9bc03a",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (MOODLE_502_STABLE)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/7b9d4dc356da0ade6d1c31083ce6c2869c9bc03a/npm-shrinkwrap.json",
+     "comment": "1195 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "e7033b9203998e201eaf408e0f1ae0056f23dc49f7ac8d7f6a503c54cd56eace"
+      }
+     ]
+    },
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/7b9d4dc356da0ade6d1c31083ce6c2869c9bc03a/composer.lock",
+     "comment": "110 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "61e19cbfc9d46d7488b08b34368c2afc1b302b475cad5b063aaa45992bb362ab"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:github/moodle/moodle@9bf85a81cca25af2547355ad8950c40118567833",
+   "name": "moodle",
+   "version": "4.5.17 (Build: 20261207)",
+   "purl": "pkg:github/moodle/moodle@9bf85a81cca25af2547355ad8950c40118567833",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (MOODLE_405_STABLE)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/9bf85a81cca25af2547355ad8950c40118567833/npm-shrinkwrap.json",
+     "comment": "1164 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "6b91b881e785f83f5efa9301ff3706aa8e5697ee1dabfc787868b578d9bb3c8c"
+      }
+     ]
+    },
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/9bf85a81cca25af2547355ad8950c40118567833/composer.lock",
+     "comment": "68 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "9b01f6a8788169185d5ab743562baa39547f8d0bf23f9f5a334c263004f833c9"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:github/moodle/moodle@e1db652ad257c0343e3fbb2c16c70629f91a551c",
+   "name": "moodle",
+   "version": "5.3.2+ (Build: 20261215)",
+   "purl": "pkg:github/moodle/moodle@e1db652ad257c0343e3fbb2c16c70629f91a551c",
+   "scope": "required",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "runtime (MOODLE_503_STABLE)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-3.0-or-later"
+     }
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/e1db652ad257c0343e3fbb2c16c70629f91a551c/npm-shrinkwrap.json",
+     "comment": "1610 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "5083e9f530318e74bbe85cbed00e4d60f1ae20ce826d5a67e07e245569c98d0e"
+      }
+     ]
+    },
+    {
+     "type": "bom",
+     "url": "https://github.com/moodle/moodle/blob/e1db652ad257c0343e3fbb2c16c70629f91a551c/composer.lock",
+     "comment": "115 packages: Moodle's libraries for tests and builds",
+     "hashes": [
+      {
+       "alg": "SHA-256",
+       "content": "48d1417a3548e061f3087ef8e380fb86151b6e458c018b24810911302350d001"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:github/ralferlebach/moodle-local_stackmatheditor@76f05db89a5a6c3b4f301c272fbed182c47ef01d",
    "name": "local_stackmatheditor",
-   "version": "*",
-   "purl": "pkg:github/ralferlebach/moodle-local_stackmatheditor",
+   "version": "2026121800",
+   "purl": "pkg:github/ralferlebach/moodle-local_stackmatheditor@76f05db89a5a6c3b4f301c272fbed182c47ef01d",
    "scope": "optional",
    "properties": [
     {
      "name": "stackmathgame:use",
      "value": "runtime (optional)"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
     }
    ],
    "licenses": [
@@ -299,15 +1611,23 @@
   },
   {
    "type": "library",
-   "bom-ref": "pkg:github/ralferlebach/moodle-qbehaviour_stackmathgame",
+   "bom-ref": "pkg:github/ralferlebach/moodle-qbehaviour_stackmathgame@e2de12de5ebd43bcc51285a85286371e6a61db26",
    "name": "qbehaviour_stackmathgame",
-   "version": ">=2026090229",
-   "purl": "pkg:github/ralferlebach/moodle-qbehaviour_stackmathgame",
+   "version": "2026090229",
+   "purl": "pkg:github/ralferlebach/moodle-qbehaviour_stackmathgame@e2de12de5ebd43bcc51285a85286371e6a61db26",
    "scope": "required",
    "properties": [
     {
      "name": "stackmathgame:use",
      "value": "runtime"
+    },
+    {
+     "name": "stackmathgame:minimum",
+     "value": "2026090229"
+    },
+    {
+     "name": "stackmathgame:resolved",
+     "value": "2026-12-23"
     }
    ],
    "licenses": [
@@ -8951,6 +10271,27 @@
    ]
   },
   {
+   "type": "application",
+   "bom-ref": "pkg:npm/vnu-jar@23.4.11",
+   "name": "vnu-jar",
+   "version": "23.4.11",
+   "purl": "pkg:npm/vnu-jar@23.4.11",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (Mustache lint, by moodle-local_ci)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "MIT"
+     }
+    }
+   ]
+  },
+  {
    "type": "library",
    "bom-ref": "pkg:npm/w3c-xmlserializer@5.0.0",
    "name": "w3c-xmlserializer",
@@ -9351,10 +10692,52 @@
   },
   {
    "type": "container",
+   "bom-ref": "pkg:oci/mariadb?tag=11.4",
+   "name": "mariadb",
+   "version": "11.4",
+   "purl": "pkg:oci/mariadb?tag=11.4",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "GPL-2.0-only"
+     }
+    }
+   ]
+  },
+  {
+   "type": "container",
    "bom-ref": "pkg:oci/postgres?tag=16",
    "name": "postgres",
    "version": "16",
    "purl": "pkg:oci/postgres?tag=16",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "PostgreSQL"
+     }
+    }
+   ]
+  },
+  {
+   "type": "container",
+   "bom-ref": "pkg:oci/postgres?tag=17",
+   "name": "postgres",
+   "version": "17",
+   "purl": "pkg:oci/postgres?tag=17",
    "scope": "excluded",
    "properties": [
     {
@@ -9387,6 +10770,27 @@
     {
      "license": {
       "id": "PostgreSQL"
+     }
+    }
+   ]
+  },
+  {
+   "type": "application",
+   "bom-ref": "pkg:pypi/semgrep@1.190.0",
+   "name": "semgrep",
+   "version": "1.190.0",
+   "purl": "pkg:pypi/semgrep@1.190.0",
+   "scope": "excluded",
+   "properties": [
+    {
+     "name": "stackmathgame:use",
+     "value": "CI (static analysis)"
+    }
+   ],
+   "licenses": [
+    {
+     "license": {
+      "id": "LGPL-2.1-or-later"
      }
     }
    ]

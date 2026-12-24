@@ -36,7 +36,6 @@ define('CLI_SCRIPT', true);
 require(__DIR__ . '/../../../../config.php');
 require_once($CFG->dirroot . '/course/lib.php');
 require_once($CFG->dirroot . '/user/lib.php');
-require_once($CFG->dirroot . '/lib/externallib.php');
 require_once($CFG->dirroot . '/mod/quiz/locallib.php');
 require_once($CFG->dirroot . '/question/engine/bank.php');
 require_once($CFG->dirroot . '/question/format/xml/format.php');
@@ -140,7 +139,7 @@ role_change_permission(
     CAP_ALLOW
 );
 
-$token = external_generate_token(
+$token = \core_external\util::generate_token(
     EXTERNAL_TOKEN_PERMANENT,
     $service,
     $student->id,

@@ -45,7 +45,7 @@ require_once($CFG->dirroot . '/user/lib.php');
 require_once($CFG->dirroot . '/mod/quiz/locallib.php');
 // The question generator includes the question engine's test helpers, which extend PHPUnit
 // classes: the development site's Composer autoloader provides them.
-require_once($CFG->dirroot . '/vendor/autoload.php');
+require_once((is_dir($CFG->dirroot . '/vendor') ? $CFG->dirroot : dirname($CFG->dirroot)) . '/vendor/autoload.php');
 require_once($CFG->libdir . '/testing/generator/lib.php');
 
 use local_stackmathgame\local\service\question_map_service;

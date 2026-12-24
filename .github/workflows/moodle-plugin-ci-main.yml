@@ -1,9 +1,9 @@
 ##############################################################################
 # Moodle Plugin CI - main (release) pipeline - local_stackmathgame
 #
-# Runs ONLY on push / PR to main; provides the "CI complete" status check for
+# Runs ONLY on push / PR to main; provides the "CI Main complete" status check for
 # branch protection. Full SEQUENTIAL pipeline per matrix cell across the
-# supported Moodle 4.5/5.0/5.2 x PHP 8.2-8.4 x DB matrix. PHP 8.4 is deliberately absent
+# supported Moodle 4.5/5.0/5.2/5.3 x PHP 8.2-8.4 x DB matrix. PHP 8.4 is deliberately absent
 # for Moodle 4.5: 4.5 does not support it, so those cells would fail on core rather than on
 # this plugin. The plugin ships AMD modules in
 # amd/src/ and in mode/*/amd/src/, so grunt + mustache run as well. The fast parallel pipeline lives in moodle-plugin-ci-dev.yml.
@@ -46,6 +46,10 @@ jobs:
           - { moodle: MOODLE_502_STABLE, php: '8.3', database: mariadb }
           - { moodle: MOODLE_502_STABLE, php: '8.4', database: pgsql }
           - { moodle: MOODLE_502_STABLE, php: '8.4', database: mariadb }
+          - { moodle: MOODLE_503_STABLE, php: '8.3', database: pgsql }
+          - { moodle: MOODLE_503_STABLE, php: '8.3', database: mariadb }
+          - { moodle: MOODLE_503_STABLE, php: '8.4', database: pgsql }
+          - { moodle: MOODLE_503_STABLE, php: '8.4', database: mariadb }
     steps:
       - name: Check out repository code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -55,6 +59,8 @@ jobs:
       - name: Start the database (mirrored registries, not Docker Hub only)
         # The service containers pulled from Docker Hub alone; on 16.12.2026 Docker Hub refused
         # even anonymous pulls and every job died before its first step. See .github/start-db.sh.
+        env:
+          MOODLE_BRANCH: ${{ matrix.moodle }}
         run: bash plugin/.github/start-db.sh ${{ matrix.database == 'pgsql' && 'postgres' || 'mariadb' }}
       - name: Prepare log directory
         run: mkdir -p ci-logs
@@ -222,6 +228,9 @@ jobs:
           npx jest 2>&1 | tee ../../../ci-logs/jest.log || jeststatus=1
           echo "npm audit: $auditstatus, jest: $jeststatus"
           [ "$auditstatus" = 0 ] && [ "$jeststatus" = 0 ]
+      - name: What this run is made with
+        if: ${{ always() }}
+        run: python3 -I plugin/.github/run_manifest.py moodle ci-logs/run-manifest.json
       - name: PHPUnit tests
         if: ${{ always() }}
         run: set -o pipefail; moodle-plugin-ci phpunit --fail-on-warning --testdox 2>&1 | tee ci-logs/phpunit.log
@@ -282,9 +291,17 @@ jobs:
 
   release-artefact:
     # The ZIP a site gets: built from the commit, checked, and installed exactly as built (issue #33).
-    name: Release package (build + install)
+    name: Release package (build + install, ${{ matrix.moodle }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest and the newest line: another folder layout, another database.
+        include:
+          - { moodle: MOODLE_405_STABLE, php: '8.2' }
+          - { moodle: MOODLE_503_STABLE, php: '8.3' }
     env:
+      MOODLE_BRANCH: ${{ matrix.moodle }}
       MOODLE_WWWROOT: http://127.0.0.1:8000
     steps:
       - name: Check out plugin
@@ -305,7 +322,7 @@ jobs:
       - name: Set up PHP
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
-          php-version: '8.2'
+          php-version: ${{ matrix.php }}
           extensions: pgsql, gd, intl, zip, soap, mbstring, curl, xml, exif
           ini-values: max_input_vars=5000
       - name: Install exactly this package on a fresh site
@@ -315,8 +332,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends maxima maxima-share gnuplot-nox
           bash plugin/.github/check-maxima.sh
-          clone() { bash plugin/.github/git-clone-retry.sh "https://github.com/$1.git" "$3" "moodle/$2"; rm -rf "moodle/$2/.git"; }
-          bash plugin/.github/git-clone-retry.sh https://github.com/moodle/moodle.git MOODLE_405_STABLE moodle
+          bash plugin/.github/git-clone-retry.sh https://github.com/moodle/moodle.git "$MOODLE_BRANCH" moodle
+          code="$(bash plugin/.github/moodle-layout.sh moodle)"
+          clone() { bash plugin/.github/git-clone-retry.sh "https://github.com/$1.git" "$3" "$code/$2"; rm -rf "$code/$2/.git"; }
           clone maths/moodle-qtype_stack                       question/type/stack                      master
           clone maths/moodle-qbehaviour_adaptivemultipart      question/behaviour/adaptivemultipart     master
           clone maths/moodle-qbehaviour_dfexplicitvaildate     question/behaviour/dfexplicitvaildate    master
@@ -335,7 +353,7 @@ jobs:
           PHP
           bash plugin/.github/install-release.sh dist/local_stackmathgame_*.zip moodle fresh
       - name: Upload the package, its manifest and checksum
-        if: ${{ success() }}
+        if: ${{ success() && matrix.moodle == 'MOODLE_405_STABLE' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-package
@@ -425,6 +443,9 @@ jobs:
           # also include the three sibling plugins that are installed alongside but whose tests do
           # not run here - that produced a meaningless 0.5% and made the gate useless.
           # Files missing from the report count as uncovered and fail the step (issue #32).
+          # Which code was measured is noted from the installed copy and compared with this checkout.
+          installed=$(sed -n 's/^PLUGIN_DIR=//p' ci/.env)
+          php plugin/tools/coverage_gate.php "$report" --stamp="$installed"
           php plugin/tools/coverage_gate.php "$report" "$COVERAGE_FLOOR" --baseline=plugin/tools/coverage-baseline.json
         env:
           COVERAGE_FLOOR: '50'
@@ -481,7 +502,8 @@ jobs:
         run: bash tests/ci/ci_tools_test.sh
 
   ci-complete:
-    name: CI complete
+    # Named apart from the Dev workflow's: GitHub tells required checks by name alone (issue #31).
+    name: CI Main complete
     # A plain summary of the test jobs - not a release approval. Every job below runs real code
     # (tests, the shipped archive, the stale-file check); formal release conditions such as
     # maturity, sign-offs or version lockstep with sibling plugins do not block it (issue #12).

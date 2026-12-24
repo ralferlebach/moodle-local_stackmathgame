@@ -30,6 +30,14 @@ async function createQuiz(page, name) {
   // keyboard user operates the same button.
   const chooser = page.locator('[data-region="chooser-options-container"]:visible').first();
   const add = page.locator('button.section-modchooser-link:visible, button[data-action="open-chooser"]:visible').last();
+  // From Moodle 5.0 on the section's end has "Add content", a menu with "Activity or resource" in it.
+  const content = page.locator('button[data-action="open-addingcontent"]:not([data-beforemod]):visible').last();
+  await expect(add.or(content).first(), 'The course offers no way to add an activity').toBeVisible({ timeout: 30000 });
+  for (let attempt = 0; attempt < 3 && !(await add.isVisible().catch(() => false)); attempt++) {
+    await content.focus();
+    await page.keyboard.press('Enter');
+    await add.waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+  }
   // The section's own button at its end; the ones between activities only show on hover.
   await expect(add, 'The course offers no "Add an activity or resource"').toBeVisible({ timeout: 30000 });
   // Pressed again only while the chooser is visibly not open - a press before Moodle has wired
@@ -44,6 +52,12 @@ async function createQuiz(page, name) {
   const option = page.locator('[data-region="chooser-option-container"][data-internal="quiz"]:visible').first();
   await expect(option, 'The activity chooser offers no quiz').toBeVisible({ timeout: 30000 });
   await option.locator('a').first().click();
+  // Since Moodle 5.1 that selects the activity, and a button in the dialogue adds it.
+  const confirm = page.locator('button[data-action="add-selected-chooser-option"]:visible').first();
+  await expect(confirm.or(page.locator('#id_name')).first(), 'Choosing the quiz did nothing').toBeVisible({ timeout: 60000 });
+  if (await confirm.isVisible().catch(() => false)) {
+    await confirm.click();
+  }
   await ui.settle(page);
 
   await expect(page.locator('#id_name'), 'The quiz settings form did not open').toBeVisible({ timeout: 60000 });
@@ -129,6 +143,22 @@ async function addQuestionsFromBank(page, names) {
   // The modal fetches its question list over AJAX; measuring before that finishes finds an empty
   // filter row and an empty table.
   await page.waitForLoadState('networkidle').catch(() => {});
+
+  // From Moodle 5.0 on the chooser opens on the quiz's own, empty bank; the course's is one switch away.
+  const switcher = modal.getByRole('button', { name: /^Switch bank$/i });
+  if (await switcher.isVisible().catch(() => false)) {
+    await switcher.click();
+    const shared = page.locator('.modal-dialog .course-shared-banks a').first();
+    await expect(shared, 'The chooser offers no bank of the course').toBeVisible({ timeout: 30000 });
+    // Clicked until the list has gone: Moodle shows the links before it has wired them.
+    await expect(async () => {
+      if (await shared.isVisible()) {
+        await shared.click({ timeout: 2000 });
+      }
+      await expect(shared).toBeHidden({ timeout: 4000 });
+    }, 'The chooser did not switch to the bank of the course').toPass({ timeout: 40000 });
+    await ui.settle(page);
+  }
 
   // The chooser opens on the course default category, which is empty here - the fixture brings
   // its own. Without this the questions are genuinely absent from the modal, which is exactly

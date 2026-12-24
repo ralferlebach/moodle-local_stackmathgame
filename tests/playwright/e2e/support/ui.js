@@ -16,10 +16,13 @@ const { expect } = require('@playwright/test');
 /**
  * A pattern matching exactly the given text, ignoring surrounding whitespace.
  *
- * @param {string} text The text.
+ * @param {string|RegExp} text The text; a pattern is taken as it is.
  * @returns {RegExp} The pattern.
  */
 function exactly(text) {
+  if (text instanceof RegExp) {
+    return text;
+  }
   return new RegExp(`^\\s*${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`);
 }
 
@@ -63,7 +66,7 @@ async function dismissTour(page) {
  * in the "More" menu when the entry is not shown directly.
  *
  * @param {import('@playwright/test').Page} page The page.
- * @param {string} label The entry's text.
+ * @param {string|RegExp} label The entry's text, or a pattern where Moodle versions word it differently.
  * @returns {Promise<void>}
  */
 async function secondaryNav(page, label) {
@@ -71,7 +74,8 @@ async function secondaryNav(page, label) {
   await dismissTour(page);
   const nav = page.locator('.secondary-navigation').first();
   await expect(nav, 'The page has no secondary navigation').toBeVisible({ timeout: 30000 });
-  const direct = nav.locator('a.nav-link').filter({ hasText: exactly(label) });
+  // Moodle 5.3 draws the row with its design system: a.mds-nav-pill instead of a.nav-link.
+  const direct = nav.locator('a.nav-link, a.mds-nav-pill').filter({ hasText: exactly(label) });
   for (let i = 0; i < await direct.count(); i++) {
     if (await direct.nth(i).isVisible()) {
       await direct.nth(i).click();

@@ -1,5 +1,52 @@
 # Changelog
 
+## 2026122400
+
+Re-audit of 23 December 2026 on `8173a18e` (open: #9, #18, #20, #21, #22, #24, #30, #31, #32, #33). New: Moodle 5.3.
+
+### Moodle 5.3 is supported (#33)
+- `version.php` names 4.5 to 5.3. The CI matrix runs 5.3 with PHP 8.3 and 8.4 on PostgreSQL 17 and MariaDB 11.4 (the
+  versions 5.3 requires); the older lines keep their databases. `.github/start-db.sh` is the one place that
+  says which. The release package is installed on 4.5 and on 5.3 in Main CI.
+- The stage waited up to four seconds for the game's own slow requests on 5.3: Moodle marks running requests by
+  a new name there. The engine knows both.
+- Test helpers used what 5.3 removed or moved (token function, Composer folder, the quiz menu as a select). Dev CI
+  runs Behat on 4.5 and 5.3. The step for the quiz menu waits for the entry and reads the closed menu too.
+- The browser journeys create their questions and quizzes through the interface; they now also know the question
+  banks, the "Add content" menu and the bank switch of Moodle 5.
+- The Games workflow put plugins beside the code on Moodle versions with a `public/` folder and lacked Moodle's
+  Composer libraries. It now finds the code folder itself (`.github/moodle-layout.sh`), so 5.2 and 5.3 can be
+  dispatched.
+
+### Old scene entries: only when nothing else is possible (#22, #9, #21, #24)
+- A log record that matched in every respect was taken as the one that wrote the entry. Another question
+  answered right in the same second would match too. Now two recorded facts have to exclude that: the attempt
+  was the one open at that moment (a player has only one per quiz), and the log holds exactly as many
+  submissions as the entry counts. New reasons: `notopen`, `incomplete`.
+- Profiles decided by the 2026122300 task are checked again, once. Points, items and order are not touched.
+
+### Old rewards of unknown quantity stay open (#24, #21, #9)
+- A reward still owed from before 2026122300 was paid with the number configured today. Now it is paid when the
+  settings are older than the solve; otherwise it is kept open, logged once (`grant_open`) and settled with
+  the new `cli/open_rewards.php`. New solves are not affected.
+
+### Public logs and artefacts (#18)
+- The redaction reads objects instead of matching patterns: nested objects before the value, braces, quotes or
+  escapes in it, arrays of pairs, printed maps, credentials that are objects themselves. Also new: hidden
+  HTML fields, multipart forms, XML and `name:`/`value:` lines. A structure that names a credential and cannot
+  be read is withheld.
+
+### CI, coverage, installation (#31, #32, #33)
+- The two summary jobs are called **CI Dev complete** and **CI Main complete**; GitHub tells required checks apart
+  by name only.
+- The coverage gate refuses reports that name every file but measured nothing, figures that contradict their
+  lines, duplicates, and - by a stamp with checksums - reports of other code. JavaScript likewise.
+- `.github/install-release.sh` takes no failed command for a success any more: upgrade and schema check count
+  with their exit codes, every mode is compared with its own version, manifest and checksum are required.
+- The SBOM also lists the Moodle lines, the resolved plugin versions, what moodle-plugin-ci installs, PHPStan,
+  Semgrep, vnu-jar, k6 and Maxima; each PHPUnit job writes down what it really used (`run-manifest.json`).
+  `docs/DEPENDENCIES.md` assesses the findings in Moodle's tools by group. k6 has a fixed version.
+
 ## 2026122300
 
 Re-audit of 23 December 2026 on `5d103dad` (open: #5, #9, #18, #20, #21, #22, #24, #30, new #31, #32, #33).

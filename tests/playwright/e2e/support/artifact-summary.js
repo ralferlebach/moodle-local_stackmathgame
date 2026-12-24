@@ -46,6 +46,31 @@ function isCorePreferenceRejection(response, baseurl) {
 }
 
 /**
+ * Recognise what Moodle 5.3 itself reports as console errors although nothing failed (issue #33).
+ *
+ * Two things, by their exact wording in core: with debugging on, core/profiler calls a render of one of its own
+ * React components that took over 50 ms "Very slow render"; and core/ajax reports a request that leaving
+ * the page cancelled as "Page unloaded." followed directly by the error it dropped. Any other error,
+ * and the same network error without that line right before it, still counts.
+ *
+ * @returns {function(string): string} Gets each error text in order; returns why it is core's, or ''.
+ */
+function coreConsoleReports() {
+  let unloaded = false;
+  return (text) => {
+    const after = unloaded;
+    unloaded = text === 'Page unloaded.';
+    if (unloaded) {
+      return 'core/ajax: a request cancelled by leaving the page';
+    }
+    if (after && /^(TypeError: )?(NetworkError when attempting to fetch resource\.?|Failed to fetch)$|AbortError/.test(text)) {
+      return 'core/ajax: the error of that request';
+    }
+    return /^Very slow render: [\d.]+ms - Consider optimization!$/.test(text) ? 'core/profiler: a slow render of core\'s navigation' : '';
+  };
+}
+
+/**
  * Watch a page for the failures that never raise an exception.
  *
  * An uncaught JavaScript error, a 404 for a sprite or a 500 from a web service all leave the test
@@ -73,8 +98,14 @@ function watchForTrouble(page, baseurl) {
     uncaught: [],
   };
 
+  const corereport = coreConsoleReports();
   page.on('console', (message) => {
     if (message.type() !== 'error') {
+      return;
+    }
+    const core = corereport(message.text());
+    if (core) {
+      collected.coreExcluded.push(`${core} ("${message.text()}")`);
       return;
     }
     // "Failed to load resource" is Chromium echoing a network failure into the console, without
@@ -259,4 +290,4 @@ function writeStepSummary(completed, failed, detail, game) {
   fs.appendFileSync(target, publicText(lines.join('\n')));
 }
 
-module.exports = { coreExclusions, describeTrouble, isCorePreferenceRejection, watchForTrouble, writeStepSummary };
+module.exports = { coreConsoleReports, coreExclusions, describeTrouble, isCorePreferenceRejection, watchForTrouble, writeStepSummary };

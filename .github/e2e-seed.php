@@ -70,6 +70,22 @@ $userid = user_create_user((object) [
 $DB->set_field('tool_usertours_tours', 'enabled', 0);
 \cache_helper::purge_by_definition('tool_usertours', 'tourdata');
 
+// From Moodle 5.0 on a new site locks its question banks until two tasks have moved old questions, which
+// cron does on a real one. There is no cron here, so they run now. Their output goes to stderr: stdout is
+// the environment file.
+foreach (['transfer_question_categories', 'transfer_questions'] as $task) {
+    if (class_exists('\\mod_qbank\\task\\' . $task)) {
+        $cli = (is_dir($CFG->dirroot . '/admin/cli') && !is_dir(dirname($CFG->dirroot) . '/public')
+            ? $CFG->dirroot : dirname($CFG->dirroot)) . '/admin/cli/adhoc_task.php';
+        exec(PHP_BINARY . ' ' . escapeshellarg($cli) . ' --execute --classname='
+            . escapeshellarg('\\mod_qbank\\task\\' . $task) . ' 2>&1', $lines, $rc);
+        if ($rc !== 0) {
+            fwrite(STDERR, implode("\n", $lines) . "\nERROR: {$task} did not run.\n");
+            exit(1);
+        }
+    }
+}
+
 $studentrole = (int)$DB->get_field('role', 'id', ['shortname' => 'student'], MUST_EXIST);
 
 // One course per game mode. Each journey imports the fixture questions into its own course's bank;

@@ -10,7 +10,8 @@ whatever looks like a credential is removed anyway:
 
   - Moodle session cookies (MoodleSession*), sesskey, web service tokens (wstoken/token),
     passwords in form posts and JSON, Authorization and Cookie/Set-Cookie header values - in any
-    letter case, and in name/value objects whatever the order of their fields;
+    letter case, and in name/value objects whatever the order of their fields, what is nested in
+    them and which characters the value has;
   - GitHub tokens by their prefixes (ghp_, gho_, ghs_, ghu_, ghr_, github_pat_).
 
 It rewrites text files in place, and the text entries of zip archives (Playwright traces, the HTML
@@ -18,13 +19,14 @@ report's data) and of .gz files. Images and videos are left alone; they hold no 
 
 Afterwards it scans everything again, including the archives, and fails if a pattern is left, if a
 credential-like form no rule rewrites is found (a bearer or basic token, a session id in another
-format), or if the value of any --secret-env variable (e.g. the job's GITHUB_TOKEN, passed in only
+format), an object that names a credential but cannot be read as one, or if the value of any --secret-env variable (e.g. the job's GITHUB_TOKEN, passed in only
 for this check) occurs anywhere. A failed scan means: do not upload.
 """
 
 import argparse
 import gzip
 import io
+import json
 import os
 import re
 import sys
@@ -35,8 +37,6 @@ R = '<redacted>'
 # Header and cookie names whose values are credentials, in any case (HTTP header names are
 # case-insensitive; HAR, traces and logs write them as they please).
 SENSITIVE_NAMES = r'(?:authorization|proxy-authorization|cookie|set-cookie|x-moodle-sesskey|moodlesession[a-z0-9_]*|sesskey|wstoken|token|logintoken|password)'
-# A JSON string, escaped quotes included.
-JSTR = r'"(?:[^"\\]|\\.)*"'
 RULES = [
     ('moodlesession', re.compile(r'(MoodleSession[A-Za-z0-9_]*=)[^;&"\'\s\\<>]+', re.I), r'\1' + R),
     ('sesskey', re.compile(r'(sesskey(?:%22%3A%22|"\s*:\s*"|\\"\s*:\s*\\"|=|%3D))[A-Za-z0-9]{6,}', re.I), r'\1' + R),
@@ -45,9 +45,9 @@ RULES = [
     ('password-form', re.compile(r'((?:^|[?&])password=)[^&\s"\']+', re.M | re.I), r'\1' + R),
     ('password-json', re.compile(r'("password"\s*:\s*")(?:[^"\\]|\\.)*', re.I), r'\1' + R),
     # Header lines of logs and dumps, whatever their case: the whole value goes.
-    ('auth-line', re.compile(r'((?:^|[\s"\'{,])(?:proxy-)?authorization\s*:\s*)(?!' + re.escape(R) + r')[^\r\n"]+', re.M | re.I),
+    ('auth-line', re.compile(r'((?:^|[\s"\'{,])(?:proxy-)?authorization\s*:\s*)(?!\s*' + re.escape(R) + r')[^\r\n"]+', re.M | re.I),
      r'\1' + R),
-    ('cookie-line', re.compile(r'((?:^|[\s"\'{,])(?:set-)?cookie\s*:\s*)(?!' + re.escape(R) + r')[^\r\n"]+', re.M | re.I), r'\1' + R),
+    ('cookie-line', re.compile(r'((?:^|[\s"\'{,])(?:set-)?cookie\s*:\s*)(?!\s*' + re.escape(R) + r')[^\r\n"]+', re.M | re.I), r'\1' + R),
     # Headers as a JSON object ({"Authorization": "...", "cookie": "..."}), in any case.
     ('header-json', re.compile(r'("(?:proxy-)?authorization"\s*:\s*|"(?:set-)?cookie"\s*:\s*)"(?!' + re.escape(R) + r')(?:[^"\\]|\\.)*"', re.I),
      r'\1"' + R + '"'),
@@ -56,17 +56,32 @@ RULES = [
                              + re.escape(R) + r''')(?:(?!\2)[^\\\n]|\\.)+\2''', re.I), r'\1\2' + R + r'\2'),
     ('github-token', re.compile(r'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})'), R),
 ]
-# Name/value objects (HAR headers and cookies, Playwright traces, storage state): the value of a
-# sensitive name is removed whatever the order of the fields, and in escaped JSON inside strings too.
-PAIR_RULES = [
-    ('pair-json', re.compile(r'\{[^{}]*?"name"\s*:\s*"' + SENSITIVE_NAMES + r'"[^{}]*?\}', re.I),
-     re.compile(r'("value"\s*:\s*)' + JSTR)),
-    ('pair-json-escaped', re.compile(r'\{[^{}]*?\\"name\\"\s*:\s*\\"' + SENSITIVE_NAMES + r'\\"[^{}]*?\}', re.I),
-     re.compile(r'(\\"value\\"\s*:\s*)\\"(?:[^"\\]|\\\\.)*?\\"')),
-    # As Node prints it: { name: 'sesskey', value: 'x' }.
-    ('pair-loose', re.compile(r'''\{[^{}]*?\bname["']?\s*:\s*["'`]''' + SENSITIVE_NAMES + r'''["'`][^{}]*?\}''', re.I),
-     re.compile(r'''(\bvalue["']?\s*:\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`|[^\s,'"`{}]+)''')),
+# The same pair outside of an object: an HTML field, a multipart form, XML and "name: x / value: y" lines.
+_SENS = r'(?:' + SENSITIVE_NAMES + r')'
+PAIR_TEXT = [
+    ('pair-html', re.compile(r'<[a-z][^<>]*\bname\s*=\s*(["\']?)' + _SENS + r'\1(?=[\s/>])[^<>]*>', re.I),
+     re.compile(r'(\bvalue\s*=\s*)(?:"[^"]*"|\'[^\']*\'|[^\s"\'>]+)', re.I), '"'),
+    ('pair-multipart', re.compile(r'form-data;\s*name=\\?"' + _SENS + r'\\?"[^\r\n\\]*(?:(?:\r?\n|\\r\\n|\\n)[A-Za-z-]+:[^\r\n\\]*)*(?:\r?\n|\\r\\n|\\n){2}[^\r\n\\]+', re.I),
+     re.compile(r'((?:\r?\n|\\r\\n|\\n){2})[^\r\n\\]+$'), ''),
+    ('pair-xml', re.compile(r'(?:<name>\s*' + _SENS + r'\s*</name>|<KEY\s+name="' + _SENS + r'"\s*>)\s*<value>[^<]+', re.I),
+     re.compile(r'(<value>)[^<]+$', re.I), ''),
+    ('pair-lines', re.compile(r'\bname\s*[:=]\s*' + _SENS + r'\s*[\r\n,;]+\s*value\s*[:=]\s*[^\r\n]+', re.I),
+     re.compile(r'(\bvalue\s*[:=]\s*)[^\r\n]+$', re.I), ''),
 ]
+# Objects and arrays are read, not matched (issue #18, re-audit 2026122300): a pattern that ends at the
+# next brace misses a value with a brace in it, and one that stops at a nested object misses what follows.
+SENSITIVE = re.compile(r'^' + SENSITIVE_NAMES + r'$', re.I)
+MENTION = re.compile(SENSITIVE_NAMES, re.I)
+NAME_KEYS = {'name', 'key'}
+VALUE_KEYS = {'value', 'val', 'values', 'content', 'text', 'data', 'raw', 'defaultvalue'}
+# What stays readable in an object named like a credential: what a cookie or a field is, never its value.
+PLAIN_KEYS = NAME_KEYS | {'domain', 'path', 'expires', 'httponly', 'secure', 'samesite', 'type', 'id', 'kind'}
+# A string starts at a quote that does not follow a letter or digit ("don't" is no string).
+TOKEN = re.compile(r"""(?<![A-Za-z0-9\\])"(?:[^"\\\n]|\\.)*"|(?<![A-Za-z0-9\\])'(?:[^'\\\n]|\\.)*'"""
+                   r"""|(?<![A-Za-z0-9\\])`(?:[^`\\]|\\.)*`|=>|[{}\[\]:,]""", re.S)
+MAX_DEPTH = 8
+# An object that names a credential, wherever it stands: every one must have been read as an object.
+NAMED_ANYWHERE = re.compile(r"""\b(?:name|key)\b\\*["']?\s*(?::|=>)\s*\\*["'`]""" + SENSITIVE_NAMES + r"""\\*["'`]""", re.I)
 # Only searched for, after the redaction: forms no rule above rewrites. Found, the artefact is not
 # published (fail closed) - a credential in an unknown format is still a credential.
 SUSPECT = [
@@ -80,20 +95,183 @@ BINARY_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.webm', '.mp4', '.woff'
               '.otf', '.ico', '.pdf'}
 
 
-def redact_text(text, counts):
+class Node:
+    """An object or array of a text: where it is, and its members as (key, start, end, children)."""
+
+    def __init__(self, kind, start):
+        self.kind, self.start, self.end = kind, start, None
+        self.members, self.key, self.at, self.inner = [], None, start + 1, []
+
+    def close_member(self, end):
+        self.members.append((self.key, self.at, end, self.inner))
+        self.key, self.at, self.inner = None, end + 1, []
+
+    def children(self):
+        return [child for member in self.members for child in member[3]] + self.inner
+
+
+def bare(raw):
+    """A key or value without the quotes, escaped ones included, and spaces around it."""
+    return raw.strip('\\"\'` \t\r\n')
+
+
+def read_structure(text):
+    """The outermost objects and arrays of a text, and where those start that never close."""
+    roots, stack = [], []
+    for m in TOKEN.finditer(text):
+        tok = m.group(0)
+        if tok in '{[':
+            stack.append(Node(tok, m.start()))
+        elif tok in '}]':
+            want = '{' if tok == '}' else '['
+            if not any(node.kind == want for node in stack):
+                continue
+            # A bracket left open inside (prose, code) does not hide what surrounds it.
+            while stack[-1].kind != want:
+                left = stack.pop()
+                stack[-1].inner.extend(left.children())
+            node = stack.pop()
+            node.close_member(m.start())
+            node.end = m.end()
+            (stack[-1].inner if stack else roots).append(node)
+        elif stack:
+            top = stack[-1]
+            if tok == ',':
+                top.close_member(m.start())
+            elif tok in (':', '=>') and top.kind == '{' and top.key is None:
+                top.key = bare(text[top.at:m.start()])
+                top.at = m.end()
+    for node in stack:
+        roots.extend(node.children())
+    return roots, [node.start for node in stack]
+
+
+def named(text, node):
+    """Whether an object says that it holds a credential: {name: 'sesskey', ...}."""
+    return any(key is not None and key.lower() in NAME_KEYS and not inner and SENSITIVE.match(bare(text[a:b]))
+               for key, a, b, inner in node.members)
+
+
+def redact_structure(text):
+    """The places (start, end) of the values that go, for every object and array in the text."""
+    spans = []
+
+    def leaves(member, everything):
+        _, a, b, inner = member
+        if inner:
+            for child in inner:
+                for m in child.members:
+                    if everything or m[3] or (m[0] or '').lower() not in PLAIN_KEYS:
+                        leaves(m, everything)
+            return
+        raw = text[a:b]
+        value = raw.strip()
+        if value in ('', 'true', 'false', 'null', 'None', 'True', 'False', 'undefined') or R in value:
+            return
+        lead = len(raw) - len(raw.lstrip())
+        spans.append((a + lead, a + lead + len(value)))
+
+    def walk(node):
+        """Redact below a node; returns whether it or something in it is named like a credential."""
+        own = node.kind == '{' and bool(named(text, node))
+        # The first of several plain members names the others: ["sesskey", "x"].
+        first = node.members[0] if node.kind == '[' and len(node.members) > 1 else None
+        entry = first is not None and not first[3] and bool(SENSITIVE.match(bare(text[first[1]:first[2]])))
+        found = own
+        for i, member in enumerate(node.members):
+            key = (member[0] or '').lower()
+            if (own and key not in PLAIN_KEYS) or (entry and i > 0):
+                leaves(member, False)
+            elif key and SENSITIVE.match(key):
+                leaves(member, True)
+            else:
+                for child in member[3]:
+                    found = walk(child) or found
+        if found and not own and node.kind == '{':
+            for member in node.members:
+                if (member[0] or '').lower() in VALUE_KEYS and not member[3]:
+                    leaves(member, False)
+        return found
+
+    for root in read_structure(text)[0]:
+        walk(root)
+    return sorted(set(spans))
+
+
+def string_content(tok):
+    """What a string holds, one level of escapes undone; None when it is not a valid string."""
+    if tok[0] != '"':
+        return tok[1:-1].replace('\\' + tok[0], tok[0])
+    try:
+        return json.loads(tok, strict=False)
+    except ValueError:
+        return None
+
+
+def redact_nested(text, counts, depth):
+    """Text inside strings - escaped JSON, HTML in JSON - redacted after undoing one level of escapes."""
+    out, at = [], 0
+    for m in TOKEN.finditer(text):
+        tok = m.group(0)
+        if tok[0] not in '"\'`' or '\\' not in tok or not MENTION.search(tok):
+            continue
+        inner = string_content(tok)
+        clean = None if inner is None else redact_text(inner, counts, depth + 1)
+        if clean != inner:
+            out += [text[at:m.start()], json.dumps(clean, ensure_ascii=False) if tok[0] == '"'
+                    else tok[0] + clean.replace(tok[0], '\\' + tok[0]) + tok[0]]
+            at = m.end()
+    return ''.join(out) + text[at:]
+
+
+def redact_text(text, counts, depth=0):
+    if not MENTION.search(text) and 'gh' not in text and 'github_pat_' not in text:
+        return text
+    if depth < MAX_DEPTH and '\\' in text:
+        text = redact_nested(text, counts, depth)
+    out, at = [], 0
+    for a, b in redact_structure(text):
+        if a < at:
+            continue
+        # Quoted as the text around it quotes, so an escaped object stays one.
+        quote = '\\"' if text.startswith('\\"', a) else text[a] if text[a] in '"\'`' else '"'
+        out += [text[at:a], quote + R + quote]
+        at = b
+        counts['struktur'] = counts.get('struktur', 0) + 1
+    text = ''.join(out) + text[at:]
     for name, rx, repl in RULES:
         text, n = rx.subn(repl, text)
         if n:
             counts[name] = counts.get(name, 0) + n
-    for name, objrx, valuerx in PAIR_RULES:
-        def scrub(m, valuerx=valuerx, name=name):
-            quote = '\\"' if name.endswith('escaped') else '"'
+    for name, objrx, valuerx, quote in PAIR_TEXT:
+        def scrub(m, valuerx=valuerx, name=name, quote=quote):
             obj, k = valuerx.subn(lambda v: v.group(0) if R in v.group(0) else v.group(1) + quote + R + quote, m.group(0))
             if k:
                 counts[name] = counts.get(name, 0) + k
             return obj
         text = objrx.sub(scrub, text)
     return text
+
+
+def unread(text, depth=0):
+    """Whether a text names a credential in a structure that could not be read (fail closed)."""
+    named_at = [m.start() for m in NAMED_ANYWHERE.finditer(text)]
+    if not named_at:
+        return False
+    if depth >= MAX_DEPTH:
+        return True
+    whole = [(node.start, node.end) for node in read_structure(text)[0]]
+    strings = [(m.start(), m.end(), m.group(0)) for m in TOKEN.finditer(text) if m.group(0)[0] in '"\'`' and '\\' in m.group(0)]
+    for at in named_at:
+        # Escaped JSON inside a string was read there: its own text says whether it was whole.
+        held = next((tok for a, b, tok in strings if a < at < b), None)
+        if held is not None:
+            inner = string_content(held)
+            if inner is None or unread(inner, depth + 1):
+                return True
+        elif not any(a <= at < b for a, b in whole):
+            return True
+    return False
 
 
 def as_text(data):
@@ -163,12 +341,12 @@ def scan_bytes(name, data, secrets, hits):
             if R not in m.group(0):
                 hits.append((name, rname))
                 break
-    for rname, objrx, valuerx in PAIR_RULES:
-        for m in objrx.finditer(text):
-            for v in valuerx.finditer(m.group(0)):
-                if R not in v.group(0):
-                    hits.append((name, rname))
-                    break
+    # What a second redaction would still change was not redacted.
+    left = {}
+    if redact_text(text, left) != text:
+        hits.append((name, 'rest:' + ','.join(sorted(left)[:3])))
+    if unread(text):
+        hits.append((name, 'unlesbare Struktur mit sensiblem Namen'))
     for rname, rx in SUSPECT:
         if rx.search(text):
             hits.append((name, 'suspect:' + rname))
@@ -210,6 +388,11 @@ def filter_text(secrets):
 # beginning of the value after it. What the next line starts with then belongs to it.
 OPEN_VALUE = re.compile(r'''(?:\b(sesskey|(?:ws|login)?token|password|moodlesession[a-z0-9_]*|(?:proxy-)?authorization|(?:set-)?cookie)'''
                         r'''(?:["']|\\")?\s*(?:[:=]|%3D)\s*(?:["'`]|\\")?(?:(?:bearer|basic)\s*)?)([^\s"'`&,;}]*)\s*$''', re.I)
+# Output that has named a credential outside of an object and not yet given its value (see PAIR_TEXT).
+OPEN_PAIR = re.compile(r'(?:\bname\s*[:=]\s*["\']?' + SENSITIVE_NAMES + r'["\']?\s*[,;]?'
+                       r'|form-data;\s*name="' + SENSITIVE_NAMES + r'"[^\n]*(?:\n[A-Za-z-]+:[^\n]*)*'
+                       r'|<name>\s*' + SENSITIVE_NAMES + r'\s*</name>|<KEY\s+name="' + SENSITIVE_NAMES + r'"\s*>'
+                       r'|<[a-z][^<>]*\bname\s*=\s*["\']?' + SENSITIVE_NAMES + r'\b[^<>]*)\s*$', re.I)
 FULL_LENGTH = {'sesskey': 10, 'wstoken': 32, 'token': 32, 'logintoken': 32}
 CONTINUED = re.compile(r'''^(\s*(?:["'`]|\\")?(?:(?:bearer|basic)\s+)?)([^\s"'`&,;}]+)''', re.I)
 # How much output is held back at most while an object is still open.
@@ -234,14 +417,18 @@ class StreamRedactor:
 
     def __init__(self, secrets, out):
         self.secrets, self.out = secrets, out
-        self.block, self.depth, self.size = [], 0, 0
+        self.block, self.depth, self.size, self.carried = [], 0, 0, 0
         self.suspicious = False
 
     def feed(self, line):
         self.block.append(line)
         self.size += len(line)
-        self.depth = max(0, self.depth + line.count('{') - line.count('}'))
-        if self.depth or OPEN_VALUE.search(line) and self.partial(line):
+        # Braces inside strings open nothing: the block is read, not counted.
+        if self.depth or '{' in line:
+            # Objects cut off at the limit are still open: their braces stand for them.
+            text = '{' * self.carried + ''.join(self.block)
+            self.depth = sum(text[at] == '{' for at in read_structure(text)[1])
+        if self.depth or OPEN_VALUE.search(line) and self.partial(line) or OPEN_PAIR.search(''.join(self.block[-6:])):
             if len(self.block) < HOLD_LINES and self.size < HOLD_CHARS:
                 return
             self.flush(cut=True)
@@ -256,7 +443,7 @@ class StreamRedactor:
     def flush(self, cut=False):
         if not self.block:
             return
-        lines, self.block, self.size = self.block, [], 0
+        lines, self.block, self.size, self.carried = self.block, [], 0, self.depth if cut else 0
         names = re.compile(r'\b' + SENSITIVE_NAMES + r'\b', re.I)
         if cut or self.suspicious:
             sensitive = self.suspicious or any(names.search(line) for line in lines)

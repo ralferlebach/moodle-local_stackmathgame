@@ -15,18 +15,27 @@ developer version with tests and tools.
 
 ## Upgrading
 
+0. Moving to Moodle 5.3 at the same time: that version needs PostgreSQL 17 or MariaDB 11.4 and PHP 8.3. Update
+   the database server first, then Moodle, then check the plugin; the plugin runs on 5.2 and 5.3 alike.
 1. **Back up the database and `moodledata` first.** Moodle cannot downgrade a plugin; this backup is the
    way back.
 2. Replace the folder `local/stackmathgame` as a whole: delete the old one, then unpack. Unpacking over it
    leaves files behind that later versions removed.
 3. Run the upgrade, then purge the caches if the site does not do it by itself.
-4. Afterwards, on sites that used the game before 2026122300: the ad-hoc task
+4. Afterwards, on sites that used the game before 2026122400: the ad-hoc task
    `\local_stackmathgame\task\attribute_scenes` runs once with cron. It checks which question an old scene
-   entry was earned for. What the attempts prove is kept; what they do not prove is **set aside, not
+   entry was earned for. It is kept when the records leave only one possibility: the attempt that was open
+   at that moment holds that question with a right answer, and the log has every submission the entry counts
+   (so entries older than the log's retention cannot be shown). Everything else is **set aside, not
    deleted** (`unattributed` in the profile, with the reason), and is played again by the student. Points,
    items and the order of companions stay as they are. The task's output gives the numbers. It can be run
    again without changing anything further, and by hand:
    `php admin/cli/adhoc_task.php --execute --classname='\local_stackmathgame\task\attribute_scenes'`.
+
+5. Rewards that were still owed from before 2026122300 did not record how many items were earned. Such a
+   debt is paid when the reward's settings have not been touched since the solve. Otherwise it stays open
+   instead of paying today's number: `php local/stackmathgame/cli/open_rewards.php` lists these rewards and
+   settles them one by one (`--pay=N` or `--close`), through the same once-only ledger as every other.
 
 The upgrade is tested from 2026090252 on. Running attempts survive; students should not be in the middle of one during the upgrade, as with any upgrade.
 
@@ -53,6 +62,7 @@ affected, and the progress stays for later. Uninstalling the plugin deletes all 
 
 * *Game settings* of a quiz lists what is missing for the game to start.
 * *Site administration → Server → Tasks → Ad hoc tasks*: failing `retry_stash_grant` or `attribute_scenes`.
+* `cli/open_rewards.php` lists rewards that wait for a decision (see "Upgrading").
 * The log table is kept for `eventlogretentiondays` days (default 365).
 * A page that shows the plain quiz with "the game could not be started" gave way on purpose: the answers
   count as always.

@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       moodle_branch:
-        description: 'Moodle branch to install'
+        description: 'Moodle branch to install (supported: MOODLE_405_, 500_, 502_, 503_STABLE)'
         required: false
         default: 'MOODLE_405_STABLE'
       games:
@@ -88,7 +88,7 @@ jobs:
           SMG_DB_USER: moodle
           SMG_DB_PASSWORD: moodle
           SMG_DB_NAME: moodle
-        # After the Moodle checkout, which says what it needs: 16 for the support matrix, 17 for 5.3.
+        # After the Moodle checkout, which says what it needs: 16, and 17 for Moodle 5.3.
         run: bash plugin/.github/start-db.sh postgres "$(sed 's/^image=//' "$RUNNER_TEMP/postgres-image")"
 
       - name: Set up PHP
@@ -111,6 +111,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends maxima maxima-share gnuplot-nox
           bash plugin/.github/check-maxima.sh
 
+      - name: Layout of this Moodle branch
+        run: |
+          # Since Moodle 5.1 the code is in public/ and libraries come from Composer (moodle-layout.sh).
+          echo "MOODLE_CODE=$(bash plugin/.github/moodle-layout.sh moodle)" >> "$GITHUB_ENV"
+
       - name: Install the plugin ecosystem into Moodle
         run: |
           # ONE installation routine, one ref. Installing the siblings twice (once from a branch,
@@ -125,22 +130,21 @@ jobs:
 
           install_plugin () {
             local repo="$1" dest="$2" defbranch="$3" src="/tmp/src_$(basename "$1")"
-            rm -rf "$src" "moodle/$dest"
+            rm -rf "$src" "$MOODLE_CODE/$dest"
             # The ref is SIBLING_REF; only when that branch does not exist in the sibling is its
             # default branch taken, and the script says so. The tested SHA is recorded.
             bash plugin/.github/git-clone-retry.sh "https://github.com/${repo}.git" "$SIBLING_REF" "$src" "$defbranch" \
               | tee -a "$RUNNER_TEMP/sibling-shas.txt"
             [ "${PIPESTATUS[0]}" -eq 0 ] || return 1
-            mkdir -p "$(dirname "moodle/$dest")"
-            cp -a "$src" "moodle/$dest"
-            rm -rf "moodle/$dest/.git"
+            mkdir -p "$(dirname "$MOODLE_CODE/$dest")"
+            cp -a "$src" "$MOODLE_CODE/$dest"
+            rm -rf "$MOODLE_CODE/$dest/.git"
           }
 
           # The plugin under test comes from this checkout, never from a clone.
-          rm -rf "moodle/local/stackmathgame"
-          mkdir -p "$(dirname "moodle/local/stackmathgame")"
-          cp -a plugin "moodle/local/stackmathgame"
-          rm -rf "moodle/local/stackmathgame/.git"
+          rm -rf "$MOODLE_CODE/local/stackmathgame"
+          cp -a plugin "$MOODLE_CODE/local/stackmathgame"
+          rm -rf "$MOODLE_CODE/local/stackmathgame/.git"
 
           # Hard dependencies from version.php. qbehaviour_adaptivemultipart is required BY
           # qtype_stack, so Moodle cannot be installed without it either. The three game-mode
@@ -164,9 +168,9 @@ jobs:
           set -o pipefail
           bash plugin/.github/git-clone-retry.sh \
             https://github.com/ralferlebach/moodle-local_stackmatheditor.git "$SME_BRANCH" \
-            moodle/local/stackmatheditor | tee -a "$RUNNER_TEMP/sibling-shas.txt"
-          rm -rf moodle/local/stackmatheditor/.git
-          echo "STACK Math Editor: $(sed -n "s/.*release *= *'\(.*\)'.*/\1/p" moodle/local/stackmatheditor/version.php)"
+            "$MOODLE_CODE/local/stackmatheditor" | tee -a "$RUNNER_TEMP/sibling-shas.txt"
+          rm -rf "$MOODLE_CODE/local/stackmatheditor/.git"
+          echo "STACK Math Editor: $(sed -n "s/.*release *= *'\(.*\)'.*/\1/p" "$MOODLE_CODE/local/stackmatheditor/version.php")"
 
       - name: Verify a clean plugin layout
         run: |
@@ -179,7 +183,7 @@ jobs:
           # db/subplugins.json instead of being hardcoded: a check that demanded exactly one
           # version.php failed on a perfectly correct tree, and relaxing it to make the job pass
           # would have thrown away the only thing it was watching for.
-          plugin=moodle/local/stackmathgame
+          plugin="$MOODLE_CODE/local/stackmathgame"
           {
             echo "$plugin/version.php"
             if [ -f "$plugin/db/subplugins.json" ]; then
@@ -240,7 +244,7 @@ jobs:
           # PHP's built-in server is single-threaded unless PHP_CLI_SERVER_WORKERS is set. A
           # Moodle page pulls many subresources in parallel, so one worker stalls as soon as a
           # browser reaches it.
-          cd moodle
+          cd "$MOODLE_CODE"
           PHP_CLI_SERVER_WORKERS=16 php -S 127.0.0.1:8000 -t . > /tmp/moodle-server.log 2>&1 &
           for i in $(seq 1 45); do
             curl -sf -o /dev/null "$MOODLE_WWWROOT/login/index.php" && break

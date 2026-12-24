@@ -162,6 +162,11 @@ final class stash_bridge {
             self::log_refusal($profile, $quizid, $designid, $slot, $result, $source);
             return;
         }
+        if (!empty($result['unresolved'])) {
+            $open = ['refused' => $result['unresolved']] + $result;
+            self::log_refusal($profile, $quizid, $designid, $slot, $open, $source, 'grant_open');
+            return;
+        }
         self::fire_event($profile, $quizid, $designid, $slot, (string)$result['itemkey']);
     }
 
@@ -204,8 +209,8 @@ final class stash_bridge {
      * @param string $solveid The first solve that created the debt; '' for a solve from before solve
      *     identities. What is paid is the reward that solve planned - kind, item and quantity - read
      *     from its own scene entry under the profile lock (bound_plan()).
-     * @return array|null The grant (stash, itemkey, stashitemid) or a refusal (refused, ...), or null
-     *     when the scene's grant was already decided.
+     * @return array|null The grant (stash, itemkey, stashitemid), a refusal (refused, ...) or an open debt
+     *     (unresolved, ...: nothing paid, nothing given up), or null when the grant was already decided.
      */
     public static function grant_once(
         \stdClass $profile,
@@ -256,6 +261,9 @@ final class stash_bridge {
                 if ($now['final']) {
                     if (!empty($now['neutralise'])) {
                         self::clear_pending_holding_lock((int)$profile->id, $now['progress'], $cmid, $qbe, $slot, $expected);
+                    }
+                    if (!empty($now['result']['unresolved'])) {
+                        self::note_unresolved($now, $cmid, $qbe, $expected);
                     }
                     return $now['result'];
                 }
@@ -374,6 +382,20 @@ final class stash_bridge {
         } else if ($bound !== null && $plan['kind'] !== 'refused') {
             // The quantity earned, whatever the reward is configured to be worth by now.
             $plan['quantity'] = $bound['quantity'];
+        } else if ($plan['kind'] === 'stash' && !empty($expected['retry']) && isset($scene)) {
+            // A debt whose solve recorded no quantity (before 2026122300). What is configured today
+            // is not what was earned unless that can be shown; otherwise the debt stays open.
+            $earned = self::earned_quantity($scene, $quizid, $cmid, $sceneslot);
+            if ($earned === null) {
+                return [
+                    'final' => true,
+                    'progress' => $progress,
+                    'storagekey' => $storagekey,
+                    'current' => $current,
+                    'result' => ['unresolved' => 'quantityunknown', 'stashitemid' => (int)$plan['stashitemid']],
+                ];
+            }
+            $plan['quantity'] = $earned;
         }
         return [
             'final' => false,
@@ -383,6 +405,211 @@ final class stash_bridge {
             'sceneslot' => $sceneslot,
             'plan' => $plan,
         ];
+    }
+
+    /**
+     * The quantity an old debt was earned with, or null when nothing recorded shows it (issue #24).
+     *
+     * Three sources, in this order: the owed note (it carries the quantity since 2026122400, and the one
+     * an administrator settled an open debt with); otherwise the configuration, but only when every row
+     * it is read from was last written before the scene was solved - then it is what it was at the solve.
+     * A row written in the same second or later proves nothing.
+     *
+     * @param array $scene The scene's entry.
+     * @param int $quizid The quiz.
+     * @param int $cmid The activity.
+     * @param int $sceneslot The scene's slot in the quiz as it is now.
+     * @return int|null The quantity, null when it is not known.
+     */
+    private static function earned_quantity(array $scene, int $quizid, int $cmid, int $sceneslot): ?int {
+        global $DB;
+
+        $noted = (int)($scene['pendinggrant']['quantity'] ?? 0);
+        if ($noted > 0) {
+            return $noted;
+        }
+        $solvedat = (int)($scene['solvedat'] ?? 0);
+        $card = $DB->get_record('local_stackmathgame_questionmap', ['cmid' => $cmid, 'slotnumber' => $sceneslot]);
+        if (!$solvedat || !$card || (int)$card->timemodified <= 0 || (int)$card->timemodified >= $solvedat) {
+            return null;
+        }
+        $mapping = self::mapping_from_direction_card($quizid, $sceneslot);
+        if ($mapping) {
+            return (int)$mapping->grantquantity;
+        }
+        $row = $DB->get_record('local_stackmathgame_stashmap', ['quizid' => $quizid, 'slotnumber' => $sceneslot]);
+        if (!$row || (int)$row->timemodified <= 0 || (int)$row->timemodified >= $solvedat) {
+            return null;
+        }
+        return (int)$row->grantquantity;
+    }
+
+    /**
+     * Keep a debt whose quantity is not known, visibly: on its note, for an administrator to settle.
+     *
+     * Runs with the profile lock held, on the row read under it. The note keeps what it holds; a debt
+     * without one (its note could not be written at the time) gets it now.
+     *
+     * @param array $decision From decide(), unresolved.
+     * @param int $cmid The activity.
+     * @param int $qbe The question the scene was solved for.
+     * @param array $expected The grant's binding (see grant_once()).
+     */
+    private static function note_unresolved(array $decision, int $cmid, int $qbe, array $expected): void {
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $key = $decision['storagekey'];
+        $stored = $ps::node_slots($decision['progress'], $cmid)[$key] ?? null;
+        if (!is_array($stored)) {
+            return;
+        }
+        $note = is_array($stored['pendinggrant'] ?? null) ? $stored['pendinggrant'] : [
+            'id' => bin2hex(random_bytes(8)),
+            'solveid' => $expected['solveid'] !== '' ? $expected['solveid'] : null,
+            'bridge' => 'stash',
+            'since' => time(),
+            'qbe' => $qbe,
+        ];
+        if (!empty($note['unresolved'])) {
+            return;
+        }
+        $note['stashitemid'] = (int)$decision['result']['stashitemid'];
+        $note['itemkey'] = (string)($note['itemkey'] ?? '');
+        $note['unresolved'] = (string)$decision['result']['unresolved'];
+        $note['unresolvedsince'] = time();
+        $stored['pendinggrant'] = $note;
+        $ps::apply_progress_holding_lock((int)$decision['current']->id, [
+            'scenes' => [(string)$cmid => [$key => $stored]],
+        ]);
+    }
+
+    /**
+     * The debts kept open because nothing recorded shows what was earned (issue #24).
+     *
+     * @return array[] One per debt: profileid, userid, cmid, key (storage key), note, solvedat.
+     */
+    public static function open_debts(): array {
+        global $DB;
+
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $debts = [];
+        $rows = $DB->get_recordset_select(
+            'local_stackmathgame_profile',
+            $DB->sql_like('progressjson', ':needle'),
+            ['needle' => '%"unresolved"%'],
+            'id',
+            'id, userid, progressjson'
+        );
+        foreach ($rows as $row) {
+            $progress = $ps::decode_json_field($row->progressjson);
+            foreach (array_keys((array)($progress[$ps::ACTIVITIES] ?? [])) as $cmid) {
+                foreach ($ps::node_slots($progress, (int)$cmid) as $key => $entry) {
+                    if (is_array($entry) && !empty($entry['pendinggrant']['unresolved']) && empty($entry['grants']['stash'])) {
+                        $debts[] = [
+                            'profileid' => (int)$row->id,
+                            'userid' => (int)$row->userid,
+                            'cmid' => (int)$cmid,
+                            'key' => (string)$key,
+                            'note' => $entry['pendinggrant'],
+                            'solvedat' => (int)($entry['solvedat'] ?? 0),
+                        ];
+                    }
+                }
+            }
+        }
+        $rows->close();
+        return $debts;
+    }
+
+    /**
+     * Settle an open debt with the quantity an administrator decided on - or with nothing (issue #24).
+     *
+     * The quantity goes onto the debt's own note, and the grant takes the ordinary way: the same locks,
+     * checks and ledger as every other (grant_once()), so a debt paid or reset meanwhile pays nothing.
+     *
+     * @param array $debt From open_debts().
+     * @param int $quantity What to pay; 0 closes the debt unpaid.
+     * @return array|null What grant_once() returned; null when the debt no longer exists.
+     */
+    public static function settle_open_debt(array $debt, int $quantity): ?array {
+        global $DB;
+
+        $ps = \local_stackmathgame\local\service\profile_service::class;
+        $cmid = (int)$debt['cmid'];
+        $key = (string)$debt['key'];
+        $noteid = (string)($debt['note']['id'] ?? '');
+        $changed = $ps::modify_progress(
+            (int)$debt['profileid'],
+            static function (array $progress) use ($ps, $cmid, $key, $noteid, $quantity): ?array {
+                $entry = $ps::node_slots($progress, $cmid)[$key] ?? null;
+                if (
+                    !is_array($entry) || empty($entry['pendinggrant']['unresolved']) || !empty($entry['grants']['stash'])
+                        || (string)($entry['pendinggrant']['id'] ?? '') !== $noteid
+                ) {
+                    return null;
+                }
+                if ($quantity > 0) {
+                    unset($entry['pendinggrant']['unresolved']);
+                    $entry['pendinggrant']['quantity'] = $quantity;
+                    $entry['pendinggrant']['settledat'] = time();
+                } else {
+                    $entry['grants'] = array_merge((array)($entry['grants'] ?? []), ['stash' => [
+                        'refused' => 'closed',
+                        'stashitemid' => (int)($entry['pendinggrant']['stashitemid'] ?? 0),
+                        'time' => time(),
+                    ]]);
+                    unset($entry['pendinggrant']);
+                }
+                $progress[$ps::ACTIVITIES][(string)$cmid][$ps::SLOTS][$key] = $entry;
+                return $progress;
+            }
+        );
+        $profile = $DB->get_record('local_stackmathgame_profile', ['id' => (int)$debt['profileid']]);
+        $quizid = (int)$DB->get_field('course_modules', 'instance', ['id' => $cmid]);
+        if (!$changed || !$profile || !$quizid) {
+            return null;
+        }
+        $designid = (int)$DB->get_field('local_stackmathgame', 'designid', ['cmid' => $cmid]);
+        $item = (int)($debt['note']['stashitemid'] ?? 0);
+        if ($quantity <= 0) {
+            $result = ['refused' => 'closed', 'stashitemid' => $item];
+        } else {
+            $qbe = (int)($debt['note']['qbe'] ?? 0);
+            $solveid = (string)($debt['note']['solveid'] ?? '');
+            try {
+                $result = self::grant_once(
+                    $profile,
+                    $cmid,
+                    $quizid,
+                    (int)$key,
+                    [],
+                    $qbe,
+                    $item,
+                    '',
+                    $noteid,
+                    0,
+                    true,
+                    $solveid
+                );
+            } catch (\Throwable $e) {
+                // Settled, but not payable right now: the ordinary retry pays the noted quantity.
+                \local_stackmathgame\task\retry_stash_grant::queue(
+                    (int)$profile->id,
+                    $cmid,
+                    $quizid,
+                    (int)$key,
+                    1,
+                    $qbe,
+                    $item,
+                    '',
+                    $noteid,
+                    0,
+                    $solveid
+                );
+                return ['queued' => true];
+            }
+        }
+        self::announce($profile, $quizid, $designid, (int)$key, $result, 'cli.open_rewards');
+        return $result;
     }
 
     /**
@@ -499,8 +726,10 @@ final class stash_bridge {
      * - the item deleted, or moved out of the course's stash, since: refused as "foreignitem";
      * - refused already when it was earned: stays refused, also when the configuration is corrected.
      *
-     * A solve of 2026122200 recorded no quantity; what it was is not known, and the configured one is
-     * paid as before.
+     * A solve of 2026122200 recorded no quantity, an older one no plan at all. Such a debt is paid only
+     * with a quantity something recorded shows (earned_quantity()): the reward's configuration last
+     * written before the solve. Otherwise it is kept open - not paid with today's quantity, not
+     * dropped - until an administrator settles it (cli/open_rewards.php; re-audit 2026122300).
      *
      * @param \stdClass $profile The game profile.
      * @param int $quizid The quiz.
@@ -676,6 +905,7 @@ final class stash_bridge {
                                     'qbe' => $qbe,
                                     'stashitemid' => $owed['stashitemid'],
                                     'itemkey' => $owed['itemkey'],
+                                    'quantity' => $owed['quantity'] ?: null,
                                     'error' => \core_text::substr($error, 0, 200),
                                 ],
                             ]],
@@ -787,7 +1017,8 @@ final class stash_bridge {
      * @param int $qbe The question the scene was solved for.
      * @param array $slotdata Slot state data.
      * @param array $binding The debt as its solve created it (binding_of()).
-     * @return array|null key (the scene's storage key), stashitemid, itemkey; null when nothing is owed.
+     * @return array|null key (the scene's storage key), stashitemid, itemkey, quantity (0 when the solve
+     *     recorded none); null when nothing is owed.
      */
     private static function owed_now(
         \stdClass $current,
@@ -816,7 +1047,8 @@ final class stash_bridge {
             }
             $key = $ps::scene_entry_key($progress, $cmid, $sceneslot, $qbe);
             return $key === null ? null
-                : ['key' => $key, 'stashitemid' => $binding['stashitemid'], 'itemkey' => $binding['itemkey']];
+                : ['key' => $key, 'stashitemid' => $binding['stashitemid'], 'itemkey' => $binding['itemkey'],
+                    'quantity' => (int)(self::bound_plan($scene)['quantity'] ?? 0)];
         }
         $key = $ps::scene_entry_key($progress, $cmid, $sceneslot, $qbe);
         if ($key === null) {
@@ -827,6 +1059,8 @@ final class stash_bridge {
             'key' => $key,
             'stashitemid' => (int)($plan['stashitemid'] ?? 0),
             'itemkey' => $plan['kind'] === 'local' ? (string)$plan['itemkey'] : '',
+            // Noted at the answer itself, so today's configuration is the one it was earned with.
+            'quantity' => (int)($plan['quantity'] ?? 0),
         ];
     }
 
@@ -917,6 +1151,7 @@ final class stash_bridge {
      * @param int $slot The slot.
      * @param array $result The refusal.
      * @param string $source Where it was decided.
+     * @param string $event The log's event type: refused for good, or kept open ("grant_open").
      */
     private static function log_refusal(
         \stdClass $profile,
@@ -924,10 +1159,11 @@ final class stash_bridge {
         int $designid,
         int $slot,
         array $result,
-        string $source
+        string $source,
+        string $event = 'grant_refused'
     ): void {
         try {
-            \local_stackmathgame\external\api::log_event($profile, $quizid, $designid, 'grant_refused', $source, [
+            \local_stackmathgame\external\api::log_event($profile, $quizid, $designid, $event, $source, [
                 'slot' => $slot,
                 'reason' => (string)$result['refused'],
                 'stashitemid' => (int)($result['stashitemid'] ?? 0),

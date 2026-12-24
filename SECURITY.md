@@ -19,7 +19,8 @@ fixed version is available.
 
 ## Supported versions
 
-Only the latest version is maintained. Moodle versions: see "Moodle release support" in `README.md`.
+Only the latest version is maintained. Moodle versions: 4.5, 5.0, 5.2 and 5.3, see "Moodle release
+support" in `README.md`.
 
 ## What the plugin relies on
 

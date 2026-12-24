@@ -10,7 +10,7 @@
 # least PHP 8.3.0" - no test ran, and the red run looked like a product failure.
 #
 # Rules:
-#   - The branches of the declared support matrix (4.5, 5.0, 5.2) get the PHP the Dev CI uses for
+#   - The branches of the declared support matrix (4.5, 5.0, 5.2, 5.3) get the PHP the Dev CI uses for
 #     them, so a Games run and a PHPUnit run of the same branch test the same PHP.
 #   - Any other branch is an additional run outside that matrix. It is not refused (it may be
 #     wanted on purpose), but it is announced as such, and it gets the minimum PHP that this very
@@ -25,6 +25,7 @@ case "$branch" in
     MOODLE_405_STABLE) echo "php=8.2"; exit 0 ;;
     MOODLE_500_STABLE) echo "php=8.3"; exit 0 ;;
     MOODLE_502_STABLE) echo "php=8.4"; exit 0 ;;
+    MOODLE_503_STABLE) echo "php=8.3"; exit 0 ;;
 esac
 
 lib=""
@@ -35,7 +36,7 @@ for candidate in "$moodle/public/lib/phpminimumversionlib.php" "$moodle/lib/phpm
     fi
 done
 if [ -z "$lib" ]; then
-    echo "::error::$branch is outside the declared support matrix (4.5, 5.0, 5.2) and its checkout" \
+    echo "::error::$branch is outside the declared support matrix (4.5, 5.0, 5.2, 5.3) and its checkout" \
         "declares no minimum PHP (phpminimumversionlib.php not found)." >&2
     exit 1
 fi
@@ -44,6 +45,6 @@ if [ -z "$minimum" ]; then
     echo "::error::Could not read the minimum PHP version from $lib." >&2
     exit 1
 fi
-echo "::warning::$branch is not in the declared support matrix (4.5, 5.0, 5.2). This is an" \
+echo "::warning::$branch is not in the declared support matrix (4.5, 5.0, 5.2, 5.3). This is an" \
     "additional run on PHP $minimum, the minimum this Moodle checkout declares - not a gate." >&2
 echo "php=$minimum"

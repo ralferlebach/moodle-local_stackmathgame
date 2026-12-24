@@ -11,7 +11,11 @@ database definition and upgrades, backup/restore, CLI. `tools/coverage_gate.php`
 with the files the plugin really has:
 
 * a productive file missing from the report counts with 0 covered statements **and** makes the report
-  unusable (exit 2), as does an empty, broken or outdated report;
+  unusable (exit 2), as does an empty, broken or outdated report, a file without figures or named twice,
+  figures that do not match the lines listed for the file, and a report that measured nothing at all;
+* a report counts only with its stamp (`REPORT.source.json`), written right after the run with `--stamp`: the
+  report's checksum, commit, run, and the checksum of every productive file that was measured. One file that
+  differs from the code judged makes the report unusable, even with the same lines;
 * it reports statements (Clover's own metric) and lines separately, per area, and which files no PHPUnit
   test touches. Branches are not measured: pcov does not record them, Xdebug would, at many times the
   run time;
@@ -28,11 +32,13 @@ Playwright do, without measuring coverage.
 ```bash
 php admin/tool/phpunit/cli/util.php --buildcomponentconfigs
 vendor/bin/phpunit -c local/stackmathgame/phpunit.xml --coverage-clover clover.xml     # with pcov in php.ini
+php local/stackmathgame/tools/coverage_gate.php clover.xml --stamp=local/stackmathgame
 php local/stackmathgame/tools/coverage_gate.php clover.xml 50 --baseline=local/stackmathgame/tools/coverage-baseline.json
 ```
 
 **JavaScript.** `cd tests/jest && npm run coverage`: statements, branches, functions and lines of every AMD
-source, sources without any Jest test counted with 0. No threshold.
+source, sources without any Jest test counted with 0. The same stamp, and the maps of statements, functions and
+branches with their counters have to fit the source. No threshold.
 
 ## Static analysis
 

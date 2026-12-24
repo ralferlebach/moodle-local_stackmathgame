@@ -38,7 +38,6 @@ define('CLI_SCRIPT', true);
 require(__DIR__ . '/../../../../config.php');
 require_once($CFG->dirroot . '/course/lib.php');
 require_once($CFG->dirroot . '/user/lib.php');
-require_once($CFG->dirroot . '/lib/externallib.php');
 require_once($CFG->dirroot . '/mod/quiz/locallib.php');
 require_once($CFG->dirroot . '/question/format/xml/format.php');
 require_once($CFG->libdir . '/clilib.php');
@@ -163,7 +162,7 @@ $service = $DB->get_record('external_services', ['shortname' => 'local_stackmath
 if (empty($service->enabled)) {
     $DB->set_field('external_services', 'enabled', 1, ['id' => $service->id]);
 }
-$token = external_generate_token(
+$token = \core_external\util::generate_token(
     EXTERNAL_TOKEN_PERMANENT,
     $service,
     $student->id,
@@ -189,7 +188,7 @@ if (!$verifyservice) {
     ]);
     $verifyservice = $DB->get_record('external_services', ['id' => $verifyid], '*', MUST_EXIST);
 }
-$verifytoken = external_generate_token(
+$verifytoken = \core_external\util::generate_token(
     EXTERNAL_TOKEN_PERMANENT,
     $verifyservice,
     $student->id,

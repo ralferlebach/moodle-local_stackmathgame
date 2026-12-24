@@ -16,6 +16,9 @@
 # the database answers. Every attempt and its error lands in the log; the image actually used is
 # printed with its digest. Nothing here needs credentials.
 #
+# Without an image, the one for the Moodle line in MOODLE_BRANCH is taken - the one place that says which
+# database a matrix cell runs on (issue #33).
+#
 # Ports and settings are those the service containers had: PostgreSQL on 5432 (user postgres,
 # trust), MariaDB on 3306 (root, empty password).
 #
@@ -27,9 +30,14 @@
 
 set -u
 KIND=${1:-}
+# Moodle 5.3 requires PostgreSQL 17 and MariaDB 11.4; the older lines stay on what they are tested with.
+case "${MOODLE_BRANCH:-}" in
+    MOODLE_503_STABLE) POSTGRES=postgres:17; MARIADB=mariadb:11.4 ;;
+    *) POSTGRES=postgres:16; MARIADB=mariadb:10.11 ;;
+esac
 case "$KIND" in
-    postgres) IMAGE=${2:-postgres:16}; PORT=5432 ;;
-    mariadb) IMAGE=${2:-mariadb:10.11}; PORT=3306 ;;
+    postgres) IMAGE=${2:-$POSTGRES}; PORT=5432 ;;
+    mariadb) IMAGE=${2:-$MARIADB}; PORT=3306 ;;
     *) echo "usage: start-db.sh <postgres|mariadb> [image]" >&2; exit 2 ;;
 esac
 REGISTRIES=${SMG_DB_REGISTRIES:-mirror.gcr.io/library public.ecr.aws/docker/library docker.io/library}

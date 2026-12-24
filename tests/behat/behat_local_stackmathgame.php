@@ -321,76 +321,41 @@ class behat_local_stackmathgame extends behat_base {
      * @param string $label
      */
     public function the_quiz_navigation_select_should_contain(string $label): void {
-        $page = $this->getSession()->getPage();
-
         // Two renderings, because Moodle changed one. Up to 5.0 the tertiary navigation is a real
         // <select> inside .urlselect; from 5.1 it is a div-based combobox with a listbox of
-        // anchors and no select anywhere. Checking only the first reported "the container is
-        // missing" on 5.2, when what had actually happened was that the plugin's entry was never
-        // added - the injection appended an <option> to an element that does not exist.
-        $select = $page->find('css', '.tertiary-navigation .urlselect select');
-        if ($select) {
-            foreach ($select->findAll('css', 'option') as $option) {
-                if (strpos($option->getText(), $label) !== false) {
-                    return;
+        // anchors and no select anywhere.
+        // The entry is added by an AMD module after the page has loaded, so the step waits for it.
+        // The labels are read as textContent: the listbox is collapsed, and WebDriver reports the
+        // text of an element that is not displayed as empty.
+        $this->spin(function () use ($label) {
+            $labels = $this->getSession()->evaluateScript(
+                "return Array.from(document.querySelectorAll("
+                . "'.tertiary-navigation .urlselect select option, '"
+                . " + '.tertiary-navigation .select-menu a, '"
+                . " + '.tertiary-navigation .select-menu [role=\"option\"]'"
+                . ")).map(function(item) { return item.textContent.trim(); });"
+            );
+            foreach ((array)$labels as $found) {
+                if (strpos((string)$found, $label) !== false) {
+                    return true;
                 }
             }
             throw new \Behat\Mink\Exception\ExpectationException(
-                'The quiz navigation select does not offer "' . $label . '"',
+                'The quiz navigation does not offer "' . $label . '" but: ' . implode(', ', (array)$labels),
                 $this->getSession()->getDriver()
             );
-        }
-
-        $menu = $page->find('css', '.tertiary-navigation .select-menu');
-        if (!$menu) {
-            throw new \Behat\Mink\Exception\ExpectationException(
-                'No quiz tertiary navigation found in either rendering',
-                $this->getSession()->getDriver()
-            );
-        }
-        if (strpos($menu->getText(), $label) !== false) {
-            return;
-        }
-        // The listbox is collapsed until opened, so its items may not be in the rendered text.
-        foreach ($menu->findAll('css', 'a, [role="option"]') as $item) {
-            if (strpos($item->getText(), $label) !== false) {
-                return;
-            }
-        }
-
-        throw new \Behat\Mink\Exception\ExpectationException(
-            'The quiz navigation dropdown does not offer "' . $label . '"',
-            $this->getSession()->getDriver()
-        );
+        }, [], self::get_extended_timeout());
     }
+
     /**
-     * Verify the game settings option exists in the quiz tertiary nav select.
+     * Verify the game settings entry exists in the quiz tertiary navigation, whichever way this Moodle
+     * renders it (a select up to 5.0, a listbox of links since).
      *
      * @Then I should see :label in the quiz tertiary nav
      * @param string $label
      */
     public function i_should_see_in_the_quiz_tertiary_nav(string $label): void {
-        $page = $this->getSession()->getPage();
-        $select = $page->find('css', '.tertiary-navigation .urlselect select');
-        if (!$select) {
-            throw new \Behat\Mink\Exception\ExpectationException(
-                'Tertiary navigation select not found',
-                $this->getSession()
-            );
-        }
-        $found = false;
-        foreach ($select->findAll('css', 'option') as $option) {
-            if (strpos(trim($option->getText()), $label) !== false) {
-                $found = true;
-                break;
-            }
-        }
-        if (!$found) {
-            throw new \Behat\Mink\Exception\ExpectationException(
-                "Option containing '$label' not found in quiz tertiary nav",
-                $this->getSession()
-            );
-        }
+        $this->the_quiz_navigation_select_should_contain($label);
     }
 
     /**

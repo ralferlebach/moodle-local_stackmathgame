@@ -11,7 +11,7 @@ renders it as an RPG, an escape game or a mentor-guided tutorial.
 Requirements
 ------------
 
-This plugin requires Moodle 4.5 or later and is tested on Moodle 4.5, 5.0 and 5.2 (see "Moodle release
+This plugin requires Moodle 4.5 or later and is tested on Moodle 4.5, 5.0, 5.2 and 5.3 (see "Moodle release
 support").
 
 Hard dependencies, all enforced through `version.php` with the oldest version that is tested:
@@ -389,11 +389,13 @@ Moodle release support
 | 4.5 (LTS) | 8.2, 8.3 | PostgreSQL 16, MariaDB 10.11 |
 | 5.0 | 8.2, 8.3, 8.4 | PostgreSQL 16, MariaDB 10.11 |
 | 5.2 | 8.3, 8.4 | PostgreSQL 16, MariaDB 10.11 |
+| 5.3 | 8.3, 8.4 | PostgreSQL 17, MariaDB 11.4 |
 
-These versions are supported: every change is tested on them, and problems on them are bugs. Moodle 5.1
-lies in between and installs without a warning, but is not tested. Newer versions such as 5.3 are not
-supported yet; a test run on one of them is information, not a promise. Fixes go into the latest version
-of the plugin only.
+These versions are supported: every change is tested on them, and problems on them are bugs. Moodle 5.3 itself
+requires PHP 8.3, PostgreSQL 17 or MariaDB 11.4, the `sodium` extension and `max_input_vars` of at least 5000;
+when moving a site from 5.2 to 5.3, bring the database server to that version first. Moodle 5.1 lies in
+between: `version.php` can only name a range, so it installs without a warning, but it is not in the test
+matrix and nothing is promised for it. Fixes go into the latest version of the plugin only.
 
 In practice the supported range is also bounded by `qtype_stack`: this plugin cannot support a
 Moodle version that STACK itself does not.

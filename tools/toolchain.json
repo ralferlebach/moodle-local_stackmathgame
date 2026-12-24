@@ -1,0 +1,472 @@
+{
+ "_": [
+  "What tools/sbom.py cannot read from this repository: the resolved versions behind the names in the workflows.",
+  "Written on the date below from the installed copies; \"plugins\" and \"moodle\" move with every run, see .github/run_manifest.py."
+ ],
+ "resolved": "2026-12-23",
+ "plugins": [
+  {
+   "name": "qtype_stack",
+   "repo": "maths/moodle-qtype_stack",
+   "use": "runtime",
+   "scope": "required",
+   "licence": "GPL-3.0-or-later",
+   "version": "2026111800",
+   "commit": "0197b1406fd37f5faf6374677a4753fdccfaa68a"
+  },
+  {
+   "name": "qbehaviour_stackmathgame",
+   "repo": "ralferlebach/moodle-qbehaviour_stackmathgame",
+   "use": "runtime",
+   "scope": "required",
+   "licence": "GPL-3.0-or-later",
+   "version": "2026090229",
+   "commit": "e2de12de5ebd43bcc51285a85286371e6a61db26"
+  },
+  {
+   "name": "filter_shortcodes",
+   "repo": "branchup/moodle-filter_shortcodes",
+   "use": "runtime",
+   "scope": "required",
+   "licence": "GPL-3.0-or-later",
+   "version": "2026102000",
+   "commit": "f46404d83022371b2742b4e983d81926e4470457"
+  },
+  {
+   "name": "qbehaviour_adaptivemultipart",
+   "repo": "maths/moodle-qbehaviour_adaptivemultipart",
+   "use": "runtime (required by qtype_stack)",
+   "scope": "required",
+   "licence": "GPL-3.0-or-later",
+   "version": "2022092200",
+   "commit": "d4c26cfce425075ad91221ad740b1514baedd57b"
+  },
+  {
+   "name": "qbehaviour_dfexplicitvaildate",
+   "repo": "maths/moodle-qbehaviour_dfexplicitvaildate",
+   "use": "runtime (required by qtype_stack)",
+   "scope": "required",
+   "licence": "GPL-3.0-or-later",
+   "version": "2022092200",
+   "commit": "0624e8c46bac8fc8f6f37cacd88cd50d9a4d7e0c"
+  },
+  {
+   "name": "qbehaviour_dfcbmexplicitvaildate",
+   "repo": "maths/moodle-qbehaviour_dfcbmexplicitvaildate",
+   "use": "runtime (required by qtype_stack)",
+   "scope": "required",
+   "licence": "GPL-3.0-or-later",
+   "version": "2022092200",
+   "commit": "3a482c1358c78b34d84820d4897dafffe7abbe09"
+  },
+  {
+   "name": "qbank_importasversion",
+   "repo": "maths/moodle-qbank_importasversion",
+   "use": "CI (used by qtype_stack)",
+   "scope": "excluded",
+   "licence": "GPL-3.0-or-later",
+   "version": "2026110300",
+   "commit": "1601862600e4787f9b8b372648116714636de4ed"
+  },
+  {
+   "name": "block_xp",
+   "repo": "FMCorz/moodle-block_xp",
+   "use": "runtime (optional)",
+   "scope": "optional",
+   "licence": "GPL-3.0-or-later",
+   "version": "2026100302",
+   "commit": "e7acd1722c95b9706a46cd3ec7e3aee44451030f"
+  },
+  {
+   "name": "block_stash",
+   "repo": "FMCorz/moodle-block_stash",
+   "use": "runtime (optional)",
+   "scope": "optional",
+   "licence": "GPL-3.0-or-later",
+   "version": "2019112800",
+   "commit": "6b463b575f42e4da568fa97bfe2d5f8b0c52b29f"
+  },
+  {
+   "name": "local_stackmatheditor",
+   "repo": "ralferlebach/moodle-local_stackmatheditor",
+   "use": "runtime (optional)",
+   "scope": "optional",
+   "licence": "GPL-3.0-or-later",
+   "version": "2026121800",
+   "commit": "76f05db89a5a6c3b4f301c272fbed182c47ef01d"
+  }
+ ],
+ "moodle": [
+  {
+   "branch": "MOODLE_405_STABLE",
+   "release": "4.5.17 (Build: 20261207)",
+   "commit": "9bf85a81cca25af2547355ad8950c40118567833",
+   "licence": "GPL-3.0-or-later",
+   "locks": [
+    {
+     "file": "npm-shrinkwrap.json",
+     "sha256": "6b91b881e785f83f5efa9301ff3706aa8e5697ee1dabfc787868b578d9bb3c8c",
+     "packages": 1164
+    },
+    {
+     "file": "composer.lock",
+     "sha256": "9b01f6a8788169185d5ab743562baa39547f8d0bf23f9f5a334c263004f833c9",
+     "packages": 68
+    }
+   ]
+  },
+  {
+   "branch": "MOODLE_500_STABLE",
+   "release": "5.0.12 (Build: 20261112)",
+   "commit": "2d62d8b15891ee5c491e89713e079d96e47c918f",
+   "licence": "GPL-3.0-or-later",
+   "locks": [
+    {
+     "file": "npm-shrinkwrap.json",
+     "sha256": "6b91b881e785f83f5efa9301ff3706aa8e5697ee1dabfc787868b578d9bb3c8c",
+     "packages": 1164
+    },
+    {
+     "file": "composer.lock",
+     "sha256": "34ce4d2b54870c996a64315f47f09da119d74140f6977db061a2c1cc9c3f2461",
+     "packages": 68
+    }
+   ]
+  },
+  {
+   "branch": "MOODLE_502_STABLE",
+   "release": "5.2.6+ (Build: 20261208)",
+   "commit": "7b9d4dc356da0ade6d1c31083ce6c2869c9bc03a",
+   "licence": "GPL-3.0-or-later",
+   "locks": [
+    {
+     "file": "npm-shrinkwrap.json",
+     "sha256": "e7033b9203998e201eaf408e0f1ae0056f23dc49f7ac8d7f6a503c54cd56eace",
+     "packages": 1195
+    },
+    {
+     "file": "composer.lock",
+     "sha256": "61e19cbfc9d46d7488b08b34368c2afc1b302b475cad5b063aaa45992bb362ab",
+     "packages": 110
+    }
+   ]
+  },
+  {
+   "branch": "MOODLE_503_STABLE",
+   "release": "5.3.2+ (Build: 20261215)",
+   "commit": "e1db652ad257c0343e3fbb2c16c70629f91a551c",
+   "licence": "GPL-3.0-or-later",
+   "locks": [
+    {
+     "file": "npm-shrinkwrap.json",
+     "sha256": "5083e9f530318e74bbe85cbed00e4d60f1ae20ce826d5a67e07e245569c98d0e",
+     "packages": 1610
+    },
+    {
+     "file": "composer.lock",
+     "sha256": "48d1417a3548e061f3087ef8e380fb86151b6e458c018b24810911302350d001",
+     "packages": 115
+    }
+   ]
+  }
+ ],
+ "tools": [
+  {
+   "name": "vnu-jar",
+   "version": "23.4.11",
+   "licence": "MIT",
+   "purl": "pkg:npm/vnu-jar@23.4.11",
+   "use": "CI (Mustache lint, by moodle-local_ci)"
+  },
+  {
+   "name": "phpstan/phpstan",
+   "version": "2.4.1",
+   "licence": "MIT",
+   "purl": "pkg:composer/phpstan/phpstan@2.4.1",
+   "use": "CI (static analysis)"
+  },
+  {
+   "name": "semgrep",
+   "version": "1.190.0",
+   "licence": "LGPL-2.1-or-later",
+   "purl": "pkg:pypi/semgrep@1.190.0",
+   "use": "CI (static analysis)"
+  },
+  {
+   "name": "maxima",
+   "version": "5.46.0",
+   "licence": "GPL-2.0-or-later",
+   "purl": "pkg:deb/ubuntu/maxima@5.46.0?distro=ubuntu-24.04",
+   "use": "runtime (required by qtype_stack), CI",
+   "note": "Distribution package; ubuntu-22.04 jobs get that release's own. The version of a run is in its manifest."
+  },
+  {
+   "name": "gnuplot-nox",
+   "version": "6.0.0+dfsg1-1ubuntu3",
+   "licence": null,
+   "purl": "pkg:deb/ubuntu/gnuplot-nox?distro=ubuntu-24.04",
+   "use": "runtime (required by qtype_stack for plots), CI",
+   "note": "Licence: gnuplot (permissive, own text)."
+  }
+ ],
+ "moodle-plugin-ci": [
+  {
+   "name": "composer/pcre",
+   "version": "3.4.0",
+   "licence": "MIT",
+   "commit": "d5a341b3fb61f3001970940afb1d332968a183ed"
+  },
+  {
+   "name": "composer/xdebug-handler",
+   "version": "3.0.5",
+   "licence": "MIT",
+   "commit": "6c1925561632e83d60a44492e0b344cf48ab85ef"
+  },
+  {
+   "name": "dealerdirect/phpcodesniffer-composer-installer",
+   "version": "v1.2.1",
+   "licence": "MIT",
+   "commit": "963f0c67bffde0eac41b56be71ac0e8ba132f0bd"
+  },
+  {
+   "name": "laravel-zero/phar-updater",
+   "version": "v1.1.1",
+   "licence": "BSD-3-Clause",
+   "commit": "ac583f0983f91df9ca18c31ef6fd44dd51820495"
+  },
+  {
+   "name": "marcj/topsort",
+   "version": "2.0.0",
+   "licence": "MIT",
+   "commit": "972f58e42b5f110a0a1d8433247f65248abcfd5c"
+  },
+  {
+   "name": "moodlehq/moodle-cs",
+   "version": "v3.9.2",
+   "licence": "GPL-2.0-or-later",
+   "commit": "09b467fed4c6c834fa5c68909837012f0580ea1c"
+  },
+  {
+   "name": "moodlehq/moodle-local_ci",
+   "version": "v1.1.4",
+   "licence": "GPL-3.0-or-later",
+   "commit": "b4c849b683023900aa941f4989b09de8e9895538"
+  },
+  {
+   "name": "moodlehq/moodle-local_moodlecheck",
+   "version": "1.3.2",
+   "licence": "GPL-3.0-or-later",
+   "commit": "v1.3.2"
+  },
+  {
+   "name": "mustache/mustache",
+   "version": "v2.14.2",
+   "licence": "MIT",
+   "commit": "e62b7c3849d22ec55f3ec425507bf7968193a6cb"
+  },
+  {
+   "name": "nikic/php-parser",
+   "version": "v5.9.0",
+   "licence": "BSD-3-Clause",
+   "commit": "9e33da9553fe7786f0962b35f4e4ecf01be89def"
+  },
+  {
+   "name": "pdepend/pdepend",
+   "version": "2.16.2",
+   "licence": "BSD-3-Clause",
+   "commit": "f942b208dc2a0868454d01b29f0c75bbcfc6ed58"
+  },
+  {
+   "name": "php-parallel-lint/php-console-color",
+   "version": "v1.0.1",
+   "licence": "BSD-2-Clause",
+   "commit": "7adfefd530aa2d7570ba87100a99e2483a543b88"
+  },
+  {
+   "name": "php-parallel-lint/php-console-highlighter",
+   "version": "v1.0.0",
+   "licence": "MIT",
+   "commit": "5b4803384d3303cf8e84141039ef56c8a123138d"
+  },
+  {
+   "name": "php-parallel-lint/php-parallel-lint",
+   "version": "v1.4.0",
+   "licence": "BSD-2-Clause",
+   "commit": "6db563514f27e19595a19f45a4bf757b6401194e"
+  },
+  {
+   "name": "phpcsstandards/phpcsextra",
+   "version": "1.5.1",
+   "licence": "LGPL-3.0-or-later",
+   "commit": "39467533fdb742446d68c1d10ac33d625ee0311c"
+  },
+  {
+   "name": "phpcsstandards/phpcsutils",
+   "version": "1.2.3",
+   "licence": "LGPL-3.0-or-later",
+   "commit": "5f35d9408c54d7b529501f3c688b6eae562aea1f"
+  },
+  {
+   "name": "phpmd/phpmd",
+   "version": "2.15.0",
+   "licence": "BSD-3-Clause",
+   "commit": "74a1f56e33afad4128b886e334093e98e1b5e7c0"
+  },
+  {
+   "name": "phpunit/php-file-iterator",
+   "version": "3.0.6",
+   "licence": "BSD-3-Clause",
+   "commit": "cf1c2e7c203ac650e352f4cc675a7021e7d1b3cf"
+  },
+  {
+   "name": "phpunit/php-timer",
+   "version": "5.0.3",
+   "licence": "BSD-3-Clause",
+   "commit": "5a63ce20ed1b5bf577850e2c4e87f4aa902afbd2"
+  },
+  {
+   "name": "psr/container",
+   "version": "1.1.2",
+   "licence": "MIT",
+   "commit": "513e0666f7216c7459170d56df27dfcefe1689ea"
+  },
+  {
+   "name": "psr/log",
+   "version": "1.1.4",
+   "licence": "MIT",
+   "commit": "d49695b909c3b7628b6289db5479a1c204601f11"
+  },
+  {
+   "name": "sebastian/cli-parser",
+   "version": "1.0.2",
+   "licence": "BSD-3-Clause",
+   "commit": "2b56bea83a09de3ac06bb18b92f068e60cc6f50b"
+  },
+  {
+   "name": "sebastian/phpcpd",
+   "version": "6.0.3",
+   "licence": "BSD-3-Clause",
+   "commit": "f3683aa0db2e8e09287c2bb33a595b2873ea9176"
+  },
+  {
+   "name": "sebastian/version",
+   "version": "3.0.2",
+   "licence": "BSD-3-Clause",
+   "commit": "c6c1022351a901512170118436c764e473f6de8c"
+  },
+  {
+   "name": "squizlabs/php_codesniffer",
+   "version": "4.0.4",
+   "licence": "BSD-3-Clause",
+   "commit": "bbdc3d0532623e21838b7041a4364383a8126f96"
+  },
+  {
+   "name": "symfony/config",
+   "version": "v5.4.56",
+   "licence": "MIT",
+   "commit": "94bc7e95a6c8b8729c4379343e749b261bf91b36"
+  },
+  {
+   "name": "symfony/console",
+   "version": "v5.4.55",
+   "licence": "MIT",
+   "commit": "0b8208c757a9f97e372c6297a1863ffe19686dc0"
+  },
+  {
+   "name": "symfony/dependency-injection",
+   "version": "v5.4.48",
+   "licence": "MIT",
+   "commit": "e5ca16dee39ef7d63e552ff0bf0a2526a1142c92"
+  },
+  {
+   "name": "symfony/deprecation-contracts",
+   "version": "v2.5.4",
+   "licence": "MIT",
+   "commit": "605389f2a7e5625f273b53960dc46aeaf9c62918"
+  },
+  {
+   "name": "symfony/dotenv",
+   "version": "v5.4.54",
+   "licence": "MIT",
+   "commit": "d51f4572c26fe6b16eb0625f6eba7013857abd05"
+  },
+  {
+   "name": "symfony/filesystem",
+   "version": "v5.4.56",
+   "licence": "MIT",
+   "commit": "97768a0b5c3495c2a2469dfc1f3db00e006fc5d5"
+  },
+  {
+   "name": "symfony/finder",
+   "version": "v5.4.45",
+   "licence": "MIT",
+   "commit": "63741784cd7b9967975eec610b256eed3ede022b"
+  },
+  {
+   "name": "symfony/polyfill-ctype",
+   "version": "v1.37.0",
+   "licence": "MIT",
+   "commit": "141046a8f9477948ff284fa65be2095baafb94f2"
+  },
+  {
+   "name": "symfony/polyfill-intl-grapheme",
+   "version": "v1.43.3",
+   "licence": "MIT",
+   "commit": "5a8f33c87aeecffce24e721b5064fab05f4becf8"
+  },
+  {
+   "name": "symfony/polyfill-intl-normalizer",
+   "version": "v1.43.0",
+   "licence": "MIT",
+   "commit": "ebd57ccc7edb93d632e184efbe7693d2517bab3b"
+  },
+  {
+   "name": "symfony/polyfill-mbstring",
+   "version": "v1.43.3",
+   "licence": "MIT",
+   "commit": "122889ed24dc000165bcbfd77ec412f15cbdfc6a"
+  },
+  {
+   "name": "symfony/polyfill-php73",
+   "version": "v1.37.0",
+   "licence": "MIT",
+   "commit": "0f68c03565dcaaf25a890667542e8bd75fe7e5bb"
+  },
+  {
+   "name": "symfony/polyfill-php80",
+   "version": "v1.43.0",
+   "licence": "MIT",
+   "commit": "9c6a5d6b01ca51d486c813e9a9c0ed55f208bb74"
+  },
+  {
+   "name": "symfony/polyfill-php81",
+   "version": "v1.38.1",
+   "licence": "MIT",
+   "commit": "6bfb9c766cacffbc8e118cb87217d08ed84e5cd7"
+  },
+  {
+   "name": "symfony/process",
+   "version": "v5.4.54",
+   "licence": "MIT",
+   "commit": "485d7b3f15ae329058d2407c9772c57ed4f564de"
+  },
+  {
+   "name": "symfony/service-contracts",
+   "version": "v2.5.4",
+   "licence": "MIT",
+   "commit": "f37b419f7aea2e9abf10abd261832cace12e3300"
+  },
+  {
+   "name": "symfony/string",
+   "version": "v5.4.47",
+   "licence": "MIT",
+   "commit": "136ca7d72f72b599f2631aca474a4f8e26719799"
+  },
+  {
+   "name": "symfony/yaml",
+   "version": "v5.4.56",
+   "licence": "MIT",
+   "commit": "8ff81e554b0d78653a146b35e344e0a022d7e838"
+  }
+ ]
+}

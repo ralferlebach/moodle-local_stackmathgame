@@ -96,7 +96,7 @@ try {
         case 'migrate':
             // The adhoc task's scene decision, for one profile (issue #22, AK05).
             require_once($CFG->dirroot . '/local/stackmathgame/db/upgradelib.php');
-            $out['report'] = local_stackmathgame_upgrade_attribute_scene_qbe(2026122300, (int)$args['profileid']);
+            $out['report'] = local_stackmathgame_upgrade_attribute_scene_qbe(2026122400, (int)$args['profileid']);
             break;
         case 'number':
             // The adhoc task's acquisition numbers, for one profile (issue #30).
@@ -130,7 +130,7 @@ echo json_encode($out), "\n";
  */
 function race_child_replace(int $quizid, int $slot): int {
     global $CFG, $DB;
-    require_once($CFG->dirroot . '/vendor/autoload.php');
+    require_once((is_dir($CFG->dirroot . '/vendor') ? $CFG->dirroot : dirname($CFG->dirroot)) . '/vendor/autoload.php');
     require_once($CFG->libdir . '/testing/generator/lib.php');
     $generator = new testing_data_generator();
     $qgen = $generator->get_plugin_generator('core_question');

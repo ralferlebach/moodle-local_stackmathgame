@@ -716,10 +716,12 @@ define(['core/ajax', 'core/notification', 'local_stackmathgame/game_core', 'core
             const poll = function() {
                 const pending = (typeof M !== 'undefined' && M.util && M.util.pending_js) || [];
                 const others = pending.filter(function(key) {
-                    // Moodle marks any running AJAX request as "jq", without saying whose. While the
-                    // game's own optional ones run it says nothing about the page's scripts - waiting
-                    // for it made the stage wait for them after all (issue #20, AK04).
-                    return String(key).indexOf('local_stackmathgame') !== 0 && !(key === 'jq' && state.optionalrunning);
+                    // Moodle marks any running AJAX request as "jq" - since 5.3 as "core/ajax:call" -
+                    // without saying whose. While the game's own optional ones run it says nothing
+                    // about the page's scripts - waiting for it made the stage wait for them after
+                    // all (issue #20, AK04).
+                    const anyrequest = key === 'jq' || key === 'core/ajax:call';
+                    return String(key).indexOf('local_stackmathgame') !== 0 && !(anyrequest && state.optionalrunning);
                 });
                 if (!others.length || Date.now() - started > 4000) {
                     resolve();

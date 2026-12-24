@@ -84,7 +84,7 @@ function smg_measure_group(stdClass $cm, int $profiles, int $entries, int $rows)
     $start = microtime(true);
     $report = ['unattributed' => 0];
     foreach ($ids as $id) {
-        $report['unattributed'] += local_stackmathgame_upgrade_attribute_scene_qbe(2026122300, (int)$id)['unattributed'];
+        $report['unattributed'] += local_stackmathgame_upgrade_attribute_scene_qbe(2026122400, (int)$id)['unattributed'];
     }
     $figures = ['profiles' => $profiles, 'entries' => $entries, 'logrows' => $rows,
         'seconds' => round(microtime(true) - $start, 2), 'reads' => $DB->perf_get_reads() - $reads,

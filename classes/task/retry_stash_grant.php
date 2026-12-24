@@ -142,6 +142,9 @@ class retry_stash_grant extends \core\task\adhoc_task {
             } else if (!empty($result['refused'])) {
                 // Not paid, and not retried: the scene or its reward is no longer what was owed.
                 mtrace('stash grant: refused (' . $result['refused'] . ')');
+            } else if (!empty($result['unresolved'])) {
+                // Not paid and not dropped: trying again would know no more. See cli/open_rewards.php.
+                mtrace('stash grant: kept open (' . $result['unresolved'] . ')');
             } else {
                 mtrace('stash grant: granted ' . $result['itemkey']);
             }
@@ -253,6 +256,7 @@ class retry_stash_grant extends \core\task\adhoc_task {
                         'qbe' => $qbe,
                         'stashitemid' => $item,
                         'itemkey' => $itemkey,
+                        'quantity' => $scene['pendinggrant']['quantity'] ?? null,
                         'bridge' => 'stash',
                         'gaveup' => time(),
                         'error' => \core_text::substr($error, 0, 200),

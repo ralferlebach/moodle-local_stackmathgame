@@ -66,6 +66,7 @@ jobs:
           # The plugin's own configuration: its tests, and tests/coverage.php as the scope.
           php admin/tool/phpunit/cli/util.php --buildcomponentconfigs > /dev/null
           vendor/bin/phpunit -c local/stackmathgame/phpunit.xml --coverage-clover ../reports/clover.xml 2>&1 | tail -20
+          php ../plugin/tools/coverage_gate.php ../reports/clover.xml --stamp="$PWD/local/stackmathgame"
           php ../plugin/tools/coverage_gate.php ../reports/clover.xml 50 \
             --baseline=../plugin/tools/coverage-baseline.json --json=../reports/coverage-php.json | tee ../reports/coverage-php.txt
       - name: JavaScript coverage
@@ -76,6 +77,7 @@ jobs:
           npm ci --no-fund
           npm run coverage 2>&1 | tee ../../../reports/coverage-js.txt
           cp coverage/coverage-final.json ../../../reports/coverage-js.json
+          cp coverage/coverage-final.json.source.json ../../../reports/coverage-js.json.source.json
       - name: Static analysis
         if: ${{ always() }}
         run: |

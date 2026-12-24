@@ -67,6 +67,20 @@ final class scene_attribution_test extends game_quiz_testcase {
     }
 
     /**
+     * Start an attempt that has been open for ten minutes, as one is by the time somebody answers.
+     *
+     * @param \stdClass $user The user.
+     * @param int $number The attempt number.
+     * @return \mod_quiz\quiz_attempt The attempt.
+     */
+    protected function start_attempt_as(\stdClass $user, int $number = 1): \mod_quiz\quiz_attempt {
+        global $DB;
+        $attempt = parent::start_attempt_as($user, $number);
+        $DB->set_field('quiz_attempts', 'timestart', time() - 600, ['id' => $attempt->get_attemptid()]);
+        return \mod_quiz\quiz_attempt::create($attempt->get_attemptid());
+    }
+
+    /**
      * The student's profile, fresh from the database.
      *
      * @return \stdClass The profile.
@@ -194,8 +208,8 @@ final class scene_attribution_test extends game_quiz_testcase {
         $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
         local_stackmathgame_upgrade_backfill_scene_qbe();
 
-        \local_stackmathgame\task\attribute_scenes::queue(2026122300);
-        \local_stackmathgame\task\attribute_scenes::queue(2026122300);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122400);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122400);
         $this->assertCount(1, \core\task\manager::get_adhoc_tasks(\local_stackmathgame\task\attribute_scenes::class));
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
@@ -208,7 +222,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->assertSame([2 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
 
         // Once more: nothing changes.
-        \local_stackmathgame\task\attribute_scenes::queue(2026122300);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122400);
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
         $output = ob_get_clean();
@@ -651,7 +665,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $report = local_stackmathgame_upgrade_attribute_scene_qbe();
         [$slots, $apart, $migrations] = $this->stored();
         $line = end($migrations);
-        $this->assertSame('requestbracket', $line['evidence']);
+        $this->assertSame('onlyrequest', $line['evidence']);
         $this->assertSame(1, $report['unattributed'], json_encode($report));
         $this->assertArrayNotHasKey(2, $slots);
         $this->assertSame($reason, $apart[2]['reason']);
@@ -692,6 +706,23 @@ final class scene_attribution_test extends game_quiz_testcase {
     }
 
     /**
+     * Slot 2 solved with a paid reward; then the attempt and the game's record of it are gone.
+     *
+     * @return array [the profile, the entry as it was stored, with its ledger].
+     */
+    private function solved_and_lost(): array {
+        global $DB;
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
+        $profile = $this->profile();
+        $entry = json_decode((string)$profile->progressjson, true)['activities'][(string)$this->fixturecmid]['slots']['2'];
+        // A reward was paid for that solve: its ledger has to survive whatever is decided.
+        $entry['grants'] = ['stash' => ['kind' => 'local', 'itemkey' => 'brass_key', 'quantity' => 2, 'time' => time()]];
+        $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
+        $this->forget_records();
+        return [$profile, $entry];
+    }
+
+    /**
      * The only record left near the entry's time is another question's (re-audit 23.12.2026, B).
      *
      * @return array[] Name => [seconds after T, B's answer, B's attempt kept, expected reason].
@@ -727,13 +758,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         string $reason
     ): void {
         global $DB;
-        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
-        $profile = $this->profile();
-        $aentry = json_decode((string)$profile->progressjson, true)['activities'][(string)$this->fixturecmid]['slots']['2'];
-        // A reward was paid for that solve: its ledger has to survive whatever is decided.
-        $aentry['grants'] = ['stash' => ['kind' => 'local', 'itemkey' => 'brass_key', 'quantity' => 2, 'time' => time()]];
-        $DB->delete_records('quiz_attempts', ['quiz' => $this->fixturequizid, 'userid' => $this->student->id]);
-        $this->forget_records();
+        [$profile, $aentry] = $this->solved_and_lost();
         $this->replace(2);
         $battempt = $this->start_attempt_as($this->student, ++$this->number);
         $this->answer_slot($this->student, $battempt, 2, $answer);
@@ -776,6 +801,123 @@ final class scene_attribution_test extends game_quiz_testcase {
         $result = $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 2);
         $this->assertTrue($result['firstsolve']);
         $this->assertGreaterThan((int)$aentry['tameseq'], (int)$this->stored()[0][2]['tameseq']);
+    }
+
+    /**
+     * B answered right in the very second A's entry was written, or in a request that overlaps it
+     * (re-audit 2026122300, B).
+     *
+     * @return array[] Name => [B's attempt started at T + n, B's step at T + n, B's record at T + n, submissions
+     *     the entry counts, B's attempt finished at T + n (null: open), expected reason].
+     */
+    public static function same_second_answers(): array {
+        return [
+            'same second, B started in it' => [0, 0, 0, 1, null, 'notopen'],
+            'same second, B open before, both wrote the entry' => [-300, 0, 0, 2, null, 'incomplete'],
+            'step before T, record after it, both wrote the entry' => [-300, -2, 3, 2, null, 'incomplete'],
+            'step before T, record after it, B started after T' => [1, -2, 3, 1, null, 'notopen'],
+            'B finished before T, its record logged late' => [-300, -20, 3, 1, -10, 'notopen'],
+            'entry that never counted its submissions' => [-300, 0, 0, 0, null, 'incomplete'],
+        ];
+    }
+
+    /**
+     * A earned the entry at T; A's attempt and record are gone. B, now in the slot, has a right answer
+     * of its own whose step and record match T in every respect. It still is not proven to have written
+     * the entry: the entry is kept apart with its ledger, B is not credited, nothing is taken back.
+     *
+     * @dataProvider same_second_answers
+     * @param int $start When B's attempt started, relative to T.
+     * @param int $step When B's answer was graded, relative to T.
+     * @param int $logged When B's submission was logged, relative to T.
+     * @param int $submissions How many submissions the entry counts.
+     * @param int|null $finish When B's attempt was finished, relative to T; null while open.
+     * @param string $reason Expected reason.
+     */
+    public function test_a_right_answer_in_the_same_second_is_no_proof(
+        int $start,
+        int $step,
+        int $logged,
+        int $submissions,
+        ?int $finish,
+        string $reason
+    ): void {
+        global $DB;
+        [$t, $b, $ledger] = $this->answer_b_at_the_time_of_a($start, $step, $logged, $submissions, $finish);
+        $before = $this->profile();
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        [$slots, $apart] = $this->stored();
+        $this->assertArrayNotHasKey(2, $slots);
+        $this->assertSame($reason, $apart[2]['reason']);
+        $this->assertSame($t, (int)$apart[2]['solvedat']);
+        $this->assertSame($ledger, $apart[2]['grants'], 'The ledger was lost.');
+        $this->assertSame([], profile_service::solved_slots($this->profile(), $this->fixturecmid), "B ($b) was credited.");
+        $this->assertSame((int)$before->xp, (int)$this->profile()->xp);
+        $this->assertSame((int)$before->score, (int)$this->profile()->score);
+        $this->assertSame(0, local_stackmathgame_upgrade_attribute_scene_qbe()['profiles'], 'Not idempotent.');
+    }
+
+    /**
+     * What a 2026122300 run credited to such an answer is taken apart again, with the question it
+     * assumed kept for tracing; the same shape with the one possible request is confirmed.
+     */
+    public function test_a_profile_migrated_by_2026122300_is_repaired_once(): void {
+        global $DB;
+        [$t, $b, $ledger] = $this->answer_b_at_the_time_of_a(0, 0, 0, 1, null);
+        $layout = $this->layout();
+        $this->solve_slot($this->student, $this->start_attempt_as($this->student, ++$this->number), 1);
+        $cmid = (string)$this->fixturecmid;
+        $profile = $this->profile();
+        $progress = json_decode((string)$profile->progressjson, true);
+        $progress['activities'][$cmid]['slots']['2']['qbe'] = $b;
+        $progress['migrations'][] = ['step' => 'attribute_scene_qbe', 'version' => 2026122300, 'evidence' => 'requestbracket',
+            'time' => time() + 10, 'attributed' => [$cmid . ':1' => $layout[1], $cmid . ':2' => $b],
+            'basis' => [$cmid . ':1' => 'request', $cmid . ':2' => 'request']];
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+
+        $report = local_stackmathgame_upgrade_attribute_scene_qbe();
+        $this->assertSame(1, $report['confirmed'], json_encode($report));
+        $this->assertSame(1, $report['unattributed'], json_encode($report));
+        [$slots, $apart, $migrations] = $this->stored();
+        $this->assertSame($layout[1], (int)$slots[1]['qbe']);
+        $this->assertSame([$cmid . ':1' => 'onlyrequest'], end($migrations)['basis']);
+        $this->assertSame($b, (int)$apart[2]['guessedqbe']);
+        $this->assertSame($ledger, $apart[2]['grants']);
+        $this->assertSame([1 => true], profile_service::solved_slots($this->profile(), $this->fixturecmid));
+        $this->assertSame((int)$profile->xp, (int)$this->profile()->xp);
+        $this->assertSame(0, local_stackmathgame_upgrade_attribute_scene_qbe()['profiles'], 'Not idempotent.');
+    }
+
+    /**
+     * A earned slot 2's entry at T and is gone, with attempt and record; B sits in the slot and has one
+     * right answer of its own around T.
+     *
+     * @param int $start When B's attempt started, relative to T.
+     * @param int $step When B's answer was graded, relative to T.
+     * @param int $logged When B's submission was logged, relative to T.
+     * @param int $submissions How many submissions the entry counts; 0 for none counted.
+     * @param int|null $finish When B's attempt was finished, relative to T; null while open.
+     * @return array [T, B's question bank entry, A's ledger].
+     */
+    private function answer_b_at_the_time_of_a(int $start, int $step, int $logged, int $submissions, ?int $finish): array {
+        global $DB;
+        [$profile, $aentry] = $this->solved_and_lost();
+        $b = $this->replace(2);
+        $attempt = $this->start_attempt_as($this->student, ++$this->number);
+        $this->solve_slot($this->student, $attempt, 2);
+        $t = time() - 7200;
+        $DB->set_field('quiz_attempts', 'timestart', $t + $start, ['id' => $attempt->get_attemptid()]);
+        $DB->set_field('quiz_attempts', 'timefinish', $finish === null ? 0 : $t + $finish, ['id' => $attempt->get_attemptid()]);
+        $DB->set_field_select('question_attempt_steps', 'timecreated', $t + $step, 'sequencenumber > 0');
+        $DB->set_field('local_stackmathgame_eventlog', 'timecreated', $t + $logged, ['userid' => $this->student->id]);
+        unset($aentry['qbe'], $aentry['attempts']);
+        $aentry = array_merge($aentry, ['solvedat' => $t, 'lastsubmitted' => $t], $submissions ? ['attempts' => $submissions] : []);
+        $progress = json_decode((string)$this->profile()->progressjson, true);
+        $progress['activities'][(string)$this->fixturecmid]['slots']['2'] = $aentry;
+        $DB->set_field('local_stackmathgame_profile', 'progressjson', json_encode($progress), ['id' => $profile->id]);
+        return [$t, $b, $aentry['grants']];
     }
 
     /**
@@ -830,7 +972,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $before = $this->profile();
         $held = (int)$DB->get_field_sql('SELECT SUM(quantity) FROM {local_stackmathgame_inventory}');
 
-        \local_stackmathgame\task\attribute_scenes::queue(2026122300);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122400);
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
         $output = ob_get_clean();
@@ -849,7 +991,7 @@ final class scene_attribution_test extends game_quiz_testcase {
         $this->assertSame($held, (int)$DB->get_field_sql('SELECT SUM(quantity) FROM {local_stackmathgame_inventory}'));
 
         $json = $this->profile()->progressjson;
-        \local_stackmathgame\task\attribute_scenes::queue(2026122300);
+        \local_stackmathgame\task\attribute_scenes::queue(2026122400);
         ob_start();
         $this->runAdhocTasks(\local_stackmathgame\task\attribute_scenes::class);
         ob_end_clean();

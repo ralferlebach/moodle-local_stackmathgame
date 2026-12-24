@@ -780,9 +780,9 @@ final class reward_identity_test extends game_quiz_testcase {
     /**
      * What a debt turns into when its reward is gone by the time it is paid (C): the item deleted -
      * refused; a reward refused when it was earned stays refused after the configuration is
-     * corrected; a solve of 2026122200, which recorded no quantity, is paid as configured.
+     * corrected.
      */
-    public function test_a_deleted_a_corrected_and_an_older_reward_plan(): void {
+    public function test_a_deleted_and_a_corrected_reward_plan(): void {
         global $DB;
         $item = $this->reward_path('stash');
         $plan = function (array $change): void {
@@ -797,17 +797,6 @@ final class reward_identity_test extends game_quiz_testcase {
             });
         };
         $this->solve_with_owed_grant();
-        // As 2026122200 wrote it: item and key only.
-        $plan(['kind' => false, 'quantity' => false, 'refused' => false]);
-        $config = flow_service::get_slot_config($this->fixturecmid, 1);
-        $config['rewards']['stash'] = ['itemid' => $item, 'quantity' => 4];
-        flow_service::save_slot_config($this->fixturecmid, 1, $config);
-        $this->run_retries();
-        $this->assertSame(4, $this->held('stash', $item));
-
-        $second = $this->create_enrolled_student();
-        $this->student = $second;
-        $this->solve_with_owed_grant();
         $plan(['kind' => 'refused', 'refused' => 'foreignitem', 'quantity' => 0]);
         $this->run_retries();
         $this->assertSame(0, $this->held('stash', $item), 'A reward refused at the solve was paid later.');
@@ -820,5 +809,152 @@ final class reward_identity_test extends game_quiz_testcase {
         $this->resetDebugging();
         $this->assertSame(0, $this->held('stash', $item));
         $this->assertSame('foreignitem', $this->stored()['1']['grants']['stash']['refused'] ?? null);
+    }
+
+    /**
+     * Debts from before the quantity was recorded (re-audit 2026122300, C).
+     *
+     * @return array[] Name => [the solve has an identity (2026122200) or not (older)].
+     */
+    public static function old_debts(): array {
+        return ['of 2026122200' => [true], 'from before solve identities' => [false]];
+    }
+
+    /**
+     * An owed grant of slot 1 as an older version left it: reward 3 x the item, no quantity recorded.
+     *
+     * @param bool $solveid Whether the solve has an identity.
+     * @return int The block_stash item.
+     */
+    private function old_debt(bool $solveid): int {
+        global $DB;
+        $item = $this->reward_path('stash');
+        $this->set_quantity($item, 3);
+        $this->solve_with_owed_grant();
+        $this->edit(static function (array $progress) use ($solveid): array {
+            $entry = &$progress['activities'][array_key_first($progress['activities'])]['slots']['1'];
+            unset($entry['pendinggrant']['quantity'], $entry['rewardplan']['kind'], $entry['rewardplan']['quantity']);
+            unset($entry['rewardplan']['refused']);
+            if (!$solveid) {
+                unset($entry['solveid'], $entry['rewardplan'], $entry['pendinggrant']['solveid']);
+            }
+            return $progress;
+        });
+        if (!$solveid) {
+            foreach ($DB->get_records('task_adhoc', ['classname' => '\\' . retry_stash_grant::class]) as $task) {
+                $data = json_decode($task->customdata);
+                $data->solveid = '';
+                $DB->set_field('task_adhoc', 'customdata', json_encode($data), ['id' => $task->id]);
+            }
+        }
+        return $item;
+    }
+
+    /**
+     * Configure how many of the item slot 1 pays.
+     *
+     * @param int $item The block_stash item.
+     * @param int $quantity The quantity.
+     */
+    private function set_quantity(int $item, int $quantity): void {
+        $config = flow_service::get_slot_config($this->fixturecmid, 1);
+        $config['rewards']['stash'] = ['itemid' => $item, 'quantity' => $quantity];
+        $this->assertSame([], flow_service::save_slot_config($this->fixturecmid, 1, $config));
+    }
+
+    /**
+     * Not touched since before the solve, the configuration is what was earned: paid, once.
+     *
+     * @dataProvider old_debts
+     * @param bool $solveid Whether the solve has an identity.
+     */
+    public function test_an_old_debt_is_paid_when_its_quantity_is_shown(bool $solveid): void {
+        global $DB;
+        $item = $this->old_debt($solveid);
+        $solvedat = (int)$this->stored()['1']['solvedat'];
+        $DB->set_field('local_stackmathgame_questionmap', 'timemodified', $solvedat - 1, ['cmid' => $this->fixturecmid]);
+        $sink = $this->redirectEvents();
+        $this->run_retries();
+        $this->run_retries();
+        $this->assertSame(3, $this->held('stash', $item));
+        $this->assertSame(3, (int)$this->stored()['1']['grants']['stash']['quantity']);
+        $this->assertCount(1, $this->granted($sink));
+        $this->assertSame([], stash_bridge::open_debts());
+    }
+
+    /**
+     * Same item, another amount since: neither today's amount is paid nor the debt dropped. It stays
+     * open, named once in the log, until an administrator settles it - once.
+     *
+     * @dataProvider old_debts
+     * @param bool $solveid Whether the solve has an identity.
+     */
+    public function test_an_old_debt_of_unknown_quantity_stays_open_until_settled(bool $solveid): void {
+        global $DB;
+        $item = $this->old_debt($solveid);
+        $this->set_quantity($item, 7);
+        $sink = $this->redirectEvents();
+        $this->run_retries();
+        $this->run_retries();
+        $this->assertSame(0, $this->held('stash', $item), 'An amount nobody recorded was paid.');
+        $entry = $this->stored()['1'];
+        $this->assertSame('quantityunknown', $entry['pendinggrant']['unresolved']);
+        $this->assertArrayNotHasKey('stash', (array)($entry['grants'] ?? []), 'Decided for good without evidence.');
+        $this->assertSame(0, $DB->count_records('task_adhoc', ['classname' => '\\' . retry_stash_grant::class]));
+        $this->assertSame(1, $DB->count_records('local_stackmathgame_eventlog', ['eventtype' => 'grant_open']));
+        $this->assertCount(0, $this->granted($sink));
+
+        $debts = stash_bridge::open_debts();
+        $this->assertCount(1, $debts);
+        $paid = stash_bridge::settle_open_debt($debts[0], 3);
+        $this->assertTrue($paid['stash']);
+        $this->assertSame(3, $this->held('stash', $item));
+        $this->assertSame(3, (int)$this->stored()['1']['grants']['stash']['quantity']);
+        $this->assertCount(1, $this->granted($sink));
+        $this->assertSame([], stash_bridge::open_debts());
+        $this->assertNull(stash_bridge::settle_open_debt($debts[0], 3), 'Settled twice.');
+        $this->run_retries();
+        $this->assertSame(3, $this->held('stash', $item));
+    }
+
+    /**
+     * No solve time recorded, the debt closed unpaid by an administrator, and a debt that was paid
+     * already: nothing is paid in any of them.
+     */
+    public function test_an_old_debt_closed_or_paid_already_pays_nothing(): void {
+        $item = $this->old_debt(true);
+        $this->edit(static function (array $progress): array {
+            unset($progress['activities'][array_key_first($progress['activities'])]['slots']['1']['solvedat']);
+            return $progress;
+        });
+        $this->run_retries();
+        $debts = stash_bridge::open_debts();
+        $this->assertCount(1, $debts);
+        $this->assertSame('closed', stash_bridge::settle_open_debt($debts[0], 0)['refused']);
+        $this->assertSame('closed', $this->stored()['1']['grants']['stash']['refused']);
+        $this->assertSame([], stash_bridge::open_debts());
+
+        $this->student = $this->create_enrolled_student();
+        $this->set_quantity($item, 3);
+        $this->solve_with_owed_grant();
+        $this->edit(static function (array $progress): array {
+            $entry = &$progress['activities'][array_key_first($progress['activities'])]['slots']['1'];
+            unset($entry['pendinggrant']['quantity'], $entry['rewardplan']['kind'], $entry['rewardplan']['quantity']);
+            $entry['grants'] = ['stash' => ['itemkey' => 'x', 'quantity' => 3, 'time' => time()]];
+            return $progress;
+        });
+        $this->run_retries();
+        $this->assertSame(0, $this->held('stash', $item), 'Paid beside its ledger.');
+        $this->assertSame([], stash_bridge::open_debts());
+    }
+
+    /**
+     * The grant events a sink caught.
+     *
+     * @param \phpunit_event_sink $sink The sink.
+     * @return array The stash_item_granted events.
+     */
+    private function granted(\phpunit_event_sink $sink): array {
+        return array_filter($sink->get_events(), static fn($e) => $e instanceof \local_stackmathgame\event\stash_item_granted);
     }
 }

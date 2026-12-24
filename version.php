@@ -25,9 +25,9 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component  = 'local_stackmathgame';
-$plugin->version    = 2026122300;
+$plugin->version    = 2026122400;
 $plugin->requires   = 2024100700; // Moodle 4.5.
-$plugin->supported  = [405, 502]; // Tested on 4.5, 5.0 and 5.2; later branches run without a promise.
+$plugin->supported  = [405, 503]; // Tested on 4.5, 5.0, 5.2 and 5.3; 5.1 lies in between (see README.md).
 $plugin->maturity   = MATURITY_ALPHA;
 $plugin->release    = '0.9.0';
 // The oldest versions the test matrix runs with; older ones may work, but nobody has checked.

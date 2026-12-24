@@ -35,7 +35,7 @@ Netzwerk-Log.
 | Werkzeug | Version | Wofür |
 |---|---|---|
 | PHP | 8.2–8.4 | 8.2 ist das CI-Minimum; 8.4 nur ab Moodle 5.0 |
-| PostgreSQL oder MariaDB | 16 / 10.11 | Entwicklungs- und PHPUnit-Datenbank |
+| PostgreSQL oder MariaDB | 16 / 10.11, für Moodle 5.3: 17 / 11.4 | Entwicklungs- und PHPUnit-Datenbank |
 | Node.js | 20+ | Grunt, ESLint, Playwright |
 | Composer | 2.x | moodle-plugin-ci |
 | Maxima + gnuplot | nach STACK-Doku | STACK-Auswertung |
